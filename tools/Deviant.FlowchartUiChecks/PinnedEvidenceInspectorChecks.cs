@@ -12,8 +12,8 @@ using Deviant.Formats.Narrative;
 using Match = Deviant.Browser.FlowchartAccessMatch;
 
 // Opt-in only. The fixture verifies its own selected rows before the production acquisition pass.
-// The snapshot exposes only the eight approved rows. Discovery chooses associations within that scope.
-internal static class PinnedEvidenceInspectorChecks
+// Each opt-in mode exposes only its approved rows. Discovery chooses associations within that scope.
+internal static partial class PinnedEvidenceInspectorChecks
 {
     private const int IndexBytes = 10_465_049, PayloadBytes = 1_660_901;
     private const string IndexSha = "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
@@ -44,20 +44,19 @@ internal static class PinnedEvidenceInspectorChecks
     private const int Unique = IndexBytes + PayloadBytes;
 
     private sealed record Read(string Stage, string File, long At, long Bytes);
-    private sealed class Guard(CancellationToken token) : IObserver<KeyValuePair<string, object?>>
+    private sealed class Guard(CancellationToken token,Pin[] approved,int allowance) : IObserver<KeyValuePair<string, object?>>
     {
         private readonly List<Read> remaining = [];
         private (string Stage, long Bytes)? pending;
+        private bool rejected;
         public long Bytes { get; private set; }
         public int Count { get; private set; }
-        public bool Complete => remaining.Count == 0 && pending is null;
+        public bool Complete => !rejected && remaining.Count == 0 && pending is null;
         public void Begin(Chapter c)
         {
             Require(Complete, "previous read ledger");
             if (Count == 0) remaining.Add(new("VerificationRead", "BigFile_PC.idx", 0, IndexBytes));
-            void Add(Pin p, int size) => remaining.Add(new("ArchiveRead",
-                IndexLayout.VolumeName("BigFile_PC", p.Package), p.Offset, size));
-            foreach (var p in Chapters.SelectMany(ch => ch.Pins).Where(p => p.Type == 19000))
+            foreach (var p in approved.Where(p => p.Type == 19000))
             {
                 Add(p, 160);
                 Add(p, p.Size);
@@ -66,11 +65,28 @@ internal static class PinnedEvidenceInspectorChecks
             foreach (var p in c.Pins) Add(p, p.Size);
         }
 
+        private void Add(Pin p,int size)=>remaining.Add(new("ArchiveRead",
+            IndexLayout.VolumeName("BigFile_PC",p.Package),p.Offset,size));
+
+        public void BeginRelated()
+        {
+            Require(Complete&&Count==14&&Bytes==RelatedChapterBytes&&approved.SequenceEqual(RelatedPins),
+                "related scope requires the exact completed chapter ledger");
+            foreach(var p in RelatedPins.Skip(4))
+            {
+                if(p.Type==19000)Add(p,160);
+                Add(p,p.Size);
+            }
+        }
+
         public void Admit(string stage, long length)
         {
             token.ThrowIfCancellationRequested();
-            Require(pending is null && remaining.Any(r => r.Stage == stage && r.Bytes == length) &&
-                length <= Requested - Unique - Bytes, "unexpected or concurrent read request");
+            if(rejected||pending!=null||length>allowance-Bytes||!remaining.Any(r=>r.Stage==stage&&r.Bytes==length))
+            {
+                rejected=true; // A UI error handler must not turn a refused read into an apparent success.
+                throw new InvalidDataException("Unexpected or concurrent read request.");
+            }
             pending = (stage, length);
         }
 
@@ -88,7 +104,7 @@ internal static class PinnedEvidenceInspectorChecks
         public void OnError(Exception error) => throw new InvalidDataException("Measurement error", error);
     }
 
-    internal static int Run(string desktop,string directory)
+    internal static int Run(string desktop,string directory,bool related=false)
     {
         Require(Environment.Is64BitProcess&&Path.IsPathFullyQualified(directory),"explicit 64-bit fixture");
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -110,7 +126,7 @@ internal static class PinnedEvidenceInspectorChecks
                 void CheckHost(){Program.RequireHidden(handle);Require(!activated,"foreground activation");}
                 window.Show();CheckHost();
                 await window.Dispatcher.InvokeAsync(CheckHost,DispatcherPriority.Loaded,deadline.Token);
-                await Exercise(view,directory,CheckHost,deadline.Token);
+                await Exercise(view,directory,CheckHost,deadline.Token,related);
                 CheckHost();Console.WriteLine("PASS real inspector, offscreen and never activated.");exit=0;
             }
             catch(Exception error){Console.Error.WriteLine(error);}
@@ -119,7 +135,7 @@ internal static class PinnedEvidenceInspectorChecks
         return app.Run();
     }
 
-    private static async Task Exercise(UserControl view,string directory,Action checkHost,CancellationToken token)
+    private static async Task Exercise(UserControl view,string directory,Action checkHost,CancellationToken token,bool related)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=view.GetType();
@@ -145,9 +161,13 @@ internal static class PinnedEvidenceInspectorChecks
         Require(type.GetProperty("EvidenceProvider",flags)!.GetValue(view) is Delegate loader&&
             loader.Method==typeof(FlowchartEvidenceArchiveSource).GetMethod("InspectAsync")&&loader.Target==null&&
             !action.IsEnabled,"production provider must already be wired");
-        var approved = Chapters.SelectMany(c => c.Pins).ToArray();
-        Require(approved.Length == 8 && approved.DistinctBy(p => p.Ordinal).Count() == 8 &&
-            approved.Sum(p => p.Size) == PayloadBytes, "resource budget");
+        var approved = related ? RelatedPins : Chapters.SelectMany(c=>c.Pins).ToArray();
+        int unique=related?RelatedUnique:Unique,requested=related?RelatedCap:Requested;
+        Require(approved.Length==(related?7:8)&&approved.DistinctBy(p=>p.Ordinal).Count()==approved.Length&&
+            IndexBytes+approved.Sum(p=>p.Size)==unique,"resource budget");
+        if(related)Require(RelatedUnique+RelatedChapterBytes+SupplementalBytes==RelatedCap,"two-button read allowance");
+        var budget=new AssetMemoryBudget(192L<<20);
+        using var preflight=budget.Reserve(32L<<20,"Pinned menu and index preflight");
         var provider = new FileRevisionProvider();
         var indexPath = Path.Combine(directory, "BigFile_PC.idx");
         using var idx = SourceIdentity.OpenPinned(indexPath);
@@ -158,9 +178,9 @@ internal static class PinnedEvidenceInspectorChecks
         Require(Convert.ToHexStringLower(SHA256.HashData(data)) == IndexSha, "index digest");
         SourceIdentity.EnsureUnchanged(provider, idx, indexPath, stamp);
 
-        // Retain only the eight exact locators. Count duplicate typed identities using
+        // Retain only the exact locators. Count duplicate typed identities using
         // the same index bytes, without opening any unrelated volume or descriptor.
-        var pins = Chapters.SelectMany(c => c.Pins).ToDictionary(p => (p.Type, p.Id));
+        var pins = approved.ToDictionary(p => (p.Type, p.Id));
         var rows = new Dictionary<int, ResourceRecord>();
         for (int at = IndexLayout.HeaderLength, ordinal = 0; at < data.Length; at += IndexLayout.RecordLength, ordinal++)
         {
@@ -172,14 +192,14 @@ internal static class PinnedEvidenceInspectorChecks
             Require(ordinal == p.Ordinal && row.Package == p.Package && row.Offset == p.Offset &&
                 row.StoredSize == p.Size && rows.TryAdd(ordinal, row), "unique pinned locator");
         }
-        Require(rows.Count == 8, "complete pinned locator set");
+        Require(rows.Count == approved.Length, "complete pinned locator set");
         var declared = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(101));
         var header = data[28..101];
         var unknown = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(24));
         Array.Clear(data);
         data = [];
 
-        var volumes = new[] { 0u, 11u }.Select(pkg =>
+        var volumes = approved.Select(p=>p.Package).Distinct().Order().Select(pkg =>
         {
             var name = IndexLayout.VolumeName("BigFile_PC", pkg);
             var path = Path.Combine(directory, name);
@@ -190,14 +210,13 @@ internal static class PinnedEvidenceInspectorChecks
         var snapshot = new ArchiveSnapshot(indexPath, IndexSha, IndexLayout.SupportedVersion, unknown, header,
             declared, rows.Values.ToArray(), volumes, stamp, SourceIdentity.PhysicalStamp(volumes), []);
         var revision = new SourceRevision(IndexSha, snapshot.PhysicalSourceStamp);
-        var budget = new AssetMemoryBudget(192L << 20);
-        var guard = new Guard(token);
+        var guard = new Guard(token,approved,requested-unique);
         using var listener = AssetLoadDiagnostics.Listener.Subscribe(guard);
         using var admission = AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission(guard.Admit);
         var heldMenus = new Dictionary<int, byte[]>();
         try
         {
-            // Every group is a potential input to either query. Pin-check all eight first.
+            // Authenticate every input before allowing either inspector button to read.
             foreach (var p in approved)
             {
                 token.ThrowIfCancellationRequested();
@@ -211,7 +230,7 @@ internal static class PinnedEvidenceInspectorChecks
                     await Deviant.Archives.ArchiveReader.ReadExactlyAsync(handle, bytes, p.Offset, token);
                     Require(Convert.ToHexStringLower(SHA256.HashData(bytes)) == p.Sha, $"payload {p.Ordinal}");
                     SourceIdentity.EnsureUnchanged(provider, handle, volume.FilePath, volume.Stamp);
-                    if (p == Chapters[0].Menu || p == Chapters[1].Menu)
+                    if (p.Type==18002)
                     {
                         heldMenus.Add(p.Ordinal, bytes);
                         bytes = [];
@@ -219,10 +238,10 @@ internal static class PinnedEvidenceInspectorChecks
                 }
                 finally { Array.Clear(bytes); }
             }
+            preflight.Dispose();
             await using var outer = ArchiveSourceSession.Acquire(snapshot, (n, category) => budget.Reserve(n, category));
-            foreach (var c in Chapters)
+            foreach (var c in Chapters.Where(c=>heldMenus.ContainsKey(c.Menu.Ordinal)))
             {
-                guard.Begin(c);
                 long before = guard.Bytes;
                 var menu = heldMenus[c.Menu.Ordinal];
                 var chart = new FlowchartMenuReader().Read(menu, token: token);
@@ -237,6 +256,7 @@ internal static class PinnedEvidenceInspectorChecks
                 Require(guard.Bytes==before&&action.IsEnabled&&list.Items.Count==0&&panel.Visibility==Visibility.Collapsed,
                     "no evidence before click");
                 checkHost();
+                guard.Begin(c);
                 Click(action);
                 while(Get("evidenceCancellation")!=null)await Task.Delay(10,token);
                 await view.Dispatcher.InvokeAsync(checkHost,DispatcherPriority.Background,token);
@@ -260,8 +280,9 @@ internal static class PinnedEvidenceInspectorChecks
                 }
                 var d = inspection.Discovery;
                 Require(d.Status == FlowchartDiscoveryStatus.Matched && d.Coverage is
-                    { SuppliedGroups: 4, Prefixes: 4, PrefixBytes: 640, FullGroups: 4, GroupBytes: 40997,
-                      Bundles: 1, Chunks: 2, IsPartial: false } && d.Coverage.BundleBytes == c.Script.Size,
+                    { SuppliedGroups: 4, Prefixes: 4, PrefixBytes: 640, FullGroups: 4,
+                      Bundles: 1, Chunks: 2, IsPartial: false } && d.Coverage.BundleBytes == c.Script.Size&&
+                    d.Coverage.GroupBytes==approved.Where(p=>p.Type==19000).Sum(p=>p.Size),
                     $"discovery {c.Code}: {d.Status}, {d.Reason}");
                 var result = inspection.Evidence ?? throw new InvalidDataException("Missing acquisition");
                 var e = result.GetCurrent();
@@ -333,6 +354,7 @@ internal static class PinnedEvidenceInspectorChecks
                     "search and navigation preserve session, hidden options, sound and read count");
                 Require(AllWrites().All(w=>w.Operation is FlowchartVariableOperation.WriteBool or FlowchartVariableOperation.WriteInt&&
                     w.Match is Match.SelectedNode or Match.ScriptOnly),"state categories contain only eligible writes");
+                if(related)await ExerciseRelated(view,result,guard,budget,checkHost,token);
                 Invoke("CancelActivity");
                 Require(!(bool)type.GetMethod("EvidenceCurrent",flags)!.Invoke(view,[e.Generation])!&&
                     panel.Visibility==Visibility.Collapsed&&list.Items.Count==0&&budget.UsedBytes==0,"cancel invalidates selection and releases result");
@@ -344,10 +366,10 @@ internal static class PinnedEvidenceInspectorChecks
         finally { foreach (var bytes in heldMenus.Values) Array.Clear(bytes); }
         using var remaining=ArchiveSourceSession.TryAcquire(snapshot);
         Require(remaining==null,"no retained source leases");
-        Require(guard.Complete && guard.Count == 27 && guard.Bytes + Unique == Requested &&
+        Require(guard.Complete && guard.Count == (related?19:27) && guard.Bytes + unique == requested &&
             budget.UsedBytes == 0 && budget.PeakBytes <= 192L << 20, "read and memory accounting");
         Console.WriteLine($"PASS restricted snapshot only: {guard.Count} production reads, {guard.Bytes} production bytes " +
-            $"+ {Unique} fixture = {Requested} requested, peak admission {budget.PeakBytes}, final {budget.UsedBytes}.");
+            $"+ {unique} fixture = {requested} requested, peak admission {budget.PeakBytes}, final {budget.UsedBytes}.");
     }
 
     private static void Require(bool ok, string message)

@@ -33,6 +33,8 @@ internal static class Program
         if(args is ["--evidence-inspector",var desktop])return EvidenceInspectorChecks.Run(desktop);
         if(args is ["--pinned-evidence-inspector",var appPath,var directory])
             return PinnedEvidenceInspectorChecks.Run(appPath,directory);
+        if(args is ["--pinned-related-inspector",var relatedApp,var relatedDirectory])
+            return PinnedEvidenceInspectorChecks.Run(relatedApp,relatedDirectory,related:true);
         if(args is ["--actual-sound",var index,var tools])
         {
             CheckActualSoundAsync(index,tools).GetAwaiter().GetResult();

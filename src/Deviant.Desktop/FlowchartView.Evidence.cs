@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using Deviant.Assets;
 using Deviant.Browser;
@@ -34,6 +35,22 @@ public partial class FlowchartView
     private CancellationTokenSource? evidenceCancellation;
     private FlowchartArchiveInspection? evidenceResult;
     private EvidenceState[] evidenceRows=[];
+    private ExternalRead[] externalReads=[];
+    // Keep individual call sites. A GUID in the active container cannot name a
+    // variable belonging to a different object or context.
+    private sealed record ExternalRead(FlowchartAccessEvidence Access,int Number)
+    {
+        public string Title=>Access.Operation==FlowchartVariableOperation.ReadBool?$"Boolean read {Number}":$"Integer read {Number}";
+        public string Summary=>$"Instruction {Access.Call.Pc}";
+        public string AccessibleName=>$"{Title}. {Summary}";
+        public override string ToString()=>AccessibleName;
+        public bool Matches(string query)
+        {
+            bool Contains(string? text)=>text?.Contains(query,StringComparison.OrdinalIgnoreCase)==true;
+            return Contains(Title)||Contains(Summary)||Contains(Access.Call.Prototype.MemberPath)||
+                Contains(Access.Owner.Context)||Contains(Access.VariableId.ToString("D"))||Contains($"0x{Access.Owner.ObjectId:X16}");
+        }
+    }
     private sealed record EvidenceState(string Title,string Variable,string? EventId,string Values,FlowchartAccessEvidence[] Writes)
     {
         public string Summary=>$"Writes {Values}";
@@ -48,7 +65,7 @@ public partial class FlowchartView
         InspectScriptEvidence.Content=evidenceCancellation!=null?"Cancel inspection":"Inspect script evidence";
         InspectScriptEvidence.ToolTip=!selected?"Select a chapter first.":
             !InspectScriptEvidence.IsEnabled?"Script inspection is unavailable in this workspace.":
-            evidenceCancellation!=null?"Cancel the current inspection.":"Find states written by scripts for this chart.";
+            evidenceCancellation!=null?"Cancel the current inspection.":"Inspect state writes and external variable reads in this chart's scripts.";
     }
 
     private void EvidenceVisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)
@@ -58,6 +75,7 @@ public partial class FlowchartView
 
     private void ShowEventInspector()
     {
+        RetireRelated();
         EvidencePanel.Visibility=Visibility.Collapsed;
         EventInspector.Visibility=Visibility.Visible;
     }
@@ -75,9 +93,11 @@ public partial class FlowchartView
         var request=evidenceCancellation;
         evidenceCancellation=null;
         request?.Cancel();
+        RetireRelated();
         evidenceResult?.Dispose();
         evidenceResult=null;
         evidenceRows=[];
+        externalReads=[];
         EvidenceList.ItemsSource=null;
         EvidenceSearch.Clear();
         EvidenceFilter.SelectedIndex=-1;
@@ -109,7 +129,7 @@ public partial class FlowchartView
         EvidenceScroll.ScrollToTop();
         if(evidenceResult!=null)
         {
-            if(CheckEvidenceSource())EvidenceSearch.Focus();
+            if(CheckEvidenceSource()){RefreshRelatedAction();EvidenceSearch.Focus();}
             return;
         }
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
@@ -142,6 +162,7 @@ public partial class FlowchartView
                 throw new InvalidDataException("Evidence selection mismatch.");
             ShowEvidence(evidence,selected,pending.Discovery.Coverage);
             evidenceResult=pending;pending=null;
+            RefreshRelatedAction();
         }
         catch(OperationCanceledException)
         {
@@ -212,15 +233,20 @@ public partial class FlowchartView
             rows.Add(new(title,variable.Name,first.NodeId,string.Join(", ",values.Take(6))+(values.Length>6?" …":""),sites));
         }
         evidenceRows=rows.OrderBy(r=>r.Title,StringComparer.CurrentCultureIgnoreCase).ToArray();
+        externalReads=evidence.Accesses
+            .Where(a=>a.Match==FlowchartAccessMatch.OtherOwner&&
+                a.Operation is FlowchartVariableOperation.ReadBool or FlowchartVariableOperation.ReadInt)
+            .Select((a,i)=>new ExternalRead(a,i+1)).ToArray();
         int only=rows.Count(row=>row.EventId==null);
         EvidenceStatus.Text=$"{only:N0} script-only · {rows.Count-only:N0} mapped"+
+            (externalReads.Length==0?"":externalReads.Length==1?" · 1 external read":$" · {externalReads.Length:N0} external reads")+
             (evidence.IsPartial||coverage.IsPartial||unresolved!=0?"\nPartial coverage.":"\nChecked scripts only.")+
             (unresolved>0?$" {unresolved:N0} unresolved {(unresolved==1?"write":"writes")}.":"")+
             (elsewhere>0?$" {elsewhere:N0} writes outside this chart.":"")+
             (evidence.Diagnostics.Count>0?$" {evidence.Diagnostics.Count:N0} analysis {(evidence.Diagnostics.Count==1?"issue":"issues")}.":"");
-        if(rows.Count==0){EvidenceStatus.Text+=" No state writes could be mapped or verified as script-only.";return;}
+        if(rows.Count==0&&externalReads.Length==0){EvidenceStatus.Text+=" No verified state writes or external variable reads were found.";return;}
         EvidenceFilters.Visibility=EvidenceList.Visibility=Visibility.Visible;
-        EvidenceFilter.SelectedIndex=only>0?0:1;
+        EvidenceFilter.SelectedIndex=only>0?0:rows.Count>0?1:2;
         EvidenceSearch.Focus();
     }
 
@@ -228,16 +254,23 @@ public partial class FlowchartView
     private void EvidenceFilterChanged(object sender,SelectionChangedEventArgs args)=>FilterEvidence();
     private void FilterEvidence()
     {
-        if(evidenceRows.Length==0||EvidenceFilter.SelectedIndex<0)return;
+        if(EvidenceFilter.SelectedIndex<0||evidenceRows.Length==0&&externalReads.Length==0)return;
+        bool reads=EvidenceFilter.SelectedItem==ExternalReadFilter;
         bool only=EvidenceFilter.SelectedIndex==0;
-        EvidenceExplanation.Text=only?"No matching menu event. These states may still be used in play.":
+        EvidenceExplanation.Text=reads?"These scripts read variables owned outside this chart’s state container. Each row is one read site.":
+            only?"No matching menu event. These states may still be used in play.":
             "Scripts write these values to states linked to events. Player progress is unknown.";
+        EvidenceSearchLabel.Content=reads?"_Find type or instruction":"_Find state or value";
+        AutomationProperties.SetName(EvidenceSearch,reads?"Find type or instruction":"Find state or value");
+        AutomationProperties.SetName(EvidenceList,reads?"External variable reads":"Script states");
         string query=EvidenceSearch.Text.Trim();
         bool Contains(string s)=>s.Contains(query,StringComparison.OrdinalIgnoreCase);
-        var visible=evidenceRows.Where(row=>(row.EventId==null)==only&&
-            (Contains(row.Title)||Contains(row.Variable)||row.Writes.Any(w=>Contains(WrittenValue(w))))).ToArray();
-        EvidenceCount.Text=visible.Length==0?(query.Length==0?"No states in this category.":"No matching states."):
-            visible.Length==1?"1 state":$"{visible.Length:N0} states";
+        object[] visible=reads?externalReads.Where(r=>r.Matches(query)).ToArray():
+            evidenceRows.Where(row=>(row.EventId==null)==only&&
+                (Contains(row.Title)||Contains(row.Variable)||row.Writes.Any(w=>Contains(WrittenValue(w))))).ToArray();
+        string noun=reads?"read":"state";
+        EvidenceCount.Text=visible.Length==0?(query.Length==0?$"No {noun}s in this category.":$"No matching {noun}s."):
+            visible.Length==1?$"1 {noun}":$"{visible.Length:N0} {noun}s";
         EvidenceList.ItemsSource=visible;
         EvidenceList.SelectedIndex=visible.Length==0?-1:0;
         if(visible.Length==0)ClearEvidenceDetails();
@@ -245,13 +278,29 @@ public partial class FlowchartView
 
     private void ClearEvidenceDetails()
     {
+        RetireRelated();
         EvidenceSelection.Visibility=GoToEvidenceNode.Visibility=Visibility.Collapsed;
+        EvidenceSourceSection.Header="Writer details";
         EvidenceSourceSection.IsExpanded=GoToEvidenceNode.IsEnabled=false;
         EvidenceDetails.Text=EvidenceSources.Text="";
     }
     private void EvidenceSelected(object sender,SelectionChangedEventArgs args)
     {
         ClearEvidenceDetails();
+        if(EvidenceList.SelectedItem is ExternalRead read)
+        {
+            var access=read.Access;
+            EvidenceSelection.Visibility=Visibility.Visible;
+            EvidenceSelection.ScrollToTop();
+            EvidenceDetails.Text="This read site does not establish the variable name or its value at runtime.";
+            EvidenceSourceSection.Header="Read details";
+            EvidenceSources.Text=$"Bundle {access.Call.Prototype.Ordinal} · {access.Call.Prototype.MemberPath??"script"}\n"+
+                $"Instruction {access.Call.Pc} · byte {access.Call.Extent.Offset}\n"+
+                $"Owner 0x{access.Owner.ObjectId:X16}\nContext {(access.Owner.Context.Length==0?"(local)":access.Owner.Context)}\n"+
+                $"Variable {access.VariableId:D}";
+            RefreshRelatedAction();
+            return;
+        }
         if(EvidenceList.SelectedItem is not EvidenceState row)return;
         EvidenceSelection.Visibility=Visibility.Visible;
         EvidenceSelection.ScrollToTop();

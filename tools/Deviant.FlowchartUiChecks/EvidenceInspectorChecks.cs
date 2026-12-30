@@ -1,6 +1,7 @@
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -62,6 +63,11 @@ internal static class EvidenceInspectorChecks
         var details=Control<TextBlock>("EvidenceDetails");
         var go=Control<Button>("GoToEvidenceNode");
         var hidden=Control<CheckBox>("ShowHiddenNodes");
+        var sound=Control<CheckBox>("Sounds");
+        var readCategory=Control<ComboBoxItem>("ExternalReadFilter");
+        var sources=Control<TextBlock>("EvidenceSources");
+        var sourceDetails=Control<Expander>("EvidenceSourceSection");
+        FlowchartAccessEvidence[] external=[];
         int calls=0;string mode="ok";
         var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,13 +98,29 @@ internal static class EvidenceInspectorChecks
                 [mapped,option,only,ambiguous,elsewhere]);
             FlowchartAccessEvidence Write(int pc,FlowchartVariableBinding variable,int? number,bool? flag,Match match,string? node=null)=>
                 new(new(Id(2),pc,extent),number.HasValue?Op.WriteInt:Op.WriteBool,address,variable.Id,number,flag,[],match,node);
+            // One GUID is reused across owners and contexts. Only the current
+            // container declares its local name. The two external owners do not.
+            FlowchartAccessEvidence Read(int pc,Op op,FlowchartVariableOwner owner)=>new(
+                new(new("fixture",12,"script/chunk/1/proto/0/3"),pc,new(Id(12),100+pc*4,4)),
+                op,owner,mapped.Id,null,null,[],Match.OtherOwner,null);
+            external=[Read(9,Op.ReadBool,new(2,"")),Read(13,Op.ReadInt,new(2,"B")),Read(21,Op.ReadBool,new(2,""))];
+            FlowchartAccessEvidence[] local=[
+                Write(1,mapped,2,null,Match.SelectedNode,"1"),Write(2,option,1,null,Match.SelectedNode,"3"),
+                Write(3,only,null,true,Match.ScriptOnly),Write(4,only,null,false,Match.ScriptOnly),
+                Write(5,only,null,true,Match.ScriptOnly),Write(6,ambiguous,1,null,Match.AmbiguousNode),
+                Write(7,elsewhere,2,null,Match.OtherChart),
+                Read(22,Op.ReadBool,address) with {Match=Match.UnmatchedRead},
+                Read(23,Op.ReadInt,address) with {Match=Match.SelectedNode,NodeId="1"},
+                Write(24,mapped,2,null,Match.OtherOwner) with {Owner=new(2,"B")}];
+            FlowchartAccessEvidence[] accesses=mode switch
+            {
+                "reads-only"=>external,
+                "writes-only"=>local,
+                _=>[..local,..external]
+            };
             var evidence=new FlowchartChapterEvidence(revision,generation,true,new(Id(1),address,extent,extent,extent,Id(0)),
                 chart.InputSha256,0,chart.ChapterClass,mode=="wrong"?"wrong":chart.ContentSha256,
-                mapped,option,container,[],[],[
-                    Write(1,mapped,2,null,Match.SelectedNode,"1"),Write(2,option,1,null,Match.SelectedNode,"3"),
-                    Write(3,only,null,true,Match.ScriptOnly),Write(4,only,null,false,Match.ScriptOnly),
-                    Write(5,only,null,true,Match.ScriptOnly),Write(6,ambiguous,1,null,Match.AmbiguousNode),
-                    Write(7,elsewhere,2,null,Match.OtherChart)],[],[new(Id(2),8,"unknown operand")]);
+                mapped,option,container,[],[],accesses,[],[new(Id(2),8,"unknown operand")]);
             var result=(FlowchartEvidenceResult)typeof(FlowchartEvidenceResult).GetConstructors(Private).Single()
                 .Invoke([evidence,budget.Reserve(4096,"synthetic evidence"),null,current]);
             if(mode=="late")returned.TrySetResult();
@@ -122,6 +144,29 @@ internal static class EvidenceInspectorChecks
             "one click shows script-only first, typed writes grouped and partial coverage visible");
         Check(details.Text.Contains("true")&&details.Text.Contains("false")&&!go.IsEnabled&&Equals(Get("selectedNode"),"1")&&Equals(session,Get("graphSession")),
             "script-only values preserve event and graph session");
+        var audio=Get("audio");var soundActive=Get("soundActive");var rendered=Get("renderedSession");var sounds=sound.IsChecked;
+        var initialRows=Control<ListBox>("FallbackList").ItemsSource;
+        var retained=budget.UsedBytes;
+        filter.SelectedItem=readCategory;
+        Check(list.Items.Count==3&&summary.Text.Contains("3 external reads")&&list.Items.Cast<object>().Select(
+            item=>item.GetType().GetProperty("Access")!.GetValue(item)).SequenceEqual(external),
+            "only external Boolean and integer reads appear, retaining repeated sites and exact identities");
+        Check(AutomationProperties.GetName(list)=="External variable reads"&&AutomationProperties.GetName(search)=="Find type or instruction"&&
+            list.SelectedItem!.ToString()!.Contains("Boolean")&&list.SelectedItem.ToString()!.Contains("Instruction 9"),
+            "accessible category, list, filter and typed site labels");
+        Check(!go.IsEnabled&&go.Visibility==Visibility.Collapsed&&!sourceDetails.IsExpanded&&Equals(sourceDetails.Header,"Read details")&&
+            !details.Text.Contains("Open Gate")&&!sources.Text.Contains("TEST_openGate")&&sources.Text.Contains("Context (local)")&&
+            sources.Text.Contains("Bundle 12")&&sources.Text.Contains("script/chunk/1/proto/0/3")&&sources.Text.Contains("byte 136")&&
+            sources.Text.Contains(external[0].VariableId.ToString("D"))&&sources.Text.Contains("0x0000000000000002"),
+            "external GUID cannot borrow the chart name, value or event; details identify the exact read");
+        search.Text="Integer";
+        Check(list.Items.Count==1&&sources.Text.Contains("Context B")&&sources.Text.Contains("instruction 13",StringComparison.OrdinalIgnoreCase),
+            "external context remains separate on type search");
+        search.Text="Instruction 21";
+        Check(list.Items.Count==1&&sources.Text.Contains("byte 184"),"locate another read of the same external variable");
+        search.Text="Open Gate";
+        Check(list.Items.Count==0&&sources.Text.Length==0&&details.Text.Length==0,"no local-name inference or stale read details");
+        search.Text="";list.SelectedIndex=2;sourceDetails.IsExpanded=true;
         foreach(var color in new[]{Colors.White,Colors.Black})
         {
             view.Resources["SurfaceBackground"]=new SolidColorBrush(color);
@@ -135,7 +180,15 @@ internal static class EvidenceInspectorChecks
                 list.Foreground is SolidColorBrush foreground&&foreground.Color!=color,
                 "unshown narrow inspector layout "+color);
         }
-        var sourceDetails=Control<Expander>("EvidenceSourceSection");sourceDetails.IsExpanded=true;
+        Check(calls==1&&budget.UsedBytes==retained&&ReferenceEquals(initialRows,Control<ListBox>("FallbackList").ItemsSource)&&
+            Equals(Get("selectedNode"),"1")&&Equals(session,Get("graphSession"))&&hidden.IsChecked==false&&
+            ReferenceEquals(audio,Get("audio"))&&Equals(soundActive,Get("soundActive"))&&Equals(rendered,Get("renderedSession"))&&sounds==sound.IsChecked,
+            "external reads preserve graph, selection, audio and reservations without further acquisition");
+        await RelatedEvidenceInspectorChecks.Exercise(view,snapshot,budget,external,limit.Token);
+        filter.SelectedIndex=0;
+        Check(Equals(sourceDetails.Header,"Writer details")&&!sourceDetails.IsExpanded&&AutomationProperties.GetName(list)=="Script states"&&
+            list.Items.Count==1&&!sources.Text.Contains("Context B"),"writer presentation restored when leaving external reads");
+        sourceDetails.IsExpanded=true;
         view.Measure(new Size(1000,490));view.Arrange(new Rect(0,0,1000,490));view.UpdateLayout();
         Check(Control<ScrollViewer>("EvidenceScroll").ScrollableHeight>0&&list.ActualHeight>=97&&
             Control<TextBlock>("EvidenceSources").Text.Contains("instruction 3")&&
@@ -179,8 +232,19 @@ internal static class EvidenceInspectorChecks
         Check(pending.IsCancellationRequested&&!action.IsEnabled,"changing archive cancels pending request");
         release.TrySetResult();await returned.Task.WaitAsync(limit.Token);await Until(()=>budget.UsedBytes==0);
         Check(list.Items.Count==0&&panel.Visibility==Visibility.Collapsed,"old archive cannot publish after replacement");
+        mode="reads-only";SelectChart();Click(action);await Until(()=>list.Items.Count>0);
+        Check(filter.SelectedItem==readCategory&&list.Items.Count==3&&summary.Text.Contains("0 mapped")&&
+            summary.Text.Contains("0 script-only")&&!go.IsEnabled,"external reads remain discoverable on a chart without mapped writes");
+        Invoke("CancelActivity");
+        Check(((Array)Get("externalReads")!).Length==0&&budget.UsedBytes==0&&sources.Text=="","retire drops all read references");
+        mode="writes-only";SelectChart();Click(action);await Until(()=>list.Items.Count>0);
+        Check(filter.SelectedIndex==0&&!summary.Text.Contains("external read"),"unchanged writer-first presentation without external reads");
+        filter.SelectedItem=readCategory;
+        Check(list.Items.Count==0&&Control<TextBlock>("EvidenceCount").Text=="No reads in this category."&&!go.IsEnabled,
+            "empty external category cannot navigate");
+        Invoke("CancelActivity");
         mode="ok";
         SelectChart();Click(action);await Until(()=>list.Items.Count>0);
-        owner.Dispose();Check(budget.UsedBytes==0&&calls==11,"dispose releases the final reservation");
+        owner.Dispose();Check(budget.UsedBytes==0&&calls==13,"dispose releases the final reservation");
     }
 }

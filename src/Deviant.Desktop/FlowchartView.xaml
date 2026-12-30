@@ -45,19 +45,24 @@
     <Grid x:Name="EvidencePanel" Visibility="Collapsed" VerticalAlignment="Top" TextElement.Foreground="{DynamicResource WindowForeground}">
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="98"/>
-      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
      </Grid.RowDefinitions>
      <StackPanel>
-      <Button Content="Back to event" HorizontalAlignment="Left" Click="ReturnToEvent"/>
+      <Button x:Name="EvidenceBack" Content="Back to event" HorizontalAlignment="Left" Click="ReturnToEvent"/>
       <TextBlock Text="Script evidence" FontSize="18" FontWeight="SemiBold" Margin="0,10,0,4"/>
       <TextBlock x:Name="EvidenceStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
      </StackPanel>
      <StackPanel x:Name="EvidenceFilters" Grid.Row="1" Visibility="Collapsed">
-      <ComboBox x:Name="EvidenceFilter" Margin="0,10,0,6" AutomationProperties.Name="State category" SelectionChanged="EvidenceFilterChanged">
+      <ComboBox x:Name="EvidenceFilter" Margin="0,10,0,6" AutomationProperties.Name="Script evidence category" SelectionChanged="EvidenceFilterChanged">
        <ComboBoxItem Content="Script-only"/><ComboBoxItem Content="Mapped events"/>
+       <ComboBoxItem x:Name="ExternalReadFilter" Content="External variable reads">
+        <ComboBoxItem.ContentTemplate>
+         <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+        </ComboBoxItem.ContentTemplate>
+       </ComboBoxItem>
       </ComboBox>
       <TextBlock x:Name="EvidenceExplanation" TextWrapping="Wrap" Margin="0,0,0,6"/>
-      <Label Target="{Binding ElementName=EvidenceSearch}" Foreground="{DynamicResource WindowForeground}" Padding="0,0,0,3" Content="_Find state or value"/>
+      <Label x:Name="EvidenceSearchLabel" Target="{Binding ElementName=EvidenceSearch}" Foreground="{DynamicResource WindowForeground}" Padding="0,0,0,3" Content="_Find state or value"/>
       <TextBox x:Name="EvidenceSearch" TextChanged="EvidenceSearchChanged" MaxLength="160" AutomationProperties.Name="Find state or value"/>
       <TextBlock x:Name="EvidenceCount" Margin="0,4" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
      </StackPanel>
@@ -84,6 +89,30 @@
      </ScrollViewer>
      <Button x:Name="GoToEvidenceNode" Grid.Row="4" Content="View event" Margin="0,6,0,0"
              IsEnabled="False" Visibility="Collapsed" Click="ViewEvidenceEvent"/>
+     <Button x:Name="FindRelatedEvidence" Grid.Row="4" Margin="0,6,0,0" Click="FindRelatedClicked"
+             IsEnabled="False" Visibility="Collapsed" AutomationProperties.Name="Find related references">
+      <TextBlock x:Name="RelatedActionLabel" Text="Find related references" TextWrapping="Wrap" TextAlignment="Center"/>
+     </Button>
+     <StackPanel x:Name="RelatedPanel" Grid.Row="5" Visibility="Collapsed" Margin="0,10,0,0">
+      <TextBlock x:Name="RelatedTitle" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="RelatedStatus" TextWrapping="Wrap" Margin="0,4" AutomationProperties.LiveSetting="Polite"/>
+      <ListBox x:Name="RelatedSites" SelectionChanged="RelatedSiteChanged" MaxHeight="200" Visibility="Collapsed"
+               AutomationProperties.Name="Read and write sites" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+               VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+       <ListBox.ItemTemplate>
+        <DataTemplate>
+         <StackPanel Margin="2,4" AutomationProperties.Name="{Binding AccessibleName}">
+          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding Location}" TextWrapping="Wrap"/>
+         </StackPanel>
+        </DataTemplate>
+       </ListBox.ItemTemplate>
+      </ListBox>
+      <TextBlock x:Name="RelatedGuards" Margin="0,5,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <Expander x:Name="RelatedDetails" Header="Source details" Visibility="Collapsed" Margin="0,5,0,0">
+       <TextBlock x:Name="RelatedSourceText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      </Expander>
+     </StackPanel>
     </Grid>
     </ScrollViewer>
     </Grid>

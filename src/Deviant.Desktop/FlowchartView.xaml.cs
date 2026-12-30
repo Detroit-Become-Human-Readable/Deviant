@@ -50,6 +50,7 @@ public partial class FlowchartView : UserControl, IDisposable
     {
         InitializeComponent();
         EvidenceProvider=FlowchartEvidenceArchiveSource.InspectAsync;
+        RelatedProvider=FlowchartRelatedEvidenceArchiveSource.InspectAsync;
         IsVisibleChanged+=PreviewVisibilityChanged;
         IsVisibleChanged+=SoundVisibilityChanged;
         IsVisibleChanged+=EvidenceVisibilityChanged;
