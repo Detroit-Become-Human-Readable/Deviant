@@ -102,7 +102,7 @@ public static class FlowchartEvidenceReader
     private static InvalidDataException Invalid(string reason) => new("Flowchart evidence: " + reason);
     private static string Digest(ReadOnlySpan<byte> data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
-    private static FlowchartEvidenceRequest Validate(FlowchartEvidenceRequest request, Func<long, bool> isCurrent,
+    internal static FlowchartEvidenceRequest Validate(FlowchartEvidenceRequest request, Func<long, bool> isCurrent,
         CancellationToken token, out ResourceRecord[] rows)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -137,7 +137,42 @@ public static class FlowchartEvidenceReader
         return request;
     }
 
-    private sealed record Input(ResourceRecord Row, FlowchartEvidenceSource Source, ReadOnlyMemory<byte> Bytes);
+    internal sealed record Input(ResourceRecord Row, FlowchartEvidenceSource Source, ReadOnlyMemory<byte> Bytes);
+
+    internal sealed record GroupReference(ResourceIdentity Group, FlowchartVariableOwner Owner,
+        DecodedExtent OwnerExtent, DecodedExtent TypeExtent, DecodedExtent IdExtent, uint Type, uint Id, ulong? ChunkKey)
+    {
+        public FlowchartTypedLink Bind(ResourceRecord row) =>
+            row.Type == Type && row.Id == Id
+                ? new(Group, Owner, OwnerExtent, TypeExtent, IdExtent, new(Group.IndexContentId, row.Ordinal))
+                : throw Invalid("Foreign reference target");
+    }
+
+    internal static FlowchartVariableContainer Container(Input input, SourceRevision revision,
+        FlowchartVariableOwner owner, CancellationToken token) =>
+        FlowchartVariableBindingReader.Read(input.Bytes, input.Row, input.Source.Identity,
+            revision, input.Source.Extent, owner, token);
+
+    internal static (FlowchartVariableBinding Active, FlowchartVariableBinding Saved) GuiReferences(
+        FlowchartVariableContainer gui)
+    {
+        FlowchartVariableBinding Reference(Guid id) =>
+            gui.Variables.SingleOrDefault(v => v.Id == id) is { ObjectReference: not null } reference ? reference :
+                throw Invalid("Missing GUI object reference");
+        var active = Reference(Active);
+        var saved = Reference(Saved);
+        if (active.ObjectReference!.Target == saved.ObjectReference!.Target) throw Invalid("Active and saved owners coincide");
+        return (active, saved);
+    }
+
+    internal static FlowchartVariableOwner ScriptOwner(Lua51ChunkDocument chunk)
+    {
+        var tag = chunk.RootPrototype.SourceName;
+        if (tag.IsNull || tag.ContentBytes.Length < 18 || tag.ContentBytes[0] != '{' || tag.ContentBytes[17] != '}' ||
+            !ulong.TryParse(tag.ContentBytes.AsSpan(1, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture,
+                out ulong objectId) || objectId == 0) throw Invalid("Invalid script object tag");
+        return new(objectId, "");
+    }
 
     private static (FlowchartChapterEvidence Evidence, long Bytes) Analyze(FlowchartEvidenceRequest request,
         ResourceRecord[] rows, IReadOnlyList<FlowchartEvidenceInput> inputs, bool fromArchive, CancellationToken token)
@@ -154,10 +189,14 @@ public static class FlowchartEvidenceReader
                 entry.Source.Offset != row.Offset || entry.Source.Length != row.StoredSize) throw Invalid("Foreign input");
             // Session reads already return privately owned arrays. Snapshot only caller-owned buffers.
             ReadOnlyMemory<byte> raw = fromArchive ? entry.Bytes : entry.Bytes.ToArray();
-            if (!StringComparer.OrdinalIgnoreCase.Equals(entry.Source.PayloadSha256, Digest(raw.Span))) throw Invalid("Digest mismatch");
-            data.Add(row.Ordinal, new(row, new(entry.Identity, row.Type, row.Id, entry.Source), raw));
+            var digest = Digest(raw.Span);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(entry.Source.PayloadSha256, digest)) throw Invalid("Digest mismatch");
+            data.Add(row.Ordinal, new(row, new(entry.Identity, row.Type, row.Id, entry.Source with { PayloadSha256 = digest }), raw));
         }
 
+        foreach (var pin in request.DiscoveryPins)
+            if (!data.TryGetValue(pin.Identity.Ordinal, out var actual) || actual.Source != pin)
+                throw Invalid("Discovery source changed");
         var menu = data[request.Menu.Ordinal];
         var charts = new FlowchartMenuReader().ReadAll(menu.Bytes,
             new(MaximumXmlBytes: 256 << 10, MaximumTableItems: 50_000, MaximumXmlDepth: 64), token);
@@ -169,27 +208,22 @@ public static class FlowchartEvidenceReader
 
         var groupData = request.Groups.Select(g => data[g.Ordinal]).ToArray();
         var owners = new Dictionary<FlowchartVariableOwner, Input>();
-        var links = new List<(FlowchartTypedLink Link, ulong? ChunkKey)>();
+        var links = new List<GroupReference>();
         foreach (var group in groupData)
-            ReadLinks(group, request, owners, links, token);
-        var menuLinks = links.Where(l => l.Link.Target == menu.Source.Identity).Select(l => l.Link).ToArray();
+            ReadLinks(group, request.Revision, request.Scripts.Any(s => s.Group.Ordinal == group.Row.Ordinal),
+                owners, links, token);
+        var menuLinks = links.Where(l => l.Type == 18002 && l.Id == request.Menu.Id)
+            .Select(l => l.Bind(request.Menu)).ToArray();
         if (menuLinks.Length != 1 || menuLinks[0].Owner != request.GuiOwner) throw Invalid("Missing or ambiguous GUI menu link");
 
-        FlowchartVariableContainer Container(FlowchartVariableOwner owner)
+        FlowchartVariableContainer Resolve(FlowchartVariableOwner owner)
         {
             if (!owners.TryGetValue(owner, out var input)) throw Invalid("Undeclared variable owner or context");
-            return FlowchartVariableBindingReader.Read(input.Bytes, input.Row, input.Source.Identity,
-                request.Revision, input.Source.Extent, owner, token);
+            return Container(input, request.Revision, owner, token);
         }
 
-        var gui = Container(request.GuiOwner);
-        FlowchartVariableBinding Reference(Guid id) =>
-            gui.Variables.SingleOrDefault(v => v.Id == id) is { ObjectReference: not null } reference ? reference :
-                throw Invalid("Missing GUI object reference");
-        var active = Reference(Active);
-        var saved = Reference(Saved);
-        if (active.ObjectReference!.Target == saved.ObjectReference!.Target) throw Invalid("Active and saved owners coincide");
-        var variables = Container(active.ObjectReference.Target);
+        var (active, saved) = GuiReferences(Resolve(request.GuiOwner));
+        var variables = Resolve(active.ObjectReference!.Target);
         if (!request.Scripts.Any(s => s.Group.Ordinal == variables.Identity.Ordinal))
             throw Invalid("Missing update script candidate for active group");
 
@@ -231,16 +265,14 @@ public static class FlowchartEvidenceReader
                 throw Invalid("Missing selected script chunk");
             }
             if (selected.LuaChunk?.Value is not { } chunk) throw Invalid("Malformed or unsupported selected script");
-            var tag = chunk.RootPrototype.SourceName;
-            if (tag.IsNull || tag.ContentBytes.Length < 18 || tag.ContentBytes[0] != '{' || tag.ContentBytes[17] != '}' ||
-                !ulong.TryParse(tag.ContentBytes.AsSpan(1, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture,
-                    out ulong objectId)) throw Invalid("Invalid script object tag");
+            var scriptOwner = ScriptOwner(chunk);
             if (selected.SelectedChunk is not { } member || selected.Bundle.Value is not { } bundle ||
+                (candidate.ExpectedChunkKey is { } expected && member.OpaqueKey != expected) ||
                 bundle.Chunks.Count(c => c.OpaqueKey == member.OpaqueKey) != 1)
                 throw Invalid("Missing or ambiguous script chunk key");
             var declarations = links.Where(l => l.ChunkKey == member.OpaqueKey &&
-                l.Link.Group.Ordinal == candidate.Group.Ordinal && l.Link.Target == input.Source.Identity &&
-                l.Link.Owner == new FlowchartVariableOwner(objectId, "")).Select(l => l.Link).ToArray();
+                l.Group.Ordinal == candidate.Group.Ordinal && l.Type == 63 && l.Id == input.Row.Id &&
+                l.Owner == scriptOwner).Select(l => l.Bind(input.Row)).ToArray();
             if (declarations.Length != 1) throw Invalid("Missing or ambiguous typed script link for source object and chunk");
             var operands = Lua51OperandReader.Read(selected.LuaChunk, new(MaximumAnalysisBytes: SemanticBytes), token);
             var report = FlowchartScriptEvidenceReader.Read(operands, token);
@@ -279,7 +311,8 @@ public static class FlowchartEvidenceReader
         var result = new FlowchartChapterEvidence(request.Revision, request.Generation, fromArchive,
             menuLinks[0], chart.InputSha256, chart.ChartIndex, chart.ChapterClass, chart.ContentSha256,
             active, saved, variables, Array.AsReadOnly(data.Values.Select(x => x.Source).ToArray()),
-            scripts.AsReadOnly(), facts.AsReadOnly(), dispatches.AsReadOnly(), diagnostics.AsReadOnly());
+            scripts.AsReadOnly(), facts.AsReadOnly(), dispatches.AsReadOnly(), diagnostics.AsReadOnly())
+            { Discovery = request.Discovery };
         return (result, retained);
 
         (FlowchartAccessMatch, string?) Match(FlowchartVariableAccess access)
@@ -301,9 +334,9 @@ public static class FlowchartEvidenceReader
     }
 
     // Traverse direct typed children only. Marker values are the observed QD component profile.
-    private static void ReadLinks(Input input, FlowchartEvidenceRequest request,
+    internal static void ReadLinks(Input input, SourceRevision revision, bool includeScripts,
         Dictionary<FlowchartVariableOwner, Input> owners,
-        List<(FlowchartTypedLink Link, ulong? ChunkKey)> links, CancellationToken token)
+        List<GroupReference> links, CancellationToken token)
     {
         const uint objects = 0x590BAE3, guid = 0x4EBF4, context = 0xA65ACB4, components = 0x76023F3,
             attributes = 0x8FD4173, properties = 0x6CCD6A3, marker = 0x4F8E898,
@@ -314,7 +347,7 @@ public static class FlowchartEvidenceReader
         if (!raw.Span[..13].SequenceEqual("QZIP\0NOCHK___"u8) || Word(13) != 1 ||
             Word(17) != raw.Length - 21 || raw.Span[21] != 0 || raw.Span[22] != 0 || Word(23) != raw.Length - 27)
             throw Invalid("Invalid group framing");
-        var result = new QdPropertyValueReader().Read(raw[27..], source.Identity, request.Revision,
+        var result = new QdPropertyValueReader().Read(raw[27..], source.Identity, revision,
             new(source.Identity, 27, raw.Length - 27), [source.Extent],
             new(MaximumNodes: 50_000, MaximumEdges: 50_000, MaximumRetainedBytes: 64 << 20), token);
         var doc = result.Value ?? throw Invalid("Group property decoding failed");
@@ -346,8 +379,7 @@ public static class FlowchartEvidenceReader
                                 Link(attr, 18002);
                         break;
                     case 0x00264484: // GC_SCRIPT_CONTEXT
-                        if (!request.Scripts.Any(s => s.Group.Ordinal == input.Row.Ordinal) ||
-                            Optional(component, properties) is not { } props) break;
+                        if (!includeScripts || Optional(component, properties) is not { } props) break;
                         var roles = new HashSet<uint>();
                         foreach (var property in Members(props))
                         {
@@ -376,12 +408,9 @@ public static class FlowchartEvidenceReader
                 var i = Field(attr, id);
                 if (Number(t) != expected) throw Invalid("Unexpected reference type");
                 uint nativeId = Number(i);
-                var target = expected == 18002 ? request.Menu :
-                    request.Scripts.FirstOrDefault(s => s.Bundle.Id == nativeId)?.Bundle;
-                if (target is null || target.Id != nativeId) return;
                 if (links.Count >= 4096) throw Invalid("Reference limit");
-                links.Add((new(source.Identity, owner, key.ValueExtent!, t.ValueExtent!, i.ValueExtent!,
-                    new(request.Revision.IndexContentId, target.Ordinal)), chunkKey));
+                links.Add(new(source.Identity, owner, key.ValueExtent!, t.ValueExtent!, i.ValueExtent!,
+                    expected, nativeId, chunkKey));
             }
         }
 

@@ -19,11 +19,37 @@ if (args is ["--pinned-browser", var browserDirectory])
     PinnedBrowserEvidenceChecks.Run(browserDirectory);
     return;
 }
+if (args is ["--pinned-acquisition", var acquisitionDirectory])
+{
+    PinnedAcquisitionChecks.RunAsync(acquisitionDirectory).GetAwaiter().GetResult();
+    return;
+}
+if (args is ["--pinned-discovery", var discoveryDirectory])
+{
+    PinnedDiscoveryChecks.Run(discoveryDirectory);
+    return;
+}
+if (args is ["--pinned-archive-discovery", var adapterDirectory])
+{
+    PinnedArchiveDiscoveryChecks.RunAsync(adapterDirectory).GetAwaiter().GetResult();
+    return;
+}
+if (args is ["--pinned-fun-fair-catalog", var catalogDirectory])
+{
+    PinnedFunFairCatalogChecks.RunAsync(catalogDirectory).GetAwaiter().GetResult();
+    return;
+}
+if (args is ["--synthetic-acquisition"])
+{
+    DiscoveryChecks.CheckSyntheticArchiveAsync().GetAwaiter().GetResult();
+    return;
+}
 if (args.Length != 0)
-    throw new ArgumentException("Use no arguments for synthetic checks or --pinned-groups, --pinned-scripts or --pinned-browser with a directory.");
+    throw new ArgumentException("Use no arguments for in-memory checks, --synthetic-acquisition for generated files or --pinned-groups, --pinned-scripts, --pinned-browser, --pinned-acquisition, --pinned-discovery, --pinned-archive-discovery or --pinned-fun-fair-catalog with a directory.");
 
 // Default checks use only synthetic Lua chunks and NOCHK v1 groups.
 LuaOperandChecks.Run();
+PinnedAcquisitionChecks.CheckPlan();
 const ulong ownerId = 0xFE00000000000042, targetId = 0xAB00000000000042;
 const string first = "11111111-2222-4333-8444-555555555555";
 const string second = "aaaabbbb-cccc-4ddd-8eee-ffffffffffff";
@@ -156,6 +182,7 @@ var decoy = Group(Obj(Wide(0x4EBF4, ownerId), ListOf(0x76023F3, nonVariable)));
 Reject<InvalidDataException>(() => Read(decoy), "unrelated component", "Missing variable marker");
 Console.WriteLine($"Passed {passed} synthetic flowchart binding checks.");
 BrowserEvidenceChecks.Run();
+DiscoveryChecks.Run();
 
 static ReadOnlySpan<byte> Slice(byte[] bytes, DecodedExtent e) =>
     bytes.AsSpan(checked((int)e.Offset), checked((int)e.Length));

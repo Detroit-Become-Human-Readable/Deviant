@@ -5,11 +5,18 @@ using Deviant.Formats.Narrative;
 namespace Deviant.Browser;
 
 /// <summary>Only these resources are in scope. A script is paired with its proposed declaring group.</summary>
-public sealed record FlowchartScriptCandidate(ResourceRecord Group, ResourceRecord Bundle, int Chunk);
+public sealed record FlowchartScriptCandidate(ResourceRecord Group, ResourceRecord Bundle, int Chunk)
+{
+    public ulong? ExpectedChunkKey { get; init; }
+}
 public sealed record FlowchartEvidenceRequest(SourceRevision Revision, long Generation, ResourceRecord Menu,
     string MenuSha256, int ChartIndex, string ChapterClass, string ContentSha256,
     FlowchartVariableOwner GuiOwner, IReadOnlyList<ResourceRecord> Groups,
-    IReadOnlyList<FlowchartScriptCandidate> Scripts);
+    IReadOnlyList<FlowchartScriptCandidate> Scripts)
+{
+    public FlowchartDiscoveryCoverage? Discovery { get; internal init; }
+    internal IReadOnlyList<FlowchartEvidenceSource> DiscoveryPins { get; init; } = [];
+}
 
 /// <summary>Caller-supplied bytes for detached analysis. These do not establish archive-wide uniqueness.</summary>
 public sealed record FlowchartEvidenceInput(ResourceIdentity Identity, SourceRevision Revision,
@@ -42,7 +49,8 @@ public sealed record FlowchartChapterEvidence(SourceRevision Revision, long Gene
     IReadOnlyList<FlowchartScriptSource> Scripts, IReadOnlyList<FlowchartAccessEvidence> Accesses,
     IReadOnlyList<FlowchartNodeDispatch> Dispatches, IReadOnlyList<Lua51OperandIssue> Diagnostics)
 {
-    public bool IsPartial => Diagnostics.Count != 0 || Accesses.Any(a => a.Match is
+    public FlowchartDiscoveryCoverage? Discovery { get; internal init; }
+    public bool IsPartial => Discovery is { IsPartial: true } || Diagnostics.Count != 0 || Accesses.Any(a => a.Match is
         FlowchartAccessMatch.AmbiguousNode or FlowchartAccessMatch.UnknownVariable or FlowchartAccessMatch.IncompatibleValueType);
 }
 
