@@ -25,12 +25,16 @@ internal static class ProductionProjectionChecks
             {
                 new("1","choice",0,0,0,null,null,null,xml),
                 new("2","action",500,0,0,"Follow",null,null,xml),
-                new("3","action",0,76,0,"Nearby",null,null,xml)
+                new("3","action",0,76,0,"Nearby",null,null,xml),
+                new("4","event",-500,0,0,"Before",null,null,xml)
             };
             for(int i=0;i<8;i++)nodes.Add(new($"option-{i}","subchoice",null,null,null,
                 $"Choice number {i}",$"key_{i}","1",xml));
             yield return new("MENU_FLOWCHART_FIXTURE.gfx","Fixture",0,0,0,0,0,0,0,"fixture","fixture",
-                xml,nodes,[new("1","2",null,null,null,null,xml)]);
+                xml,nodes,[new("1","2","right","left",null,null,xml),
+                    new("option-0","2","right","left","-3","5",xml),
+                    new("option-7","2","right","left","2","-5",xml),
+                    new("4","option-7","right","left","0","0",xml)]);
             yield break;
         }
 
@@ -78,11 +82,40 @@ internal static class ProductionProjectionChecks
         using var a=JsonDocument.Parse(off.Json);using var b=JsonDocument.Parse(on.Json);
         Check(off.Session==on.Session&&off.NestedChoices.Count==0&&!a.RootElement.TryGetProperty("choices",out _)&&
             a.RootElement.GetProperty("nodes").GetRawText()==b.RootElement.GetProperty("nodes").GetRawText()&&
-            a.RootElement.GetProperty("edges").GetRawText()==b.RootElement.GetProperty("edges").GetRawText(),
-            $"{chart.MenuName} identical authored geometry, endpoints and session");
+            off.Placements.Count==on.Placements.Count&&off.Placements.All(p=>on.Placements.GetValueOrDefault(p.Key)==p.Value),
+            $"{chart.MenuName} identical authored centers, sizes and session");
         var ids=chart.Nodes.Where(n=>n.Type=="subchoice"&&!n.HasAuthoredPosition).Select(n=>n.Id).ToArray();
         Check(ids.SequenceEqual(on.NestedChoices.Select(n=>n.Id))&&ids.All(id=>!off.NodeIds.Contains(id)&&
             on.NodeIds.Contains(id)&&!on.Placements.ContainsKey(id)),"child selection without invented placements");
+        var ordinary=a.RootElement.GetProperty("edges").EnumerateArray().ToArray();
+        var all=b.RootElement.GetProperty("edges").EnumerateArray().ToArray();
+        Check(all.Length==chart.Links.Count&&all.Select((edge,i)=>{
+            var l=chart.Links[i];
+            return edge.GetProperty("id").GetString()==$"link-{i}"&&edge.GetProperty("source").GetString()==l.Origin&&
+                edge.GetProperty("target").GetString()==l.Target&&edge.GetProperty("sourceSide").GetString()==l.OriginPoint&&
+                edge.GetProperty("targetSide").GetString()==l.TargetPoint&&edge.GetProperty("offsetOrigin").GetString()==l.OffsetOrigin&&
+                edge.GetProperty("offsetTarget").GetString()==l.OffsetTarget&&edge.GetProperty("anchors").GetString()==l.Authored.Attributes.GetValueOrDefault("anchors");
+        }).All(x=>x),"all source IDs, directions, offsets and guides retained");
+        var direct=chart.Links.Where(l=>off.Placements.ContainsKey(l.Origin)&&off.Placements.ContainsKey(l.Target)).ToArray();
+        Check(ordinary.Select(e=>e.GetRawText()).SequenceEqual(all.Where(e=>
+            off.Placements.ContainsKey(e.GetProperty("source").GetString()!)&&off.Placements.ContainsKey(e.GetProperty("target").GetString()!))
+            .Select(e=>e.GetRawText())),"ordinary link projection unchanged");
+        int incoming=off.Placements.Keys.Count(id=>!direct.Any(l=>l.Target==id)&&chart.Links.Any(l=>l.Target==id));
+        int isolated=off.Placements.Keys.Count(id=>!direct.Any(l=>l.Origin==id||l.Target==id)&&chart.Links.Any(l=>l.Origin==id||l.Target==id));
+        int members=ids.Count(id=>!chart.Links.Any(l=>l.Origin==id||l.Target==id));
+        var expected=chart.MenuName switch
+        {
+            "MENU_FLOWCHART_01C.gfx"=>(34,36,1,1,12),
+            "MENU_FLOWCHART_07M.gfx"=>(75,92,8,2,25),
+            "MENU_FLOWCHART_07K.gfx"=>(44,44,0,0,8),
+            "MENU_FLOWCHART_FIXTURE.gfx"=>(1,4,0,1,6),
+            _=>throw new Exception("Unexpected directed fixture.")
+        };
+        Check((ordinary.Length,all.Length,incoming,isolated,members)==expected,
+            $"{chart.MenuName} ordinary={ordinary.Length}, expanded={all.Length}, restored incoming={incoming}, isolated restored={isolated}, membership only={members}");
+        if(chart.MenuName=="MENU_FLOWCHART_07K.gfx")
+            Check(on.NestedChoices.Single(c=>c.Id=="46").Parent=="44"&&chart.Links.All(l=>l.Origin!="46"&&l.Target!="46"),
+                "07K option 46 belongs to 44 without a story link");
         return (off,on);
     }
 
@@ -298,6 +331,12 @@ internal static class ProductionProjectionChecks
         Check(FlowchartNativeLayout.CountForegroundOverlaps(placed.Values)>0,"native overlap diagnostic preserves authored positions rather than rearranging");
         Check(placed["2"].Width==340&&placed["2"].Height==50&&placed["5"].Width==750&&placed["5"].AnchorWidth==500&&placed["5"].Height==336&&placed["5"].X==750&&placed["5"].Y==434,"native event and checkpoint display extents");
         var projection=FlowchartProjection.Build(doc,new Dictionary<string,string>(),new Dictionary<string,string>());
+        var badChildLinks=doc with{Links=[..links,new("4","5",null,null,null,null,links[0].Authored),
+            new("6","5",null,null,null,null,links[0].Authored)]};
+        var excluded=FlowchartProjection.Build(badChildLinks,new Dictionary<string,string>(),new Dictionary<string,string>(),showHiddenNodes:true);
+        using(var invalid=JsonDocument.Parse(excluded.Json))
+            Check(excluded.NestedChoices.Count==0&&invalid.RootElement.GetProperty("edges").GetArrayLength()==1,
+                "non-choice parents and unresolved placement never admit endpoints");
         using var json=JsonDocument.Parse(projection.Json);
         var root=json.RootElement;var rendered=root.GetProperty("nodes").EnumerateArray().ToArray();
         var card=rendered.Single(n=>n.GetProperty("id").GetString()=="3");

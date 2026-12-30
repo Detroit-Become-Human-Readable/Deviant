@@ -1,6 +1,6 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import {normalizeSide,parseGuide,projectedGuidePath,initialViewport} from '../src/routing.mjs';
-import {parseHostMessage,outbound,paneGesture,navigationItems} from '../src/contract.mjs';
+import {parseHostMessage,outbound,paneGesture,navigationItems,withOptionPorts,relatedEdge} from '../src/contract.mjs';
 test('flowchart signals are session scoped and carry no media or node commands',()=>{
  for(const type of ['chartReady','panStart','panEnd','panCancel']){
    assert.deepEqual(outbound(type,'graph',null),{version:1,type,session:'graph',id:null});
@@ -114,7 +114,7 @@ test('initial viewport favors first connected readable cluster, not isolated roo
 });
 
 import {compactGraph} from '../src/compact.mjs';
-test('nested choice rows are searchable and selectable without adding nodes or link endpoints',()=>{
+test('choice membership is searchable and selectable without inventing nodes or story edges',()=>{
  const base={version:1,type:'graph',session:'fixture',nodes:[
    {id:'a',x:77,y:12,kind:'Choice',width:340,height:50},{id:'b',x:100,y:500,kind:'Event'}],
    edges:[{id:'1',source:'a',target:'b'}],selectedId:'c7'};
@@ -133,7 +133,41 @@ test('nested choice rows are searchable and selectable without adding nodes or l
  assert.equal(on.nodes[0].height,50);
  for(const bad of [null,{},[null],[...choices,choices[0]],...[{id:'a'},{parentId:'b'},{parentId:'missing'},{label:''}].map(p=>[{...choices[0],...p}])])
    assert.equal(parseHostMessage({...base,choices:bad}),null);
- assert.equal(parseHostMessage({...base,choices,edges:[{id:'2',source:'c1',target:'a'}]}),null);
+ assert.equal(parseHostMessage({...base,edges:[{id:'2',source:'c1',target:'a'}]}),null);
+ assert.equal(withOptionPorts(on).nodes[0].data.choicePorts,undefined);
+ assert.ok(on.nodes[0].data.choices.every(c=>!c.connected));
+});
+test('explicit nested links preserve option identity, direction, offsets and guides in both layouts',()=>{
+ const message={version:1,type:'graph',session:'nested',nodes:[
+   {id:'a',x:0,y:0,kind:'Choice'},{id:'b',x:530,y:300,kind:'Choice'},{id:'c',x:960,y:0,kind:'Event'}],
+   choices:[{id:'x',parentId:'a',label:'X'},{id:'y',parentId:'a',label:'Y'},{id:'z',parentId:'b',label:'Z'}],
+   edges:[{id:'0',source:'a',target:'c',sourceSide:'right',targetSide:'left'},
+     {id:'1',source:'x',target:'c',sourceSide:'right',targetSide:'left',offsetOrigin:'5',anchors:'20xp|40y%'},
+     {id:'2',source:'y',target:'c',sourceSide:'right',targetSide:'left'},
+     {id:'3',source:'c',target:'z',sourceSide:'down',targetSide:'up',offsetTarget:'7'},
+     {id:'4',source:'y',target:'z',sourceSide:'right',targetSide:'left'}]};
+ const graph=parseHostMessage(message);
+ for(const layout of [graph,compactGraph(graph)]){
+  const view=withOptionPorts(layout);
+  assert.equal(view.nodes.length,3);
+  assert.deepEqual(view.edges.map(e=>[e.id,e.data.sourceOption?.id??e.source,e.data.targetOption?.id??e.target]),
+    message.edges.map(e=>[e.id,e.source,e.target]));
+  assert.equal(view.edges[0],layout.edges[0]);
+  assert.equal(view.edges[1].data.originOffset,5);
+  assert.equal(view.edges[3].data.targetOffset,7);
+  assert.deepEqual(view.edges[1].data.guides,parseGuide('20xp|40y%'));
+  assert.notEqual(view.edges[1].sourceHandle,view.edges[2].sourceHandle);
+  assert.deepEqual(view.edges.filter(e=>relatedEdge(e,'y')).map(e=>e.id),['2','4']);
+  assert.deepEqual(view.edges.filter(e=>relatedEdge(e,'z')).map(e=>e.id),['3','4']);
+  for(const e of view.edges)for(const end of ['source','target']){
+    const row=e.data[end+'Option'];if(!row)continue;
+    const ports=view.nodes.find(n=>n.id===e[end]).data.choicePorts;
+    const p=ports.find(p=>p.id===e[end+'Handle']);
+    assert.equal(p.option,row.id);assert.equal(p.type,end);assert.equal(p.side,e.data[end+'Side']);
+  }
+ }
+ assert.equal(parseHostMessage({...message,choices:message.choices.slice(0,2)}),null);
+ assert.equal(parseHostMessage({...message,choices:[...message.choices,{id:'m',parentId:'x',label:'bad'}]}),null);
 });
 test('compact preserves all IDs and exact story direction, deterministic in cycles and disconnected groups',()=>{
  const parsed=parseHostMessage({version:1,type:'graph',session:'fixture',nodes:[

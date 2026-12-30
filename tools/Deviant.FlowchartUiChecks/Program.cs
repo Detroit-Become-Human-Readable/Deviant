@@ -1,5 +1,7 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -316,6 +318,18 @@ internal static class Program
         Check(failed && stale.Starts==0,"missing media has no substitute");
     }
 
+    [StructLayout(LayoutKind.Sequential)] private struct HostRect {public int Left,Top,Right,Bottom;}
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd,out HostRect rect);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref HostRect rect,uint flags);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetHostStyle(IntPtr hwnd,int index);
+    [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] private static extern IntPtr SetHostStyle(IntPtr hwnd,int index,IntPtr style);
+    private static void RequireHidden(IntPtr handle)
+    {
+        if(handle==IntPtr.Zero||GetForegroundWindow()==handle||!GetWindowRect(handle,out var rect)||
+           MonitorFromRect(ref rect,0)!=IntPtr.Zero||(GetHostStyle(handle,-20).ToInt64()&0x08000000)==0)
+            throw new Exception("Offscreen nonactivating test host unavailable.");
+    }
     private static async Task RunAsync(string profile,ActualVisualFixture? actual=null,bool nested=false,string? menuDirectory=null)
     {
         var window = new Window { ShowActivated = false, ShowInTaskbar = false, Left = -16000, Top = -16000,
@@ -344,7 +358,16 @@ internal static class Program
         var dark = WelcomeIndexBlend.For(WelcomeIndexPhase.Ready);
         try
         {
+            IntPtr handle=IntPtr.Zero;bool activated=false;
+            if(nested)
+            {
+                window.Activated+=(_,_)=>activated=true;
+                handle=new WindowInteropHelper(window).EnsureHandle();
+                SetHostStyle(handle,-20,new IntPtr(GetHostStyle(handle,-20).ToInt64()|0x08000080));
+                RequireHidden(handle);
+            }
             window.Show();
+            if(nested)RequireHidden(handle);
             await Task.Delay(100);
             surface.Render(clock, canvas.RenderSize, new Point(), Rect.Empty, 0, false, dark, 1);
             var environment = await CoreWebView2Environment.CreateAsync(null, profile,
@@ -439,19 +462,29 @@ internal static class Program
             Check(localRequests >= 3, "embedded-only page, script and stylesheet loaded");
             if(nested)
             {
-                foreach(var doc in ProductionProjectionChecks.ChoiceFixtures(menuDirectory))
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(59));
+                var token=limit.Token;
+                // Finish the one bounded source pass before any browser interaction.
+                var choices=ProductionProjectionChecks.ChoiceFixtures(menuDirectory)
+                    .Select(doc=>{token.ThrowIfCancellationRequested();return ProductionProjectionChecks.ChoiceViews(doc);}).ToArray();
+                foreach(var (off,on) in choices)
                 {
-                    var (off,on)=ProductionProjectionChecks.ChoiceViews(doc);
+                    token.ThrowIfCancellationRequested();RequireHidden(handle);
                     activeSession=off.Session;allowed=off.NodeIds.ToHashSet();chartSignals.Clear();selectedId=null;
                     core.PostWebMessageAsJson(off.Json);
                     await Task.Delay(550);
                     Check(chartSignals.SequenceEqual(["chartReady"]) &&
                         await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options').length")=="0","starts collapsed");
+                    await CheckChoicePathsAsync(core,off,false,token);
                     allowed=on.NodeIds.ToHashSet();core.PostWebMessageAsJson(on.Json);
                     await Task.Delay(350);
                     var optionCount=on.NestedChoices.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     Check(await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options button').length")==optionCount,
                         $"inline option count {optionCount}");
+                    await CheckChoicePathsAsync(core,on,false,token);
+                    if(menuDirectory==null)
+                        Check(await core.ExecuteScriptAsync("document.querySelectorAll('.choice-port[data-option-id=\"option-7\"][data-clipped=below]').length")=="2",
+                            "incoming and outgoing handles are pinned for the clipped last row");
                     var child=on.NestedChoices.Last();
                     var id=JsonSerializer.Serialize(child.Id);
                     Check(await core.ExecuteScriptAsync($$"""
@@ -472,8 +505,13 @@ internal static class Program
                           return row.offsetTop>=list.scrollTop && row.offsetTop+row.offsetHeight<=list.scrollTop+list.clientHeight+1;
                         })()
                         """)=="true","selected child scrolls into view and emits child ID");
+                    await CheckChoicePathsAsync(core,on,false,token);
+                    if(menuDirectory==null)
+                        Check(await core.ExecuteScriptAsync("document.querySelectorAll('.choice-port[data-option-id=\"option-7\"][data-clipped=visible]').length===2 && document.querySelectorAll('.related-edge').length===2 && !!document.querySelector('.choice-port[data-option-id=\"option-0\"][data-clipped=above]')")=="true",
+                            "selection refreshes both handles and highlights only the option's links");
                     await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:last-child').click()");
                     await Task.Delay(450);
+                    await CheckChoicePathsAsync(core,on,true,token);
                     Check(await core.ExecuteScriptAsync("""
                         (()=>{
                           const rects=[...document.querySelectorAll('.story-card')].map(n=>n.getBoundingClientRect());
@@ -496,7 +534,11 @@ internal static class Program
                     Check(chartSignals.SequenceEqual(["chartReady"]) &&
                         await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options').length")=="0",
                         "toggling and layout changes do not reopen the chart or signal panning");
+                    await CheckChoicePathsAsync(core,off,false,token);
+                    RequireHidden(handle);Check(!activated,"test host stayed nonactivated");
                 }
+                token.ThrowIfCancellationRequested();
+                if(menuDirectory!=null)Console.WriteLine("Pinned input: 10,465,049 index + 2,686,249 menu bytes = 13,151,298. No localization, images or sound.");
                 Check(rejectedMessages==0&&deniedRequests==deniedFavicons,
                     $"local nested view bridge, rejected messages {rejectedMessages}, denied requests {deniedRequests}, local favicons {deniedFavicons}");
                 return;
@@ -652,6 +694,68 @@ internal static class Program
             Console.WriteLine($"Local resources {localRequests}; denied requests {deniedRequests}; rejected messages {rejectedMessages}");
         }
         finally { try { view.Dispose(); } catch (Exception e) { Console.Error.WriteLine("Dispose: "+e.Message); } window.Close(); }
+    }
+
+    private static async Task CheckChoicePathsAsync(CoreWebView2 core,FlowchartRenderProjection graph,bool compact,CancellationToken token)
+    {
+        using var projection=JsonDocument.Parse(graph.Json);
+        var edges=projection.RootElement.GetProperty("edges").EnumerateArray().Select(e=>new[]{
+            e.GetProperty("id").GetString(),e.GetProperty("source").GetString(),e.GetProperty("target").GetString()}).ToArray();
+        var expected=JsonSerializer.Serialize(edges);
+        var children=JsonSerializer.Serialize(graph.NestedChoices.ToDictionary(n=>n.Id,n=>n.Parent));
+        // Compare SVG coordinates to measured handles rather than accepting a path count alone.
+        var script=$$"""
+            (()=>{
+              const edges={{expected}},children=new Map(Object.entries({{children}}));
+              const svg=new Map([...document.querySelectorAll('.react-flow__edge')].map(el=>[el.dataset.id,el]));
+              if(svg.size!==edges.length)return 'path count '+svg.size+'/'+edges.length;
+              const ports=new Map([...document.querySelectorAll('.choice-port')].map(el=>[el.dataset.handleid,el]));
+              let count=0;
+              const rows=new Map([...document.querySelectorAll('.choice-options button')].map(el=>[el.dataset.storyId,el]));
+              if(rows.size!==children.size)return 'missing rows';
+              for(const [id,parent] of children){
+                const row=rows.get(id),linked=edges.some(e=>e[1]===id||e[2]===id);
+                if(!row||row.closest('.choice-card').dataset.storyId!==parent||
+                   !row.classList.contains(linked?'linked-option':'member-option')||
+                   !row.title.includes(linked?'Authored story link':'No authored story link'))return 'membership '+id;
+              }
+              for(const [i,[id,from,to]] of edges.entries()){
+                const g=svg.get(id),path=g?.querySelector('.react-flow__edge-path');
+                if(!path||!path.getScreenCTM()||!(path.getTotalLength()>0)||getComputedStyle(path).stroke==='none')
+                  return 'missing path '+id;
+                for(const [type,option] of [['source',from],['target',to]]){
+                  if(!children.has(option))continue;
+                  count++;
+                  if(g.dataset.storySource!==from||g.dataset.storyTarget!==to)return 'wrong story IDs '+id;
+                  const port=ports.get('option-'+type+'-'+i);
+                  if(!port||port.dataset.optionId!==option||port.dataset.nodeid!==children.get(option))return 'wrong port '+id;
+                  const rect=port.getBoundingClientRect(),card=port.parentElement.getBoundingClientRect();
+                  const cx=rect.left+rect.width/2,cy=rect.top+rect.height/2;
+                  const pos=port.dataset.handlepos;
+                  const x=pos==='right'?rect.right:pos==='left'?rect.left:cx;
+                  const y=pos==='bottom'?rect.bottom:pos==='top'?rect.top:cy;
+                  const p=path.getPointAtLength(type==='source'?0:path.getTotalLength()).matrixTransform(path.getScreenCTM());
+                  const error=Math.hypot(x-p.x,y-p.y);
+                  if(!Number.isFinite(error)||error>1.25)return 'detached '+id+' '+type+' error='+error;
+                  if(x<card.left-1||x>card.right+1||y<card.top-1||y>card.bottom+1)return 'port outside card '+id;
+                  const row=rows.get(option),list=row.parentElement.getBoundingClientRect(),r=row.getBoundingClientRect();
+                  if((pos==='left'||pos==='right')&&(cy<list.top-1||cy>list.bottom+1||
+                     (port.dataset.clipped==='visible'&&(cy<r.top-1||cy>r.bottom+1))))return 'not on visible row '+id;
+                }
+              }
+              if(count!==ports.size)return 'unexpected choice ports '+ports.size;
+              return 'ok';
+            })()
+            """;
+        string? status=null;
+        for(int attempt=0;attempt<20;attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            status=await core.ExecuteScriptAsync(script).WaitAsync(token);
+            if(status=="\"ok\"")break;
+            await Task.Delay(50,token);
+        }
+        Check(status=="\"ok\"",$"{(compact?"compact":"authored")} SVG paths={edges.Length}, options={graph.NestedChoices.Count} and measured endpoints: {status}");
     }
 
     private static async Task CheckActualVisualAsync(CoreWebView2 core,Grid grid,Grid canvas,WelcomeMotionSurface surface,TextBlock inspector,

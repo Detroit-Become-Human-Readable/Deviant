@@ -26,31 +26,67 @@ function graph(message) {
     }};
     nodes.push(node);byId.set(n.id,node);
   }
+  // Option IDs are authored endpoints. Their owning cards supply the React Flow
+  // node IDs only; an option never acquires a made-up canvas position.
+  const options=new Map();
+  if(message.choices!==undefined){
+    if(!Array.isArray(message.choices)||message.choices.length+nodes.length>20000)return null;
+    for(const c of message.choices){
+      const parent=byId.get(c?.parentId);
+      // React Flow measures handles with an attribute selector containing the node ID.
+      if(!parent||/["\\\u0000-\u001f]/.test(parent.id)||parent.data.kind!=='Choice'||parent.data.variant!=='event'||
+        !token(c.id)||ids.has(c.id)||!text(c.label))return null;
+      ids.add(c.id);
+      const rows=parent.data.choices??=[];
+      const row={id:c.id,label:c.label,variable:text(c.variable),parentId:parent.id,index:rows.length,
+        hasStoryLink:c.hasStoryLink===true,connected:false};
+      rows.push(row);options.set(c.id,row);
+    }
+  }
   for (const e of message.edges) {
     if (!e || !token(e.id) || edgeIds.has(e.id) || !ids.has(e.source) || !ids.has(e.target)) return null;
     edgeIds.add(e.id);
     const sourceSide=normalizeSide(e.sourceSide),targetSide=normalizeSide(e.targetSide);
     const sourceHandle=sourceSide?'out-'+sourceSide:undefined,targetHandle=targetSide?'in-'+targetSide:undefined;
     const guides=parseGuide(e.anchors),originOffset=parseOffset(e.offsetOrigin),targetOffset=parseOffset(e.offsetTarget);
-    const sourceNode=byId.get(e.source),targetNode=byId.get(e.target);
+    const sourceOption=options.get(e.source),targetOption=options.get(e.target);
+    const sourceNode=byId.get(sourceOption?.parentId??e.source),targetNode=byId.get(targetOption?.parentId??e.target);
+    if(sourceOption)sourceOption.connected=true;
+    if(targetOption)targetOption.connected=true;
     const valid=!!sourceSide&&!!targetSide&&guides!==null&&originOffset!==null&&targetOffset!==null;
-    edges.push({id:e.id,source:e.source,target:e.target,sourceHandle,targetHandle,type:'guided',
-      data:{anchorResolved:valid,sourceSide,targetSide,guides,originOffset,targetOffset,
+    edges.push({id:e.id,source:sourceNode.id,target:targetNode.id,sourceHandle,targetHandle,type:'guided',
+      data:{anchorResolved:valid,sourceSide,targetSide,guides,originOffset,targetOffset,sourceOption,targetOption,
         sourceWidth:sourceNode.data.anchorWidth,sourceHeight:sourceNode.data.anchorHeight,targetWidth:targetNode.data.anchorWidth,targetHeight:targetNode.data.anchorHeight}});
   }
-  // Validate children only after all graph endpoints. They are selectable rows,
-  // never React Flow nodes or routing targets.
-  if(message.choices!==undefined){
-    if(!Array.isArray(message.choices)||message.choices.length+nodes.length>20000)return null;
-    for(const c of message.choices){
-      const parent=byId.get(c?.parentId);
-      if(!parent||parent.data.kind!=='Choice'||parent.data.variant!=='event'||
-        !token(c.id)||ids.has(c.id)||!text(c.label))return null;
-      ids.add(c.id);
-      (parent.data.choices??=[]).push({id:c.id,label:c.label,variable:text(c.variable)});
-    }
-  }
   return {session:message.session,nodes,edges,selectedId:ids.has(message.selectedId)?message.selectedId:null};
+}
+// Choose ports after layout: compact mode derives its own approach sides.
+export function withOptionPorts(graph){
+  const ports=new Map();
+  const edges=graph.edges.map((edge,i)=>{
+    const {sourceOption,targetOption,sourceSide,targetSide,originOffset,targetOffset,compact}=edge.data;
+    if(!sourceOption&&!targetOption)return edge;
+    const from=sourceOption?.id??edge.source,to=targetOption?.id??edge.target;
+    const routed={...edge,ariaLabel:'Story link from '+from+' to '+to,
+      domAttributes:{'data-story-source':from,'data-story-target':to}};
+    function attach(row,type,side,offset){
+      if(!row)return;
+      const id='option-'+type+'-'+i;
+      if(!ports.has(row.parentId))ports.set(row.parentId,[]);
+      ports.get(row.parentId).push({id,type,side,index:row.index,option:row.id,offset:compact?0:offset??0});
+      routed[type+'Handle']=id;
+    }
+    attach(sourceOption,'source',sourceSide??'right',originOffset);
+    attach(targetOption,'target',targetSide??'left',targetOffset);
+    return routed;
+  });
+  if(!ports.size)return graph;
+  const nodes=graph.nodes.map(n=>ports.has(n.id)?{...n,data:{...n.data,choicePorts:ports.get(n.id)}}:n);
+  return {...graph,nodes,edges};
+}
+export function relatedEdge(edge,selection){
+  return edge.source===selection||edge.target===selection||
+    edge.data.sourceOption?.id===selection||edge.data.targetOption?.id===selection;
 }
 export function navigationItems(nodes,search){
   const q=search.trim().toLocaleLowerCase(),items=[];

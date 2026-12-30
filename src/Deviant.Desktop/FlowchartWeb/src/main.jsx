@@ -1,9 +1,9 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ReactFlow, Controls, MiniMap, Panel, useReactFlow, Handle, Position, MarkerType, BaseEdge, getSmoothStepPath } from '@xyflow/react';
+import { ReactFlow, Controls, MiniMap, Panel, useReactFlow, useUpdateNodeInternals, Handle, Position, MarkerType, BaseEdge, getSmoothStepPath } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './flowchart.css';
-import { emptyGraph, navigationItems, outbound, paneGesture, parseHostMessage, sides } from './contract.mjs';
+import { emptyGraph, navigationItems, outbound, paneGesture, parseHostMessage, relatedEdge, sides, withOptionPorts } from './contract.mjs';
 import {projectedGuidePath,initialViewport} from './routing.mjs';
 import {compactGraph} from './compact.mjs';
 
@@ -19,14 +19,42 @@ function Thumb({data}) {
   const message=!failed&&data.imageState==='deferred'?'Preview not loaded':'Image unavailable'; return <div className="node-image missing" aria-label={message}><span>◇</span> {message}</div>;
 }
 const StoryNode = memo(function StoryNode({id,data,selected}) {
-  const list=useRef(null);
-  useEffect(()=>{
+  const list=useRef(null),updateInternals=useUpdateNodeInternals();
+  useLayoutEffect(()=>{
     const group=list.current,row=group?.querySelector('[aria-pressed="true"]');
     if(!row)return;
     if(row.offsetTop<group.scrollTop)group.scrollTop=row.offsetTop;
     else if(row.offsetTop+row.offsetHeight>group.scrollTop+group.clientHeight)
       group.scrollTop=row.offsetTop+row.offsetHeight-group.clientHeight;
   },[data.selectedChild,data.compact]);
+  useLayoutEffect(()=>{
+    const group=list.current,ports=data.choicePorts;
+    if(!group||!ports?.length)return;
+    const handles=group.parentElement.querySelectorAll('.choice-port');
+    // Handles live outside the scrolling list. Pin clipped options to its near
+    // edge until the user scrolls them back into view, including search jumps.
+    const measure=()=>{
+      const h=group.clientHeight,w=group.clientWidth;
+      if(!h||!w)return;
+      const clamp=(v,max)=>Math.min(max-2,Math.max(2,v));
+      const offsets=ports.map(port=>{
+        const row=group.children[port.index],height=row.offsetHeight;
+        const center=row.offsetTop+height/2-group.scrollTop;
+        const vertical=port.side==='top'||port.side==='bottom';
+        const y=center+clamp(height/2+port.offset,height)-height/2;
+        return {axis:vertical?'left':'top',value:vertical?group.offsetLeft+clamp(w/2+port.offset,w):group.offsetTop+clamp(y,h),
+          clipped:center<0?'above':center>h?'below':'visible'};
+      });
+      offsets.forEach(({axis,value,clipped},i)=>{
+        handles[i].style[axis]=value+'px';handles[i].dataset.clipped=clipped;
+      });
+      updateInternals(id);
+    };
+    measure();
+    const observer=new ResizeObserver(measure);observer.observe(group);
+    group.addEventListener('scroll',measure,{passive:true});
+    return ()=>{observer.disconnect();group.removeEventListener('scroll',measure);};
+  },[id,data.choicePorts,data.selectedChild,data.compact]);
   const mark = data.localized ? '' : data.labelOrigin==='stored'?'Stored label; translation not loaded':
     data.labelOrigin==='variable'?'Stored variable; translation not loaded':'Event identifier; translation not loaded';
   const handlers={onClick:()=>data.select(id),onMouseEnter:()=>data.hover(id),onMouseLeave:()=>data.hover(null),
@@ -48,11 +76,15 @@ const StoryNode = memo(function StoryNode({id,data,selected}) {
   if(data.choices?.length)return <article className={'story-card choice-card'+(data.compact?'':' native-glyph')+(selected?' selected':'')}
     data-story-id={id} aria-label={data.label}>
     {ports}
+    {data.choicePorts?.map(p=><Handle key={p.id} id={p.id} type={p.type} position={position[p.side]}
+      className="choice-port" data-option-id={p.option} isConnectable={false}/>)}
     <button type="button" className="choice-heading nodrag" {...handlers} title={data.label}
       aria-pressed={selected&&!data.selectedChild}>{label}</button>
     <div ref={list} className="choice-options nodrag nopan nowheel" role="group" aria-label="Options"
       onScroll={data.onScroll}>
-      {data.choices.map(c=><button type="button" key={c.id} data-story-id={c.id} title={c.label}
+      {data.choices.map(c=><button type="button" key={c.id} data-story-id={c.id}
+        className={c.connected?'linked-option':'member-option'}
+        title={c.label+' · Option of '+data.label+' · '+(c.connected?'Authored story link':c.hasStoryLink?'Story endpoint unavailable':'No authored story link')}
         aria-pressed={c.id===data.selectedChild}
         onPointerDown={e=>e.stopPropagation()}
         onClick={e=>{e.stopPropagation();data.select(c.id);}}
@@ -69,7 +101,10 @@ const StoryNode = memo(function StoryNode({id,data,selected}) {
 });
 const nodeTypes = {story:StoryNode};
 function GuidedEdge({id,sourceX,sourceY,targetX,targetY,sourcePosition,targetPosition,data,markerEnd,style}) {
-  const routed=data.compact?null:projectedGuidePath({sourceX,sourceY,targetX,targetY,...data});
+  // The row handle already includes its authored offset within the visible list.
+  const routed=data.compact?null:projectedGuidePath({sourceX,sourceY,targetX,targetY,...data,
+    originOffset:data.sourceOption&&data.originOffset!==null?0:data.originOffset,
+    targetOffset:data.targetOption&&data.targetOffset!==null?0:data.targetOffset});
   const [fallback]=getSmoothStepPath({sourceX,sourceY,targetX,targetY,sourcePosition,targetPosition,borderRadius:6});
   return <BaseEdge id={id} path={routed??fallback} markerEnd={markerEnd} style={style}/>;
 }
@@ -92,7 +127,8 @@ function GraphNavigator({nodes,selection,choose,reduced,mode,setMode}) {
     <input aria-label="Find event" type="search" placeholder="Find event…" value={search} onChange={e=>setSearch(e.target.value)}/>
     <select aria-label="Jump to event" data-flow-jump value="" onChange={e=>jump(e.target.value)}>
       <option value="">Jump to event ({matches.length})</option>
-      {matches.map(n=><option key={n.id} value={n.id}>{n.label} · {n.kind}{n.parent.id!==n.id?' · '+n.parent.data.label:''}</option>)}
+      {matches.map(n=><option key={n.id} value={n.id}>{n.label} · {n.kind}{n.parent.id!==n.id?' · '+n.parent.data.label:''}
+        {n.connected===false?(n.hasStoryLink?' · Endpoint unavailable':' · No story link'):''}</option>)}
     </select>
     <div className="graph-nav-buttons">
       <button type="button" onClick={()=>start&&jump(start.id)} disabled={!start}>Start</button>
@@ -162,7 +198,7 @@ function App() {
     return ()=>{window.chrome?.webview?.removeEventListener('message',receive); resize.disconnect();cancelAnimationFrame(frame.current);};
   },[scheduleBounds]);
   const hover=useCallback(id=>{hovered.current=id;scheduleBounds();},[scheduleBounds]);
-  const display=useMemo(()=>mode==="compact"?compactGraph(graph):graph,[mode,graph]);
+  const display=useMemo(()=>withOptionPorts(mode==="compact"?compactGraph(graph):graph),[mode,graph]);
   const width=root.current?.clientWidth,height=root.current?.clientHeight;
   const focused=selection&&display.nodes.find(n=>n.id===selection||n.data.choices?.some(c=>c.id===selection)),zoom=mode==="compact"?.85:display.nodes.some(n=>n.data.nativeGeometry)?nativeZoom(width,height):.9;
   const parentSelection=focused?.id??null;
@@ -177,7 +213,7 @@ function App() {
       nodes={display.nodes.map(n=>({...n,style:n.data.variant==='group'&&!n.data.compactGroup?{pointerEvents:'none'}:undefined,
         data:{...n.data,select:choose,hover,onScroll:scheduleBounds,selectedChild:n.id===parentSelection&&selection!==n.id?selection:null},
         selected:n.id===parentSelection}))}
-      edges={display.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed,color:edgeColor},className:(e.data.compact?'compact-edge':e.data.anchorResolved?'authored-edge':'unresolved-edge')+(selection?(e.source===selection||e.target===selection)?' related-edge':' dim-edge':'')}))}
+      edges={display.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed,color:edgeColor},className:(e.data.compact?'compact-edge':e.data.anchorResolved?'authored-edge':'unresolved-edge')+(selection?relatedEdge(e,selection)?' related-edge':' dim-edge':'')}))}
       nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
       edgesFocusable={false} edgesReconnectable={false} zIndexMode="manual" elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
       deleteKeyCode={null} multiSelectionKeyCode={null} defaultViewport={defaultViewport} fitViewOptions={{padding:0.14,maxZoom:1}}

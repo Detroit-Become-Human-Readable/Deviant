@@ -17,7 +17,6 @@ internal static class FlowchartProjection
     {
         var placements=FlowchartNativeLayout.Resolve(current,labels);
         var positioned=current.Nodes.Where(n=>placements.ContainsKey(n.Id)).ToArray();
-        var ids=positioned.Select(n=>n.Id).ToHashSet(StringComparer.Ordinal);
         var nodes=positioned.Select(n=>
         {
             var p=placements[n.Id];
@@ -29,23 +28,23 @@ internal static class FlowchartProjection
                 width=p.Width,height=p.Height,anchorWidth=p.AnchorWidth,anchorHeight=p.AnchorHeight,imageExpected=n.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable,image=Image(n,imageHashes),imageState=Image(n,imageHashes) is not null?"loaded":n.ThumbnailStatus==FlowchartThumbnailStatus.Exact?(imageFailures?.Contains(n.Id)==true?"failed":"deferred"):"unavailable"
             };
         }).ToArray();
-        // Unpositioned subchoices have no native canvas coordinate. All exact source links remain
-        // in the native inspector; only positioned endpoints are rendered as native placements.
-        var edges=current.Links.Select((l,i)=>(l,i)).Where(x=>ids.Contains(x.l.Origin)&&ids.Contains(x.l.Target))
-            .Select(x=>new{id=$"link-{x.i}",source=x.l.Origin,target=x.l.Target,sourceSide=x.l.OriginPoint,targetSide=x.l.TargetPoint,
-                offsetOrigin=x.l.OffsetOrigin,offsetTarget=x.l.OffsetTarget,anchors=x.l.Authored.Attributes.GetValueOrDefault("anchors")}).ToArray();
         var session=priorSession??Guid.NewGuid().ToString("N");
-        // ChoiceComponent.updateStateDisplay hides this parent's subchoices while locked.
-        // Selection is independent of placement and must never admit new link endpoints.
+        // A nested row can own a real link without having an independent position.
+        // Its parent supplies only the card. Never convert parent or state references to links.
         var parents=positioned.Where(n=>n.Type=="choice").Select(n=>n.Id).ToHashSet(StringComparer.Ordinal);
         var children=showHiddenNodes ? current.Nodes.Where(n=>n.Type=="subchoice" && !n.HasAuthoredPosition &&
             n.Parent is not null && parents.Contains(n.Parent)).ToArray() : Array.Empty<FlowchartMenuNode>();
         var selectable=positioned.Concat(children).Select(n=>n.Id).ToArray();
-        var selection=selectedId is not null && selectable.Contains(selectedId,StringComparer.Ordinal) ? selectedId : null;
+        var ids=selectable.ToHashSet(StringComparer.Ordinal);
+        var edges=current.Links.Select((l,i)=>(l,i)).Where(x=>ids.Contains(x.l.Origin)&&ids.Contains(x.l.Target))
+            .Select(x=>new{id=$"link-{x.i}",source=x.l.Origin,target=x.l.Target,sourceSide=x.l.OriginPoint,targetSide=x.l.TargetPoint,
+                offsetOrigin=x.l.OffsetOrigin,offsetTarget=x.l.OffsetTarget,anchors=x.l.Authored.Attributes.GetValueOrDefault("anchors")}).ToArray();
+        var selection=selectedId is not null && ids.Contains(selectedId) ? selectedId : null;
+        var linked=children.Length==0?null:current.Links.SelectMany(l=>new[]{l.Origin,l.Target}).ToHashSet(StringComparer.Ordinal);
         var json=children.Length==0
             ? JsonSerializer.Serialize(new{version=1,type="graph",session,nodes,edges,selectedId=selection})
             : JsonSerializer.Serialize(new{version=1,type="graph",session,nodes,edges,selectedId=selection,
-                choices=children.Select(n=>new{id=n.Id,parentId=n.Parent,label=Label(n,labels),variable=n.Variable})});
+                choices=children.Select(n=>new{id=n.Id,parentId=n.Parent,label=Label(n,labels),variable=n.Variable,hasStoryLink=linked!.Contains(n.Id)})});
         return new(session,json,selectable,placements,children);
     }
     private static string? Image(FlowchartMenuNode node,IReadOnlyDictionary<string,string> hashes)
