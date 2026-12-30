@@ -20,6 +20,30 @@ public static class FlowchartVariableBindingReader
 
     public static FlowchartVariableContainer Read(ReadOnlyMemory<byte> input, ResourceRecord row,
         ResourceIdentity identity, SourceRevision revision, SourceExtent source, FlowchartVariableOwner owner,
+        CancellationToken token = default) =>
+        ReadCore(input, row, identity, revision, source, owner, null, token);
+
+    /// <summary>
+    /// Validate the entire selected owner's array, returning just one typed GUID. Only
+    /// unrelated collisions with consistent type descriptors may be retained as diagnostics.
+    /// </summary>
+    public static FlowchartVariableContainer ReadById(ReadOnlyMemory<byte> input, ResourceRecord row,
+        ResourceIdentity identity, SourceRevision revision, SourceExtent source, FlowchartVariableOwner owner,
+        Guid variableId, uint expectedValueTypeHash, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (variableId == Guid.Empty) throw new ArgumentException("A variable ID is required.", nameof(variableId));
+        if (expectedValueTypeHash == 0) throw new ArgumentOutOfRangeException(nameof(expectedValueTypeHash));
+        var result = ReadCore(input, row, identity, revision, source, owner, variableId, token);
+        if (result.Variables.Count != 1) throw new InvalidDataException("Requested variable ID missing.");
+        if (result.Variables[0].ValueTypeHash != expectedValueTypeHash)
+            throw new InvalidDataException("Unexpected requested variable type.");
+        return result;
+    }
+
+    private static FlowchartVariableContainer ReadCore(ReadOnlyMemory<byte> input, ResourceRecord row,
+        ResourceIdentity identity, SourceRevision revision, SourceExtent source, FlowchartVariableOwner owner,
+        Guid? selectedId,
         CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(row);
@@ -78,8 +102,9 @@ public static class FlowchartVariableBindingReader
         var array = Field(attribute, ArrayField);
         if (array.ChildCount > MaximumVariables) throw new InvalidDataException("Variable count limit exceeded.");
         var bindings = new List<FlowchartVariableBinding>();
-        var ids = new HashSet<Guid>();
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new Dictionary<Guid, FlowchartVariableBinding>();
+        var names = new Dictionary<string, FlowchartVariableBinding>(StringComparer.OrdinalIgnoreCase);
+        var collisions = new List<FlowchartVariableCollision>();
         foreach (var entry in Entries(array))
         {
             token.ThrowIfCancellationRequested();
@@ -91,7 +116,7 @@ public static class FlowchartVariableBindingReader
             var idText = Text(id);
             if (idText.Length != 36 || !Guid.TryParseExact(idText, "D", out var guid) || guid == Guid.Empty)
                 throw new InvalidDataException("Malformed variable ID.");
-            if (!ids.Add(guid) || !names.Add(key))
+            if (selectedId is null && (ids.ContainsKey(guid) || names.ContainsKey(key)))
                 throw new InvalidDataException("Ambiguous variable ID or name in owner.");
             var type = Marker(value, TypeHash);
             FlowchartObjectReference? reference = null;
@@ -101,12 +126,36 @@ public static class FlowchartVariableBindingReader
                 var scope = Field(value, Context);
                 reference = new(new(FullId(target), Text(scope, true)), target.ValueExtent!, scope.ValueExtent!);
             }
-            bindings.Add(new(key, guid, Marker(entry, TypeHash), type, Span(entry),
-                name.ValueExtent!, id.ValueExtent!, Span(value), reference));
+            var binding = new FlowchartVariableBinding(key, guid, Marker(entry, TypeHash), type, Span(entry),
+                name.ValueExtent!, id.ValueExtent!, Span(value), reference);
+            if (!ids.TryAdd(guid, binding)) Collision(ids[guid], binding, FlowchartVariableCollisionKind.Id);
+            if (!names.TryAdd(key, binding))
+            {
+                var previous = names[key];
+                Collision(previous, binding, previous.Name == key ? FlowchartVariableCollisionKind.ExactName :
+                    FlowchartVariableCollisionKind.CaseInsensitiveName);
+            }
+            if (selectedId is null || guid == selectedId) bindings.Add(binding);
         }
         token.ThrowIfCancellationRequested();
         return new(identity, revision, row.Id, source, owner, Field(selected, ObjectGuid).ValueExtent!,
-            context?.ValueExtent, Span(array), bindings.AsReadOnly());
+            context?.ValueExtent, Span(array), bindings.AsReadOnly())
+        {
+            SelectedVariableId = selectedId,
+            UnrelatedCollisions = collisions.AsReadOnly()
+        };
+
+        void Collision(FlowchartVariableBinding first, FlowchartVariableBinding duplicate,
+            FlowchartVariableCollisionKind kind)
+        {
+            if (selectedId is null || first.Id == selectedId || duplicate.Id == selectedId)
+                throw new InvalidDataException("Ambiguous requested variable ID or name.");
+            if (first.EntryTypeHash != duplicate.EntryTypeHash || first.ValueTypeHash != duplicate.ValueTypeHash)
+                throw new InvalidDataException("Conflicting variable type descriptors.");
+            bool byId = kind == FlowchartVariableCollisionKind.Id;
+            collisions.Add(new(kind, byId ? first.IdExtent : first.NameExtent,
+                byId ? duplicate.IdExtent : duplicate.NameExtent));
+        }
 
         Node? Optional(Node parent, uint hash)
         {

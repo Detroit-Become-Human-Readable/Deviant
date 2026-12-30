@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Deviant.Assets;
+using Deviant.Browser;
 using Deviant.Core;
 using Deviant.Formats.Narrative;
 
@@ -39,13 +40,18 @@ if (args is ["--pinned-fun-fair-catalog", var catalogDirectory])
     PinnedFunFairCatalogChecks.RunAsync(catalogDirectory).GetAwaiter().GetResult();
     return;
 }
+if (args is ["--pinned-related", var relatedDirectory])
+{
+    PinnedRelatedEvidenceChecks.Run(relatedDirectory);
+    return;
+}
 if (args is ["--synthetic-acquisition"])
 {
     DiscoveryChecks.CheckSyntheticArchiveAsync().GetAwaiter().GetResult();
     return;
 }
 if (args.Length != 0)
-    throw new ArgumentException("Use no arguments for in-memory checks, --synthetic-acquisition for generated files or --pinned-groups, --pinned-scripts, --pinned-browser, --pinned-acquisition, --pinned-discovery, --pinned-archive-discovery or --pinned-fun-fair-catalog with a directory.");
+    throw new ArgumentException("Use no arguments for in-memory checks, --synthetic-acquisition for generated files or --pinned-groups, --pinned-scripts, --pinned-browser, --pinned-acquisition, --pinned-discovery, --pinned-archive-discovery, --pinned-fun-fair-catalog or --pinned-related with a directory.");
 
 // Default checks use only synthetic Lua chunks and NOCHK v1 groups.
 LuaOperandChecks.Run();
@@ -181,8 +187,85 @@ var nonVariable = Obj(Int(0x4F8E898, 99), ListOf(attributes, duplicateTable));
 var decoy = Group(Obj(Wide(0x4EBF4, ownerId), ListOf(0x76023F3, nonVariable)));
 Reject<InvalidDataException>(() => Read(decoy), "unrelated component", "Missing variable marker");
 Console.WriteLine($"Passed {passed} synthetic flowchart binding checks.");
+CheckTargetedLookup();
 BrowserEvidenceChecks.Run();
 DiscoveryChecks.Run();
+RelatedEvidenceChecks.Run();
+
+void CheckTargetedLookup()
+{
+    int start = passed;
+    const string third = "77d54a7c-5826-4b5f-bba3-b2ce7d346e22";
+    const string fourth = "201cf234-b3e1-48cb-8fe8-9c84a2bf625f";
+    const uint boolKind = 0x0773788C;
+    var wanted = Guid.Parse(first);
+    var target = Variable("target", first, Descriptor(value, boolKind));
+    var other = Variable("repeat", second);
+    var repeated = Variable("repeat", third);
+    byte[] Table(params byte[][] entries) => Group(Owner(ownerId, null, entries));
+    FlowchartVariableContainer Lookup(byte[] input, Guid? id = null, uint kind = boolKind,
+        FlowchartVariableOwner? owner = null, SourceExtent? source = null, CancellationToken token = default) =>
+        FlowchartVariableBindingReader.ReadById(input,
+            new ResourceRecord(14, 19000, 1, 612, 0, 8192, input.Length, 0, "sample.dat"),
+            identity, revision, source ?? Source(input), owner ?? local, id ?? wanted, kind, token);
+
+    var bytes = Table(other, target, repeated);
+    var before = bytes.ToArray();
+    Reject<InvalidDataException>(() => Read(bytes), "strict reader still rejects repeated names", "Ambiguous variable");
+    var one = Lookup(bytes);
+    Check(one.SelectedVariableId == wanted && one.Variables is [{ Name: "target", ValueTypeHash: boolKind }] &&
+        one.Variables[0].Id == wanted, "typed projection of one unique GUID");
+    Check(one.Owner == local && one.Identity == identity && one.Revision == revision && one.Source == Source(bytes) &&
+        Encoding.UTF8.GetString(Slice(bytes, one.Variables[0].IdExtent)) == first &&
+        Encoding.UTF8.GetString(Slice(bytes, one.Variables[0].NameExtent)) == "target", "target source and field spans");
+    var duplicate = one.UnrelatedCollisions.Single();
+    Check(duplicate.Kind == FlowchartVariableCollisionKind.ExactName &&
+        duplicate.First.Offset < duplicate.Duplicate.Offset && duplicate.First.Container == identity &&
+        Encoding.UTF8.GetString(Slice(bytes, duplicate.First)) == "repeat" &&
+        Encoding.UTF8.GetString(Slice(bytes, duplicate.Duplicate)) == "repeat", "both colliding name spans");
+    var join = FlowchartRelatedEvidenceReader.Read(revision, local, wanted, [one], []);
+    Check(join.Status == FlowchartRelatedStatus.NoPairInScope && join.UnrelatedCollisions.SequenceEqual(one.UnrelatedCollisions),
+        "declaration diagnostic survives the join without inventing an access");
+    Check(FlowchartRelatedEvidenceReader.Read(revision, local, Guid.Parse(second), [one], []).Status ==
+        FlowchartRelatedStatus.Unresolved, "projection cannot answer another lookup");
+    Check(Lookup(Table(other, Variable("REPEAT", third), target)).UnrelatedCollisions.Single().Kind ==
+        FlowchartVariableCollisionKind.CaseInsensitiveName, "unrelated folded-name collision");
+    var idCollision = Table(target, other, Variable("another", second));
+    Reject<InvalidDataException>(() => Read(idCollision), "strict duplicate ID", "Ambiguous variable");
+    Check(Lookup(idCollision).UnrelatedCollisions.Single().Kind == FlowchartVariableCollisionKind.Id,
+        "unrelated duplicate GUID reported");
+    Check(Lookup(Table(other, repeated, Variable("repeat", fourth), target)).UnrelatedCollisions.Count == 2,
+        "do not stop on the first collision");
+    Check(Lookup(Group(Owner(ownerId, "foreign", target), Owner(ownerId, null, target))).UnrelatedCollisions.Count == 0,
+        "same target in a different context stays separate");
+    Reject<InvalidDataException>(() => Lookup(Table(target, target)), "duplicate target", "Ambiguous requested");
+    Reject<InvalidDataException>(() => Lookup(Table(target, Variable("renamed", first))), "conflicting target ID");
+    Reject<InvalidDataException>(() => Lookup(Table(Variable("TARGET", second), target)), "target folded-name collision");
+    Reject<InvalidDataException>(() => Lookup(Table(target, Variable("target", third))), "target exact-name collision");
+    Reject<InvalidDataException>(() => Lookup(Table(other, Variable("repeat", third, Descriptor(value, boolKind)), target)),
+        "conflicting name descriptors", "Conflicting variable type");
+    Reject<InvalidDataException>(() => Lookup(Table(target, other, Variable("another", second, Descriptor(value, boolKind)))),
+        "conflicting duplicate ID descriptors", "Conflicting variable type");
+    Reject<InvalidDataException>(() => Lookup(bytes, kind: 0x73E7C12), "wrong target type", "Unexpected requested");
+    Reject<InvalidDataException>(() => Lookup(bytes, Guid.Parse(fourth)), "absent target", "Requested variable ID missing");
+    Reject<InvalidDataException>(() => Lookup(Table(target, Entry(NameField("broken"), IntValue()))),
+        "malformed unrelated entry after match");
+    Reject<InvalidDataException>(() => Lookup(Table(target, Variable("broken", "not-a-guid"))), "malformed ID after match");
+    Reject<InvalidDataException>(() => Lookup(Table(Entry(NameField("target"), IdField(first)))), "missing target descriptor");
+    Reject<InvalidDataException>(() => Lookup(Table(target, Variable("broken", second, ObjectValue(0, "")))),
+        "malformed unrelated reference");
+    Reject<InvalidDataException>(() => Lookup(Group(Owner(ownerId, null, target), Owner(ownerId, "", other))),
+        "ambiguous owner");
+    Reject<InvalidDataException>(() => Lookup(bytes, owner: new(ownerId, "different")), "foreign context");
+    Reject<InvalidDataException>(() => Lookup(bytes, source: Source(bytes) with { Offset = 12 }), "foreign extent");
+    Reject<InvalidDataException>(() => Lookup(bytes, source: Source(bytes) with { PayloadSha256 = new string('a',64) }),
+        "changed bytes");
+    Reject<ArgumentException>(() => Lookup(bytes, Guid.Empty), "empty target GUID");
+    Reject<ArgumentOutOfRangeException>(() => Lookup(bytes, kind: 0), "missing expected type");
+    Reject<OperationCanceledException>(() => Lookup(bytes, token: new(true)), "cancelled targeted lookup");
+    Check(before.SequenceEqual(bytes), "unchanged source bytes");
+    Console.WriteLine($"Passed {passed - start} synthetic targeted lookup checks.");
+}
 
 static ReadOnlySpan<byte> Slice(byte[] bytes, DecodedExtent e) =>
     bytes.AsSpan(checked((int)e.Offset), checked((int)e.Length));

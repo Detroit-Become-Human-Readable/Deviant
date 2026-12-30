@@ -14,6 +14,12 @@ public sealed record FlowchartVariableBinding(string Name, Guid Id, uint EntryTy
     uint ValueTypeHash, DecodedExtent EntryExtent, DecodedExtent NameExtent, DecodedExtent IdExtent,
     DecodedExtent ValueAttributeExtent, FlowchartObjectReference? ObjectReference);
 
+public enum FlowchartVariableCollisionKind { Id, ExactName, CaseInsensitiveName }
+
+/// <summary>Both source fields are identified without exposing the unrelated names or IDs.</summary>
+public sealed record FlowchartVariableCollision(FlowchartVariableCollisionKind Kind,
+    DecodedExtent First, DecodedExtent Duplicate);
+
 /// <summary>
 /// Evidence for one selected declaration only. Extents are relative to the original group,
 /// including opaque fields in each entry. No defaults or player state are inferred.
@@ -21,4 +27,9 @@ public sealed record FlowchartVariableBinding(string Name, Guid Id, uint EntryTy
 public sealed record FlowchartVariableContainer(ResourceIdentity Identity, SourceRevision Revision,
     uint GroupId, SourceExtent Source, FlowchartVariableOwner Owner, DecodedExtent OwnerExtent,
     DecodedExtent? ContextExtent, DecodedExtent VariablesExtent,
-    IReadOnlyList<FlowchartVariableBinding> Variables);
+    IReadOnlyList<FlowchartVariableBinding> Variables)
+{
+    /// <summary>Set only for a single-ID projection. VariablesExtent always identifies the full source array.</summary>
+    public Guid? SelectedVariableId { get; internal init; }
+    public IReadOnlyList<FlowchartVariableCollision> UnrelatedCollisions { get; internal init; } = [];
+}
