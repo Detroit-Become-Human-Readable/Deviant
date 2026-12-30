@@ -64,11 +64,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.MovieActorRoleIndexProbe -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.AuthoredCinematicPreviewProbe -c Release -- --stratified-gates
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tools/Deviant.CharacterRuntimeCapture/test_capture.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.GameplayAnimationGraphProbe -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.FlowchartChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.FlowchartEvidenceChecks -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build tools/Deviant.FlowchartUiChecks/Deviant.FlowchartUiChecks.csproj -c Release -p:GenerateDesktopArtifacts=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -79,6 +83,8 @@ jobs:
           dotnet run --project tools/Deviant.FlowchartUiChecks -c Release --no-build -- --labels
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.WelcomeMotionChecks -c Release -p:GenerateDesktopArtifacts=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --menu-music
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build verified codec tools
