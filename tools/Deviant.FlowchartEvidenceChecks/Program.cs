@@ -65,6 +65,7 @@ if (args.Length != 0)
 
 // Default checks use only synthetic Lua chunks and NOCHK v1 groups.
 LuaOperandChecks.Run();
+MessageEvidenceChecks.Run();
 PinnedAcquisitionChecks.CheckPlan();
 const ulong ownerId = 0xFE00000000000042, targetId = 0xAB00000000000042;
 const string first = "11111111-2222-4333-8444-555555555555";

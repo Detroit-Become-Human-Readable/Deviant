@@ -11,16 +11,22 @@ internal static partial class DiscoveryChecks
     // Opt-in generated files only. No archive location parameter or game installation lookup.
     public static async Task CheckSyntheticArchiveAsync()
     {
-        var f = Build(decoys: 0, preferred: true);
+        foreach (var profile in Enum.GetValues<SceneProfile>()) await CheckGeneratedAsync(profile);
+    }
+
+    private static async Task CheckGeneratedAsync(SceneProfile profile)
+    {
+        var f = Build(decoys: 0, preferred: true, service: profile == SceneProfile.None ? null : "ChartSignal");
         byte[] Bytes(ResourceRecord row) => f.Source.ReadAsync(row, (int)row.StoredSize, default)
             .Result.Bytes.ToArray();
-        var menuBytes = Bytes(f.Selection.Menu);
+        var menuBytes = profile == SceneProfile.None ? Bytes(f.Selection.Menu) : Menu("12Z");
         var chart = new FlowchartMenuReader().Read(menuBytes);
         var entries = new List<(uint Type, uint Id, byte[] Bytes)> { (18002, 50, menuBytes) };
         foreach (var group in f.Selection.Groups) entries.Add((group.Type, group.Id, Bytes(group)));
         for (uint id = 1000; id < 3200; id++) entries.Add((63, id, [0]));
         var bundle = f.Selection.Bundles.Single(r => r.Id == 90);
         entries.Add((63, bundle.Id, Bytes(bundle)));
+        if (profile != SceneProfile.None) AddScene(entries, profile);
 
         var index = new byte[IndexLayout.HeaderLength + IndexLayout.RecordLength * entries.Count];
         IndexLayout.Magic.CopyTo(index);
@@ -74,6 +80,51 @@ internal static partial class DiscoveryChecks
             var reads = new List<(string Stage, long Bytes)>();
             using var admission = AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((stage, count) => reads.Add((stage, count)));
             Released();
+            if (profile != SceneProfile.None)
+            {
+                using (var inspection = await Inspect())
+                {
+                    var chapter = inspection.Evidence ?? throw new Exception(inspection.Discovery.Reason);
+                    Check(chapter.GetCurrent().MessageCandidateCount == 1, "chapter hints only");
+                    Check(chapter.GetCurrent().Messages is { Scripts: 1, Entries: [{ Name: "ChartSignal",
+                        Kind: FlowchartMessageKind.Service, Update: null, Declaration.Owner.ObjectId: Writer }] } &&
+                        chapter.GetCurrent().Accesses is [{ NodeId: "1" }], "reuse selected script for messages and state");
+                    reads.Clear();
+                    long baseline = budget.UsedBytes;
+                    using (var stopScene = new CancellationTokenSource())
+                    using (AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((_, _) => stopScene.Cancel()))
+                    {
+                        try { using var invalid = await FlowchartMessageInspection.InspectAsync(snapshot, chapter, budget, stopScene.Token);
+                            throw new Exception("accepted cancellation"); }
+                        catch (OperationCanceledException)
+                        {
+                            // The shared session can finish the already admitted read after the waiter cancels.
+                            Check(SpinWait.SpinUntil(() => budget.UsedBytes == baseline, 2000), "cancelled during scene read");
+                        }
+                    }
+                    reads.Clear();
+                    try
+                    {
+                        using var linked = await FlowchartMessageInspection.InspectAsync(snapshot, chapter, budget);
+                        Check(profile == SceneProfile.Valid, "accepted malformed or ambiguous object reference");
+                        var report = linked.GetCurrent();
+                        Check(report is { Groups: 1, Bundles: 1, Scripts: 2, Issues: 2, UnresolvedMessages: 1 } &&
+                            report.Entries is [{ Name: "Signal", Kind: FlowchartMessageKind.Service, ChunkKey: Key,
+                                Update: { Target.ObjectId: Writer, SourceLabel: null }, Declaration.Owner.ObjectId: 401 }],
+                            "only exact update, component, owner and full key qualify, no markup");
+                        Check(reads.Count == 2 && report.Sources.Count == 2, "one scene and one referenced bundle");
+                        Interlocked.Increment(ref current);
+                        try { linked.GetCurrent(); throw new Exception("published stale messages"); }
+                        catch (OperationCanceledException) { Check(budget.UsedBytes == 0, "stale chapter and supplemental release"); }
+                    }
+                    catch (InvalidDataException error) when (profile != SceneProfile.Valid &&
+                        error.Message.Contains(profile == SceneProfile.Duplicate ? "Repeated update" : "Missing group field"))
+                    { Check(reads.Count == 1 && budget.UsedBytes == baseline, "invalid target rejected before bundle"); }
+                }
+                Released();
+                Console.WriteLine($"Passed {passed} generated message checks ({profile}).");
+                return;
+            }
             using (var inspection = await Inspect())
             {
                 var result = inspection.Evidence ?? throw new Exception(inspection.Discovery.Reason);

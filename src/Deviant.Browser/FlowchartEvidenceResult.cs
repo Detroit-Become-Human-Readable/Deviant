@@ -16,6 +16,7 @@ public sealed record FlowchartEvidenceRequest(SourceRevision Revision, long Gene
 {
     public FlowchartDiscoveryCoverage? Discovery { get; internal init; }
     internal IReadOnlyList<FlowchartEvidenceSource> DiscoveryPins { get; init; } = [];
+    internal IReadOnlyList<FlowchartSceneHint> SceneHints { get; init; } = [];
 }
 
 /// <summary>Caller-supplied bytes for detached analysis. These do not establish archive-wide uniqueness.</summary>
@@ -50,6 +51,9 @@ public sealed record FlowchartChapterEvidence(SourceRevision Revision, long Gene
     IReadOnlyList<FlowchartNodeDispatch> Dispatches, IReadOnlyList<Lua51OperandIssue> Diagnostics)
 {
     public FlowchartDiscoveryCoverage? Discovery { get; internal init; }
+    internal IReadOnlyList<FlowchartSceneHint> SceneHints { get; init; } = [];
+    public int MessageCandidateCount => SceneHints.Count;
+    public FlowchartMessageReport Messages { get; internal init; } = new([], 0, 0, 0, 0);
     public bool IsPartial => Discovery is { IsPartial: true } || Diagnostics.Count != 0 || Accesses.Any(a => a.Match is
         FlowchartAccessMatch.AmbiguousNode or FlowchartAccessMatch.UnknownVariable or FlowchartAccessMatch.IncompatibleValueType);
 }

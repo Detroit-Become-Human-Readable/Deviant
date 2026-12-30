@@ -60,7 +60,19 @@
          <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
         </ComboBoxItem.ContentTemplate>
        </ComboBoxItem>
+       <ComboBoxItem x:Name="MessageFilter" Content="Messages"/>
       </ComboBox>
+      <StackPanel x:Name="MessageOptions" Visibility="Collapsed">
+       <Button x:Name="CheckLinkedMessages" Click="CheckMessagesClicked" Margin="0,0,0,6"
+               ToolTip="Check a limited set of scene scripts that reference this chart's update object.">
+        <TextBlock x:Name="MessageActionLabel" Text="Check linked scripts" TextWrapping="Wrap" TextAlignment="Center"/>
+       </Button>
+       <ComboBox x:Name="MessageKind" AutomationProperties.Name="Message type" SelectionChanged="MessageKindChanged" Margin="0,0,0,6">
+        <ComboBoxItem Content="All messages"/><ComboBoxItem Content="Listener setup"/>
+        <ComboBoxItem Content="Instance dispatch"/><ComboBoxItem Content="Service dispatch"/>
+       </ComboBox>
+       <TextBlock x:Name="MessageStatus" TextWrapping="Wrap" Margin="0,0,0,4" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
       <TextBlock x:Name="EvidenceExplanation" TextWrapping="Wrap" Margin="0,0,0,6"/>
       <Label x:Name="EvidenceSearchLabel" Target="{Binding ElementName=EvidenceSearch}" Foreground="{DynamicResource WindowForeground}" Padding="0,0,0,3" Content="_Find state or value"/>
       <TextBox x:Name="EvidenceSearch" TextChanged="EvidenceSearchChanged" MaxLength="160" AutomationProperties.Name="Find state or value"/>

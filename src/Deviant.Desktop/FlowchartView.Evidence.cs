@@ -65,7 +65,7 @@ public partial class FlowchartView
         InspectScriptEvidence.Content=evidenceCancellation!=null?"Cancel inspection":"Inspect script evidence";
         InspectScriptEvidence.ToolTip=!selected?"Select a chapter first.":
             !InspectScriptEvidence.IsEnabled?"Script inspection is unavailable in this workspace.":
-            evidenceCancellation!=null?"Cancel the current inspection.":"Inspect state writes and external variable reads in this chart's scripts.";
+            evidenceCancellation!=null?"Cancel the current inspection.":"Inspect state writes, external reads and messages in this chart's scripts.";
     }
 
     private void EvidenceVisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)
@@ -75,6 +75,7 @@ public partial class FlowchartView
 
     private void ShowEventInspector()
     {
+        if(MessageOptions.Visibility==Visibility.Visible)ResetMessages();
         RetireRelated();
         EvidencePanel.Visibility=Visibility.Collapsed;
         EventInspector.Visibility=Visibility.Visible;
@@ -93,6 +94,8 @@ public partial class FlowchartView
         var request=evidenceCancellation;
         evidenceCancellation=null;
         request?.Cancel();
+        RetireMessages();
+        chartMessages=null;
         RetireRelated();
         evidenceResult?.Dispose();
         evidenceResult=null;
@@ -129,7 +132,7 @@ public partial class FlowchartView
         EvidenceScroll.ScrollToTop();
         if(evidenceResult!=null)
         {
-            if(CheckEvidenceSource()){RefreshRelatedAction();EvidenceSearch.Focus();}
+            if(CheckEvidenceSource()){if(EvidenceFilter.SelectedItem==MessageFilter)FilterEvidence();RefreshRelatedAction();EvidenceSearch.Focus();}
             return;
         }
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
@@ -244,9 +247,11 @@ public partial class FlowchartView
             (unresolved>0?$" {unresolved:N0} unresolved {(unresolved==1?"write":"writes")}.":"")+
             (elsewhere>0?$" {elsewhere:N0} writes outside this chart.":"")+
             (evidence.Diagnostics.Count>0?$" {evidence.Diagnostics.Count:N0} analysis {(evidence.Diagnostics.Count==1?"issue":"issues")}.":"");
-        if(rows.Count==0&&externalReads.Length==0){EvidenceStatus.Text+=" No verified state writes or external variable reads were found.";return;}
+        chartMessages=evidence.Messages;
+        sceneHints=evidence.MessageCandidateCount;
+        MessageKind.SelectedIndex=0;
         EvidenceFilters.Visibility=EvidenceList.Visibility=Visibility.Visible;
-        EvidenceFilter.SelectedIndex=only>0?0:rows.Count>0?1:2;
+        EvidenceFilter.SelectedIndex=only>0?0:rows.Count>0?1:externalReads.Length>0?2:3;
         EvidenceSearch.Focus();
     }
 
@@ -254,7 +259,9 @@ public partial class FlowchartView
     private void EvidenceFilterChanged(object sender,SelectionChangedEventArgs args)=>FilterEvidence();
     private void FilterEvidence()
     {
-        if(EvidenceFilter.SelectedIndex<0||evidenceRows.Length==0&&externalReads.Length==0)return;
+        if(EvidenceFilter.SelectedIndex<0||chartMessages==null)return;
+        if(EvidenceFilter.SelectedItem==MessageFilter){FilterMessages(chartMessages);return;}
+        RetireMessages();
         bool reads=EvidenceFilter.SelectedItem==ExternalReadFilter;
         bool only=EvidenceFilter.SelectedIndex==0;
         EvidenceExplanation.Text=reads?"These scripts read variables owned outside this chart’s state container. Each row is one read site.":
@@ -287,6 +294,7 @@ public partial class FlowchartView
     private void EvidenceSelected(object sender,SelectionChangedEventArgs args)
     {
         ClearEvidenceDetails();
+        if(EvidenceList.SelectedItem is MessageRow message){ShowMessage(message);return;}
         if(EvidenceList.SelectedItem is ExternalRead read)
         {
             var access=read.Access;

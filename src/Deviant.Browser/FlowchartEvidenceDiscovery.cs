@@ -250,7 +250,12 @@ public static class FlowchartEvidenceDiscovery
             selection.ChartIndex, selection.ChapterClass, selection.ContentSha256, guiOwner,
             selectedGroups.Select(g => g.Row).ToArray(), [candidate])
         {
-            DiscoveryPins = Array.AsReadOnly<FlowchartEvidenceSource>([.. selectedGroups.Select(g => g.Source), bundlePin!])
+            DiscoveryPins = Array.AsReadOnly<FlowchartEvidenceSource>([.. selectedGroups.Select(g => g.Source), bundlePin!]),
+            // Reuse the existing prefix pass. The scene code narrows the optional search only.
+            SceneHints = Array.AsReadOnly(priority.Select(p => p.Prefix)
+                .Where(p => !selectedGroups.Any(g => g.Row == p.Row) &&
+                    FlowchartMessageInspection.IsCandidate(code, GroupNameHint(p.Bytes.Span)))
+                .Select(p => new FlowchartSceneHint(p.Row, p.Source.Extent.PayloadSha256!)).ToArray())
         };
         var validated = Validate(request, isCurrent, token, out _);
         return Finish(FlowchartDiscoveryStatus.Matched, null, validated);

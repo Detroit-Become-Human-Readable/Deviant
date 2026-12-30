@@ -35,6 +35,8 @@ internal static class Program
             return PinnedEvidenceInspectorChecks.Run(appPath,directory);
         if(args is ["--pinned-related-inspector",var relatedApp,var relatedDirectory])
             return PinnedEvidenceInspectorChecks.Run(relatedApp,relatedDirectory,related:true);
+        if(args is ["--pinned-message-inspector",var messageApp,var messageDirectory])
+            return PinnedEvidenceInspectorChecks.Run(messageApp,messageDirectory,messages:true);
         if(args is ["--actual-sound",var index,var tools])
         {
             CheckActualSoundAsync(index,tools).GetAwaiter().GetResult();

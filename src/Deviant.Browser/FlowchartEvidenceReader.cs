@@ -141,7 +141,7 @@ public static class FlowchartEvidenceReader
 
     internal sealed record GroupReference(ResourceIdentity Group, FlowchartVariableOwner Owner,
         DecodedExtent OwnerExtent, DecodedExtent TypeExtent, DecodedExtent IdExtent, uint Type, uint Id,
-        ulong? ChunkKey, DecodedExtent? ChunkKeyExtent)
+        ulong? ChunkKey, DecodedExtent? ChunkKeyExtent, FlowchartUpdateReference? Update = null)
     {
         public FlowchartTypedLink Bind(ResourceRecord row) =>
             row.Type == Type && row.Id == Id
@@ -243,6 +243,8 @@ public static class FlowchartEvidenceReader
         }
         foreach (var v in variables.Variables) Charge(1536L + 2L * (v.Name.Length + (v.ObjectReference?.Target.Context.Length ?? 0)));
 
+        Charge(request.SceneHints.Count * 1536L);
+        var messages = new FlowchartMessageCollector(Charge);
         foreach (var candidate in request.Scripts)
         {
             token.ThrowIfCancellationRequested();
@@ -272,6 +274,7 @@ public static class FlowchartEvidenceReader
             var report = FlowchartScriptEvidenceReader.Read(operands, token);
             Charge(4096L + declarations.Length * 512L);
             scripts.Add(new(report.Source, Array.AsReadOnly(declarations)));
+            messages.Add(operands, declarations[0], member.OpaqueKey, null, token);
             foreach (var call in operands.Calls)
             {
                 token.ThrowIfCancellationRequested();
@@ -296,7 +299,7 @@ public static class FlowchartEvidenceReader
             menuLinks[0], chart.InputSha256, chart.ChartIndex, chart.ChapterClass, chart.ContentSha256,
             active, saved, variables, Array.AsReadOnly(data.Values.Select(x => x.Source).ToArray()),
             scripts.AsReadOnly(), facts.AsReadOnly(), dispatches.AsReadOnly(), diagnostics.AsReadOnly())
-            { Discovery = request.Discovery };
+            { Discovery = request.Discovery, SceneHints = request.SceneHints, Messages = messages.Report() };
         return (result, retained);
 
         (FlowchartAccessMatch, string?) Match(FlowchartVariableAccess access)
@@ -342,7 +345,8 @@ public static class FlowchartEvidenceReader
     // Traverse direct typed children only. Marker values are the observed QD component profile.
     internal static void ReadLinks(Input input, SourceRevision revision, bool includeScripts,
         Dictionary<FlowchartVariableOwner, Input> owners,
-        List<GroupReference> links, CancellationToken token, Action<string>? reportEmptySlot = null)
+        List<GroupReference> links, CancellationToken token, Action<string>? reportEmptySlot = null,
+        FlowchartVariableOwner? requiredUpdate = null)
     {
         const uint objects = 0x590BAE3, guid = 0x4EBF4, context = 0xA65ACB4, components = 0x76023F3,
             attributes = 0x8FD4173, properties = 0x6CCD6A3, marker = 0x4F8E898,
@@ -377,6 +381,7 @@ public static class FlowchartEvidenceReader
             if (Optional(obj, components) is not { } list) continue;
             foreach (var component in Members(list))
             {
+                FlowchartUpdateReference? update = null;
                 switch (Number(Field(component, marker)))
                 {
                     case 0x03C9B9F4: // GC_GUI_2D menu
@@ -386,6 +391,11 @@ public static class FlowchartEvidenceReader
                         break;
                     case 0x00264484: // GC_SCRIPT_CONTEXT
                         if (!includeScripts || Optional(component, properties) is not { } props) break;
+                        if (requiredUpdate is not null)
+                        {
+                            update = FindUpdateReference(component, obj, requiredUpdate);
+                            if (update is null) break;
+                        }
                         var roles = new HashSet<uint>();
                         foreach (var property in Members(props))
                         {
@@ -418,13 +428,14 @@ public static class FlowchartEvidenceReader
                             var chunk = Field(chunkField, 0x005C83B5);
                             if (chunk.Kind != Kind.SignedInteger || chunk.RawValueBytes.Length != 8 ||
                                 chunk.NumericBits is not > 0) throw Invalid("Invalid script chunk key");
-                            Link(resource, 63, chunk.NumericBits.Value, chunk.ValueExtent);
+                            Link(resource, 63, chunk.NumericBits.Value, chunk.ValueExtent, update);
                         }
                         break;
                 }
             }
 
-            void Link(Node attr, uint expected, ulong? chunkKey = null, DecodedExtent? chunkKeyExtent = null)
+            void Link(Node attr, uint expected, ulong? chunkKey = null, DecodedExtent? chunkKeyExtent = null,
+                FlowchartUpdateReference? update = null)
             {
                 var t = Field(attr, type);
                 var i = Field(attr, id);
@@ -432,8 +443,33 @@ public static class FlowchartEvidenceReader
                 uint nativeId = Number(i);
                 if (links.Count >= 4096) throw Invalid("Reference limit");
                 links.Add(new(source.Identity, owner, key.ValueExtent!, t.ValueExtent!, i.ValueExtent!,
-                    expected, nativeId, chunkKey, chunkKeyExtent));
+                    expected, nativeId, chunkKey, chunkKeyExtent, update));
             }
+        }
+
+        // Only the same component's typed object array qualifies its script properties.
+        FlowchartUpdateReference? FindUpdateReference(Node component, Node obj, FlowchartVariableOwner target)
+        {
+            if (Optional(component, attributes) is not { } attrs) return null;
+            var matches = Members(attrs).Where(a => Number(Field(a, marker)) == 0x0E1D85A3).Take(2).ToArray();
+            if (matches.Length == 0) return null;
+            if (matches.Length != 1 || Number(Field(matches[0], typeHash)) != 0x0D3BB509)
+                throw Invalid("Ambiguous script context references");
+            if (Optional(matches[0], 0x489889) is not { } array) return null;
+            FlowchartUpdateReference? found = null;
+            foreach (var item in Members(array))
+            {
+                if (Optional(item, 0x90BADA4) is not { } idField || idField.NumericBits != target.ObjectId) continue;
+                if (idField.Kind != Kind.SignedInteger || idField.RawValueBytes.Length != 8 ||
+                    Field(item, context) is not { Kind: Kind.String, StringIsValidUtf8: true, StringDisplay: { } text } scope)
+                    throw Invalid("Incomplete update object reference");
+                if (text != target.Context) continue;
+                if (found is not null) throw Invalid("Repeated update object reference");
+                string? label = Optional(obj, 0x5278BC) is { Kind: Kind.String, StringIsValidUtf8: true,
+                    StringDisplay: { Length: > 0 and <= 128 } name } && FlowchartMessageCollector.Safe(name) ? name : null;
+                found = new(target, idField.ValueExtent!, scope.HeaderExtent, label);
+            }
+            return found;
         }
 
         Node? Optional(Node parent, uint hash)

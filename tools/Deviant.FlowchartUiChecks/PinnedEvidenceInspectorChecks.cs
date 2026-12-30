@@ -68,6 +68,12 @@ internal static partial class PinnedEvidenceInspectorChecks
         private void Add(Pin p,int size)=>remaining.Add(new("ArchiveRead",
             IndexLayout.VolumeName("BigFile_PC",p.Package),p.Offset,size));
 
+        public void BeginMessages(Chapter chapter)
+        {
+            Require(Complete&&approved.SequenceEqual(MessagePins),"completed message chapter ledger");
+            foreach(var p in Scenes(chapter))Add(p,p.Size);
+        }
+
         public void BeginRelated()
         {
             Require(Complete&&Count==14&&Bytes==RelatedChapterBytes&&approved.SequenceEqual(RelatedPins),
@@ -104,7 +110,7 @@ internal static partial class PinnedEvidenceInspectorChecks
         public void OnError(Exception error) => throw new InvalidDataException("Measurement error", error);
     }
 
-    internal static int Run(string desktop,string directory,bool related=false)
+    internal static int Run(string desktop,string directory,bool related=false,bool messages=false)
     {
         Require(Environment.Is64BitProcess&&Path.IsPathFullyQualified(directory),"explicit 64-bit fixture");
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -126,7 +132,7 @@ internal static partial class PinnedEvidenceInspectorChecks
                 void CheckHost(){Program.RequireHidden(handle);Require(!activated,"foreground activation");}
                 window.Show();CheckHost();
                 await window.Dispatcher.InvokeAsync(CheckHost,DispatcherPriority.Loaded,deadline.Token);
-                await Exercise(view,directory,CheckHost,deadline.Token,related);
+                await Exercise(view,directory,CheckHost,deadline.Token,related,messages);
                 CheckHost();Console.WriteLine("PASS real inspector, offscreen and never activated.");exit=0;
             }
             catch(Exception error){Console.Error.WriteLine(error);}
@@ -135,7 +141,7 @@ internal static partial class PinnedEvidenceInspectorChecks
         return app.Run();
     }
 
-    private static async Task Exercise(UserControl view,string directory,Action checkHost,CancellationToken token,bool related)
+    private static async Task Exercise(UserControl view,string directory,Action checkHost,CancellationToken token,bool related,bool messages)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=view.GetType();
@@ -161,9 +167,9 @@ internal static partial class PinnedEvidenceInspectorChecks
         Require(type.GetProperty("EvidenceProvider",flags)!.GetValue(view) is Delegate loader&&
             loader.Method==typeof(FlowchartEvidenceArchiveSource).GetMethod("InspectAsync")&&loader.Target==null&&
             !action.IsEnabled,"production provider must already be wired");
-        var approved = related ? RelatedPins : Chapters.SelectMany(c=>c.Pins).ToArray();
-        int unique=related?RelatedUnique:Unique,requested=related?RelatedCap:Requested;
-        Require(approved.Length==(related?7:8)&&approved.DistinctBy(p=>p.Ordinal).Count()==approved.Length&&
+        var approved = messages ? MessagePins : related ? RelatedPins : Chapters.SelectMany(c=>c.Pins).ToArray();
+        int unique=messages?15_997_112:related?RelatedUnique:Unique,requested=messages?34_999_613:related?RelatedCap:Requested;
+        Require(approved.Length==(messages?28:related?7:8)&&approved.DistinctBy(p=>p.Ordinal).Count()==approved.Length&&
             IndexBytes+approved.Sum(p=>p.Size)==unique,"resource budget");
         if(related)Require(RelatedUnique+RelatedChapterBytes+SupplementalBytes==RelatedCap,"two-button read allowance");
         var budget=new AssetMemoryBudget(192L<<20);
@@ -279,9 +285,11 @@ internal static partial class PinnedEvidenceInspectorChecks
                     Require(ReferenceEquals(Get("evidenceResult"),inspection)&&panel.IsVisible,"no new discovery after navigation");
                 }
                 var d = inspection.Discovery;
+                int groupCount=messages?17:4;
                 Require(d.Status == FlowchartDiscoveryStatus.Matched && d.Coverage is
-                    { SuppliedGroups: 4, Prefixes: 4, PrefixBytes: 640, FullGroups: 4,
-                      Bundles: 1, Chunks: 2, IsPartial: false } && d.Coverage.BundleBytes == c.Script.Size&&
+                    { Bundles: 1, Chunks: 2, IsPartial: false } && d.Coverage.BundleBytes == c.Script.Size&&
+                    d.Coverage.SuppliedGroups==groupCount&&d.Coverage.Prefixes==groupCount&&
+                    d.Coverage.PrefixBytes==160*groupCount&&d.Coverage.FullGroups==groupCount&&
                     d.Coverage.GroupBytes==approved.Where(p=>p.Type==19000).Sum(p=>p.Size),
                     $"discovery {c.Code}: {d.Status}, {d.Reason}");
                 var result = inspection.Evidence ?? throw new InvalidDataException("Missing acquisition");
@@ -355,6 +363,7 @@ internal static partial class PinnedEvidenceInspectorChecks
                 Require(AllWrites().All(w=>w.Operation is FlowchartVariableOperation.WriteBool or FlowchartVariableOperation.WriteInt&&
                     w.Match is Match.SelectedNode or Match.ScriptOnly),"state categories contain only eligible writes");
                 if(related)await ExerciseRelated(view,result,guard,budget,checkHost,token);
+                if(messages)await ExerciseMessages(view,c,result,guard,budget,checkHost,token);
                 Invoke("CancelActivity");
                 Require(!(bool)type.GetMethod("EvidenceCurrent",flags)!.Invoke(view,[e.Generation])!&&
                     panel.Visibility==Visibility.Collapsed&&list.Items.Count==0&&budget.UsedBytes==0,"cancel invalidates selection and releases result");
@@ -366,7 +375,7 @@ internal static partial class PinnedEvidenceInspectorChecks
         finally { foreach (var bytes in heldMenus.Values) Array.Clear(bytes); }
         using var remaining=ArchiveSourceSession.TryAcquire(snapshot);
         Require(remaining==null,"no retained source leases");
-        Require(guard.Complete && guard.Count == (related?19:27) && guard.Bytes + unique == requested &&
+        Require(guard.Complete && guard.Count == (messages?99:related?19:27) && guard.Bytes + unique == requested &&
             budget.UsedBytes == 0 && budget.PeakBytes <= 192L << 20, "read and memory accounting");
         Console.WriteLine($"PASS restricted snapshot only: {guard.Count} production reads, {guard.Bytes} production bytes " +
             $"+ {unique} fixture = {requested} requested, peak admission {budget.PeakBytes}, final {budget.UsedBytes}.");

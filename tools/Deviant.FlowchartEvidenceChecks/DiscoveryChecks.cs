@@ -203,7 +203,7 @@ internal static partial class DiscoveryChecks
     private static Fixture Build(bool swap = false, bool twoWriters = false, bool duplicateKey = false,
         bool badKey = false, bool wrongTag = false, bool wrongWriter = false, bool wrongScope = false,
         bool wrongMenu = false, bool secondGui = false, bool sameTarget = false, bool preferred = false,
-        int decoys = 1, int padding = 0, bool chapterHint = false)
+        int decoys = 1, int padding = 0, bool chapterHint = false, string? service = null)
     {
         var data = new Dictionary<long, byte[]>();
         ResourceRecord Row(int ordinal, uint type, uint id, byte[] bytes)
@@ -227,7 +227,7 @@ internal static partial class DiscoveryChecks
             Property(0x0150D6D2, badKey ? 0x1000000089ABCDEF : Key), Property(0x0BBC95D2, Other))));
         groups.Add(Row(3001, 19000, 61, Group(chapterHint ? "Flow Charts Update - TEST" : preferred ? "Flow Charts Update - Y" : "Other", 0, script, state)));
         var first = Chunk(Other, twoWriters, Writer, Active);
-        var last = Chunk(duplicateKey ? Other : Key, true, wrongTag ? Gui : Writer, wrongWriter ? Saved : Active);
+        var last = Chunk(duplicateKey ? Other : Key, true, wrongTag ? Gui : Writer, wrongWriter ? Saved : Active, service);
         byte[] body = swap ? [.. last, .. first] : [.. first, .. last];
         var bundle = Row(4, 63, 90, [.. "QZIP\0SBCHK___"u8, .. U(1), .. U((uint)body.Length + 4), .. U(2), .. body]);
         var unrelated = Row(5, 63, 91, new byte[128]);
@@ -235,14 +235,14 @@ internal static partial class DiscoveryChecks
             groups, [unrelated, bundle]));
     }
 
-    private static byte[] Menu()
+    private static byte[] Menu(string chapter = "TEST")
     {
-        const string name = "MENU_FLOWCHART_TEST.gfx";
+        string name = $"MENU_FLOWCHART_{chapter}.gfx";
         const string xml = "<data><nodes><node id='1' type='action' variable='item' x='0' y='0' z='0'/></nodes><links/></data>";
         using var stream = new MemoryStream();
         using var w = new BinaryWriter(stream);
         w.Write(new byte[]{16,0,46,0,1,1,1,7});
-        foreach (var text in new[] {"comData.menu_flowchart_test","FlowchartTEST","comLib.QD_LIB_FLOWCHART.data",
+        foreach (var text in new[] {"comData.menu_flowchart_"+chapter.ToLowerInvariant(),"Flowchart"+chapter,"comLib.QD_LIB_FLOWCHART.data",
                      "FlowchartData","content",xml}) w.Write(text); // short UTF-8 strings with a 7-bit length
         w.Write(new byte[]{4,22,1,22,3,22,0,1,4,7,1,2,7,2,4,7,3,5});
         w.Write((byte)2); w.Write(0); w.Write(0);
@@ -258,7 +258,7 @@ internal static partial class DiscoveryChecks
         return [.. "COM_CONT"u8, .. U(6), .. U(4), .. new byte[20], .. "MENU_RES"u8, .. U(6), .. U((uint)body.Length), .. body];
     }
 
-    private static byte[] Chunk(ulong key, bool write, ulong root, ulong owner)
+    private static byte[] Chunk(ulong key, bool write, ulong root, ulong owner, string? service = null)
     {
         using var stream = new MemoryStream();
         using var w = new BinaryWriter(stream);
@@ -269,9 +269,12 @@ internal static partial class DiscoveryChecks
         uint[] code = write ? [Op(5,0),Op(5,1,0,1),Op(6,1,1,258),Op(6,1,1,259),Op(1,2,0,4),
             Op(1,3,0,5),Op(1,4,0,6),Op(5,5,0,1),Op(6,5,5,263),Op(6,5,5,259),Op(28,0,6,1),Op(30,0,1)] :
             [Op(30,0,1)];
+        if (service != null) code = [.. code[..^1],Op(5,0),Op(5,1,0,1),Op(6,1,1,264),Op(6,1,1,259),Op(1,2,0,9),
+            Op(1,3,0,10),Op(28,0,4,1),Op(30,0,1)];
         w.Write(code.Length);
         foreach (var word in code) w.Write(word);
         object[] pool = ["CppCall","QDScript","GC_VARIABLE_CONTAINER","","SetVariableInt",Variable,2f,$"GO_{owner:x16}"];
+        if (service != null) pool = [.. pool,"MESSAGE_SERVICE","DispatchMessage",service];
         w.Write(pool.Length);
         foreach (var item in pool)
             if (item is float number) { w.Write((byte)3); w.Write(number); }
@@ -292,9 +295,9 @@ internal static partial class DiscoveryChecks
             Field("save", "adce7df3-647c-4753-9574-739247794719", Ref(sameTarget ? Active : Saved, ""))),
             Obj(Int(0x4F8E898, 0x3C9B9F4), List(0x8FD4173,
                 Descriptor(0xCEE8A15, 0x106C5, Int(0x5C065, 18002), Int(0x4F4, menu)))));
-    private static byte[] Property(uint role, ulong key) => Descriptor(role, 0x04B4C942,
+    private static byte[] Property(uint role, ulong key, uint id = 90) => Descriptor(role, 0x04B4C942,
         List(0x6CCD6A3, Descriptor(0x0A71B4BD, 0x05142CAD, List(0x8FD4173,
-            Descriptor(0x0585E36E, 0x106C5, Int(0x5C065, 63), Int(0x4F4, 90)),
+            Descriptor(0x0585E36E, 0x106C5, Int(0x5C065, 63), Int(0x4F4, id)),
             Descriptor(0x0A3B80D4, 0x073E7CE4, Wide(0x5C83B5, key))))));
     private static byte[] Object(ulong id, string scope, params byte[][] components) =>
         Obj(Wide(0x4EBF4,id), Text(0xA65ACB4,scope), List(0x76023F3,components));
