@@ -17,6 +17,45 @@ public sealed record CinematicSequenceDiscoveryResult(IReadOnlyList<CinematicSeq
 public static class CinematicSequenceDiscovery
 {
     public const int MaximumResults=128;
+    internal const int MaximumSingleActorSpans=32,MaximumAnchorOccurrences=4;
+
+    /// <summary>First direct action on a complete single-role clock. Gaps stay empty.
+    /// The session must still verify the source list, model, rig and each clip's exact trim.</summary>
+    public static CinematicActionReference? FindSequentialAnchor(CinematicCutsceneEntry entry,
+        Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!entry.Complete||entry.Activity is not null||entry.SingleRoleOverlapActivity is not {} activity||
+            entry.QualifiedActions!=entry.DeclaredActions||entry.QualifiedActions>CinematicIntervalSweep.MaximumActions||
+            activity.Actions.Count is <2 or >MaximumSingleActorSpans||activity.Actions.Count!=entry.QualifiedAnimationActions||
+            entry.ExactIndexedAnimations.Count!=activity.Actions.Count||!double.IsFinite(activity.Start)||activity.Start<0||
+            !double.IsFinite(activity.End)||activity.End<=activity.Start)return null;
+
+        CinematicActionReference? first=null;
+        CinematicOverlapCensus.Binding? target=null;
+        var indices=new HashSet<int>();var offsets=new HashSet<int>();
+        double previous=activity.Start;int spans=0,occurrences=0;
+        foreach(var clock in activity.Actions.OrderBy(a=>a.Start))
+        {
+            token.ThrowIfCancellationRequested();
+            if(clock.ActionIndex<0||clock.ActionIndex>=entry.QualifiedActions||!indices.Add(clock.ActionIndex)||
+                clock.Start is not double start||clock.End is not double end||!double.IsFinite(start)||!double.IsFinite(end)||
+                start<previous||end<=start||end>activity.End||!clock.DirectSegmentCandidate||
+                clock.OverlapProfile!=CinematicOverlapCensus.Profile.Candidate||clock.RoleKey==0||
+                clock.ExactRow is not {Clip:not null,RawClip.Type:2033,ClipFrame.Qualified:true,AuxiliaryGraph:null} row||
+                row.Keys.Primary!=clock.RoleKey||row.Script!=entry.Script||row.ScriptSha256!=entry.ScriptSha256||
+                row.TrailerStart!=entry.TrailerStart||row.TrailerSha256!=entry.TrailerSha256||
+                !offsets.Add(row.ActionStart)||!entry.ExactIndexedAnimations.Any(r=>ReferenceEquals(r,row))||
+                bind(row) is not {StrictAnchor:true,ObjectGuid:not 0} binding)return null;
+            first??=row;target??=binding;
+            if(row.Keys.Primary!=first.Keys.Primary||binding!=target)return null;
+            if(row.Clip==first.Clip&&++occurrences>MaximumAnchorOccurrences)return null;
+            spans+=start>previous?2:1;
+            previous=end;
+        }
+        return spans+(activity.End>previous?1:0)<=MaximumSingleActorSpans?first:null;
+    }
+
     public static CinematicSequenceOpportunity? Describe(CinematicCutsceneEntry entry,Func<CinematicActionReference,ulong?> objectGuid,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();

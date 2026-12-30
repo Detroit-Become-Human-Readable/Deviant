@@ -11,7 +11,7 @@ public partial class MovieActorRoleView
     public async Task RunLibrarySequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)
     {
         if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||SequenceProvider is not {} provider)throw new InvalidOperationException("Cutscene preview is unavailable.");
-        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text="Qualifying exact overlapping actor poses.";
+        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text="Checking stored actor actions and rig compatibility.";
         try{var request=CinematicSequenceRequest.Create(source,cinematic,registry,compatibility,entry);await provider(request,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)RoleStatus.Text="Independently qualified actor previews complete.";}
         catch(OperationCanceledException){if(current==generation)RoleStatus.Text="Cutscene preview cancelled.";}
         catch(Exception error){if(current==generation)RoleStatus.Text="Cutscene preview unavailable: "+error.Message;}

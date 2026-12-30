@@ -34,11 +34,12 @@
      <TextBlock Text="Search cutscene name" Margin="0,4,0,0"/>
      <TextBox x:Name="CutsceneSearch" Margin="0,6,0,0" TextChanged="CutsceneSearch_Changed" AutomationProperties.Name="Search cutscene names"/>
      <CheckBox x:Name="ActorPreviewCandidates" Content="Show actor preview candidates" Margin="0,6,0,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Rank stored overlapping character actions; actual model and motion are validated when opened."/>
+     <CheckBox x:Name="SequentialActorCandidates" Content="Single actor sequences" Margin="0,4,0,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find consecutive animation actions for one stored actor and rig. Each clip is checked when sampled."/>
      <CheckBox x:Name="PotentialCombinedAnimations" Content="Potential combined animations" Margin="0,4,0,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find stored overlapping animations for the same role. These are metadata candidates, not verified combined playback."/>
      <TextBlock x:Name="CutsceneCoverage" TextWrapping="Wrap" Margin="0,6,0,0"/>
      <TextBlock x:Name="CutsceneCount" TextWrapping="Wrap" Margin="0,6,0,0"/>
      <Button x:Name="CheckCombinedCompatibility" Content="Check compatibility" Visibility="Collapsed" IsEnabled="False" Click="CheckCombinedCompatibility_Click" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Sample a bounded group of potential combined animations from this search. This is not a rendered playback check."/>
-     <Button x:Name="PreviewCutscene" Content="Preview cutscene" IsEnabled="False" Click="PreviewCutscene_Click" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Preview up to three independently qualified character roles in a common stored interval."/>
+     <Button x:Name="PreviewCutscene" Content="Preview cutscene" IsEnabled="False" Click="PreviewCutscene_Click" HorizontalAlignment="Left" Margin="0,6,0,0" ToolTip="Preview one to three isolated actors on the stored clock."/>
      <WrapPanel Margin="0,5,0,0"><Button x:Name="PreviousCutscenePage" Content="Previous" Click="PreviousCutscenePage_Click" IsEnabled="False" Margin="0,0,6,0"/><Button x:Name="NextCutscenePage" Content="Next" Click="NextCutscenePage_Click" IsEnabled="False"/><TextBlock x:Name="CutscenePageStatus" Margin="8,0,0,0" VerticalAlignment="Center"/></WrapPanel>
     </StackPanel>
     <ListBox x:Name="CutsceneList" DisplayMemberPath="DisplayLabel" SelectionChanged="CutsceneChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Stored cutscenes"/>

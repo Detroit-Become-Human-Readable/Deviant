@@ -74,16 +74,19 @@ internal static class StratifiedProbe
         public int ExportKeys{get;set;}public double Duration{get;set;}public int Samples{get;set;}
         public long RequestedBytes{get;set;}public double Seconds{get;set;}public string? Diagnostic{get;set;}
         public bool TimedOut{get;set;}
-        public string Motion=>!FinitePreview?"Unqualified":MovingJointsOrNodes>0&&ChangedVertices>0?"Finite nonconstant sampled pose/geometry":
+        public string Motion=>!FinitePreview?"Unqualified":Kind=="sequential"?"Exact isolated action samples":MovingJointsOrNodes>0&&ChangedVertices>0?"Finite nonconstant sampled pose/geometry":
             MovingJointsOrNodes>0||ChangedVertices>0?"Finite partial sampled motion":"Finite static at samples";
     }
     public static async Task RunAsync(string input,
         Action<NativeAnimationRigBinding,FbxAnimationExportInput,CancellationToken> independent,
-        Action<NativeRigidItemAnimationSession,FbxRigidAnimationExportInput,CancellationToken> independentRigid,long maximumBytes=MaximumBytes,RoundtripProbe? roundtrip=null)
+        Action<NativeRigidItemAnimationSession,FbxRigidAnimationExportInput,CancellationToken> independentRigid,long maximumBytes=MaximumBytes,
+        RoundtripProbe? roundtrip=null,bool previewOnly=false,bool sequentialOnly=false)
     {
         TestAdmission();
         using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(8));var token=stop.Token;var watch=Stopwatch.StartNew();
         if(maximumBytes<=0||maximumBytes>MaximumBytes)throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        if(previewOnly)maximumBytes=Math.Min(maximumBytes,2L*1024*1024*1024);
+        if(sequentialOnly)maximumBytes=Math.Min(maximumBytes,1280L*1024*1024);
         var gate=new ReadGate(maximumBytes);using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(gate.Admit);
         string path=ArchiveReader.ResolveIndex(input);var dep=Path.ChangeExtension(path,".dep");
         // Hold write-denying source pins while precharging the two uninstrumented full-file paths.
@@ -100,10 +103,20 @@ internal static class StratifiedProbe
             // The cinematic index is retained only because rigid source session admission requires
             // exact reference identity against that index. Other metadata indexes are disposed before pairs.
             using var cinematic=await MovieCinematicBulkIndex.ReadAsync(source,budget,token:token);
-            List<AuthoredCinematicClipRequest> skinned;List<RigidCandidate> rigid;
+            List<AuthoredCinematicClipRequest> skinned=[];List<RigidCandidate> rigid=[];
+            CinematicSequenceRequest[] sequences=[];
             using(var registry=await CinematicRegistryRoleIndex.ReadAsync(source,cinematic,budget,token))
             using(var compat=await CinematicRigCompatibilityIndex.ReadAsync(source,cinematic,registry,budget,token))
             using(var scratch=budget.Reserve(checked(16L*1024*1024+cinematic.Rows.Count*128L),"stratified pair selection scratch"))
+            {
+                if(sequentialOnly)
+                {
+                    sequences=SequentialPreviewChecks.Select(source,cinematic,registry,compat,Within,Size,token);
+                    planned=sequences.Length;
+                }
+                else SelectPairs(registry,compat);
+            }
+            void SelectPairs(CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compat)
             {
                 var eligible=new List<Candidate>();var seen=new HashSet<(ResourceIdentity,ResourceIdentity,uint,ResourceIdentity)>();
                 foreach(var action in cinematic.Rows)
@@ -156,6 +169,21 @@ internal static class StratifiedProbe
                 Console.WriteLine($"PLAN eligible exact dedup skinned {eligible.Count}, shared variants {sharedSelected}, selected skinned {skinned.Count}, rigid {rigid.Count}, distinct rigid catalogs {rigid.Select(c=>c.Catalog).Distinct().Count()}");
                 if(planned!=PlannedSkinned+PlannedRigid||sharedSelected!=4)
                     throw new InvalidDataException("Exact stratified sample scope unavailable under the preflight limits.");
+                if(previewOnly)
+                {
+                    void ReportPaths(string group,IEnumerable<CinematicActionReference> rows)
+                    {
+                        var actions=rows.ToArray();
+                        var paths=actions.GroupBy(a=>registry.ForAction(a)?.AuthoredPath.Status.ToString()??"NoRegistryRole").ToDictionary(g=>g.Key,g=>g.Count());
+                        Console.WriteLine(JsonSerializer.Serialize(new{group,Rows=actions.Length,RelativeKeys=actions.Count(a=>a.Keys.Secondary!=0),
+                            RelativeRoles=actions.Count(a=>a.RelativeRole is not null),ParentKeys=actions.Count(a=>a.Keys.ParentEntity!=0),
+                            ParentRoles=actions.Count(a=>a.ParentRole is not null),Paths=paths}));
+                    }
+                    ReportPaths("Rig pairs",eligible.Select(c=>c.Action));
+                    ReportPaths("Rig sample",selected.Select(c=>c.Action));
+                    ReportPaths("Rigid sample",rigid.Select(c=>c.Action));
+                    Console.WriteLine($"Registry paths {registry.AuthoredPathsRetained}, partial {registry.AuthoredPathsPartial}, exact scene roots {registry.Roles.Count(r=>r.AuthoredPath.Evidence?.Root is not null)}");
+                }
                 if(roundtrip is not null)
                 {
                     skinned=[skinned[0]];
@@ -172,6 +200,18 @@ internal static class StratifiedProbe
             }
             indexBytes=gate.Bytes;
             Console.WriteLine($"PLAN admission bytes after indexes {indexBytes:N0}; ledger {budget.UsedBytes:N0}");
+            foreach(var request in sequences)
+            {
+                var anchor=request.Entry.SingleRoleOverlapActivity!.Actions.MinBy(a=>a.Start).ExactRow;
+                var first=request.Candidates.Single(c=>ReferenceEquals(c.Action,anchor));
+                var result=new Outcome("sequential",first.Catalog.Ordinal,first.Evidence.Pair.Container.Ordinal,first.Clip.Ordinal,
+                    first.Role.DeclarationLabel??"Unknown role",request.Entry.DisplayName);
+                await RunPair(result,async ct=>{
+                    (result.Samples,result.Vertices,result.Duration)=await SequentialPreviewChecks.VerifyAsync(source,request,budget,ct);
+                    result.SourceVerified=true;result.FinitePreview=true;result.Stage="Complete";
+                });
+                if(halt is not null)break;
+            }
             // Alternate rig and rigid strata from the already fixed selection so a deadline never biases
             // all coverage toward the first class. Each exact pair is attempted at most once.
             for(int i=0;i<Math.Max(skinned.Count,rigid.Count);i++)
@@ -223,6 +263,19 @@ internal static class StratifiedProbe
                         ct.ThrowIfCancellationRequested();var pose=session.Binding.GlobalPose(t,inPlace,ct);var owner=session.Binding.RootLocalAt(t);
                         if(pose.Length!=start.Length||pose.Any(m=>!Finite(m))||!Finite(owner))throw new InvalidDataException("Nonfinite sampled pose.");
                         result.OwnerRootChangesAtSamples|=owner!=root;
+                        if(previewOnly)
+                        {
+                            var local=session.Binding.LocalPose(t);
+                            var placed=session.Binding.GlobalPose(t,false,ct);
+                            var isolated=session.Binding.GlobalPose(t,true,ct);
+                            if(!session.Binding.Joints.Any(j=>j.ParentOrdinal is null))throw new InvalidDataException("Missing top joint.");
+                            foreach(var j in session.Binding.Joints.Where(j=>j.ParentOrdinal is null))
+                            {
+                                int i=j.NodeOrdinal;
+                                if(isolated[i]!=local[i]||placed[i]!=local[i]*owner||!Finite(placed[i]))
+                                    throw new InvalidDataException("Stored owner composition differs from top joint reference.");
+                            }
+                        }
                         result.MovingJointsOrNodes=Math.Max(result.MovingJointsOrNodes,start.Zip(pose).Count(p=>Changed(p.First,p.Second)));
                         using var frame=session.CreateFrame(t,inPlace,ct);long changed=0;
                         foreach(var (key,p) in first.Primitives)
@@ -239,6 +292,7 @@ internal static class StratifiedProbe
                         result.ChangedVertices=Math.Max(result.ChangedVertices,changed);
                     }
                     result.Samples=times.Count+1;result.FinitePreview=true;
+                    if(previewOnly){result.Stage="Complete";return;}
                     result.Stage="StrictInput";
                     using var export=await session.CreateFbxInputsAsync(request.ExportClipName,ct);
                     var animation=export.Animation;
@@ -293,7 +347,9 @@ internal static class StratifiedProbe
                         }
                         result.ChangedVertices=Math.Max(result.ChangedVertices,changed);
                     }
-                    result.Samples=9;result.FinitePreview=true;result.Stage="StrictInput";
+                    result.Samples=9;result.FinitePreview=true;
+                    if(previewOnly){result.Stage="Complete";return;}
+                    result.Stage="StrictInput";
                     using var export=await item.CreateFbxInputsAsync(token:ct);var animation=export.Animation;
                     if(animation.Identity!=chosen.Clip||animation.GeometryIdentity!=chosen.Catalog||animation.Name!=chosen.Action.StoredActionName)
                         throw new InvalidDataException("Exact rigid strict input mismatch.");
@@ -342,7 +398,7 @@ internal static class StratifiedProbe
             Console.WriteLine(JsonSerializer.Serialize(new{Planned=planned,Attempted=attempted,NotAttempted=planned-attempted,
                 Sources=outcomes.Count(o=>o.SourceVerified),FinitePreviews=outcomes.Count(o=>o.FinitePreview),
                 Moving=outcomes.Count(o=>o.FinitePreview&&o.MovingJointsOrNodes>0&&o.ChangedVertices>0),
-                StaticAtSamples=outcomes.Count(o=>o.FinitePreview&&o.MovingJointsOrNodes==0&&o.ChangedVertices==0),
+                StaticAtSamples=outcomes.Count(o=>o.Kind!="sequential"&&o.FinitePreview&&o.MovingJointsOrNodes==0&&o.ChangedVertices==0),
                 PartialMotion=outcomes.Count(o=>o.FinitePreview&&(o.MovingJointsOrNodes>0)!=(o.ChangedVertices>0)),
                 StrictInputs=outcomes.Count(o=>o.StrictInput),Independent=outcomes.Count(o=>o.IndependentChannels),
                 TimedOut=outcomes.Count(o=>o.TimedOut),RequestedBytes=gate.Bytes,IndexPhaseBytes=indexBytes,
@@ -351,6 +407,7 @@ internal static class StratifiedProbe
         if(gate.Bytes>maximumBytes||budget.PeakBytes>budget.MaximumBytes||budget.UsedBytes!=0)
             throw new InvalidOperationException("Stratified sample exceeded strict read or memory ledger bounds.");
         if(roundtrip is not null&&(outcomes.Count!=3||outcomes.Any(o=>o.Stage!="Complete"||o.Diagnostic is not null)))throw new InvalidDataException("Exact roundtrip export sample did not complete.");
+        if((previewOnly||sequentialOnly)&&(halt is not null||attempted!=planned||outcomes.Any(o=>!o.FinitePreview||o.Diagnostic is not null)))throw new InvalidDataException("Bounded preview sample did not complete.");
         bool Within(ResourceIdentity model,ResourceIdentity clip)=>Size(model)>0&&Size(model)<=MaximumModel&&Size(clip)>=4096&&Size(clip)<=MaximumClip;
         long Size(ResourceIdentity id)=>source.Records[(int)id.Ordinal].StoredSize;
     }

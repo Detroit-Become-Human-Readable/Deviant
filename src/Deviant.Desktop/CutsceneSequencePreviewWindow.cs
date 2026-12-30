@@ -92,7 +92,12 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,8)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
         head.Children.Add(new TextBlock{Text=sequence.Name,FontSize=21,FontWeight=FontWeights.SemiBold});
-        head.Children.Add(new TextBlock{Text=actors.Count==1?"One isolated actor. "+(sequence.OmittedStoredRoles>0?$"{sequence.OmittedStoredRoles} other animation {(sequence.OmittedStoredRoles==1?"role":"roles")} omitted. ":"")+"Overlapping stored actions remain blank in strict preview; enable the optional joint-only preview to check them.":$"{actors.Count} qualified character roles in one common interval ({sequence.Start:0.###}–{sequence.End:0.###} s). Separately framed source models, not scene placement or full cutscene playback.",TextWrapping=TextWrapping.Wrap});
+        string description=actors.Count>1
+            ?$"{actors.Count} qualified character roles in one common interval ({sequence.Start:0.###}–{sequence.End:0.###} s). Separately framed source models, not scene placement or full cutscene playback."
+            :"One isolated actor. "+(sequence.OmittedStoredRoles>0?$"{sequence.OmittedStoredRoles} other animation {(sequence.OmittedStoredRoles==1?"role":"roles")} omitted. ":"")+
+             (sequence.HasExperimentalOverlapCandidate?"Overlapping stored actions remain blank in strict preview; enable the optional joint-only preview to check them."
+                :"Clips follow the stored action times. Gaps and unverified poses stay blank. Scene placement is unavailable.");
+        head.Children.Add(new TextBlock{Text=description,TextWrapping=TextWrapping.Wrap});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var actions=new WrapPanel();footer.Children.Add(actions);
         play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,8,0)};actions.Children.Add(play);

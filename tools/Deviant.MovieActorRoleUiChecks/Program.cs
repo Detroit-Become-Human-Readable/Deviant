@@ -1562,6 +1562,19 @@ class Program
    if(args.Contains("--interval-sweep"))
    {
     await CheckStoredRootMotionAsync(checkWindow:true);
+    var filterView=new CinematicAnimationLibraryView();
+    ((RadioButton)filterView.FindName("BrowseByCutscene")).IsChecked=true;
+    var filters=new[]{"ActorPreviewCandidates","PotentialCombinedAnimations","SequentialActorCandidates"}
+        .Select(name=>(CheckBox)filterView.FindName(name)).ToArray();
+    if(filters.Any(box=>box.IsChecked!=false))throw new Exception("Cutscene filtering changed the default.");
+    foreach(var box in new[]{filters[0],filters[2],filters[1],filters[2],filters[0]})
+    {
+        box.IsChecked=true;
+        if(filters.Single(c=>c.IsChecked==true)!=box||((Button)filterView.FindName("PreviewCutscene")).IsEnabled)
+            throw new Exception("Cutscene filter conflict or unavailable sequence enabled.");
+    }
+    filterView.Cancel();
+    Console.WriteLine("PASS unshown single actor filter defaults, mutually exclusive overlap filters and no-source refusal.");
     var p=new MovieAnimationPlaybackProfile(0,0,0,0,0,0,0,0,0,0,0,0,new("StoredA",7),2,0,0,new(0,0),new("",0),0,0,new(0,0),0,0,0,0,0,0,0);
     if(CinematicIntervalSweep.ClassifyOverlap([p,p])!=CinematicIntervalSweep.OverlapKind.SameNamedLayer||
        CinematicIntervalSweep.ClassifyOverlap([p,p with{LayerName=new("StoredB",7)}])!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||

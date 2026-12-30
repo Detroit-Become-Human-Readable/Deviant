@@ -12,12 +12,13 @@ if(args.Length==3&&args[1]=="--kara-order-roundtrip"){await KaraRotationOrderRou
 if(args.Contains("--roundtrip")){await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,1536L*1024*1024,new RoundtripProbe(args[2]));return;}
 if(args.Contains("--precision-gates")){ValidateLinearPrecisionGate();return;}
 if(args.Contains("--strict-intervals")){await StrictIntervalProbe.RunAsync(args[0]);return;}
-if(args.Contains("--stratified")||args.Contains("--stratified-gates"))
+if(args.Contains("--stratified")||args.Contains("--stratified-gates")||args.Contains("--preview-sample")||args.Contains("--sequential-sample"))
 {
-    if(args.Contains("--stratified-gates")){StratifiedProbe.TestAdmission();return;}
+    if(args.Contains("--stratified-gates")){StratifiedProbe.TestAdmission();SequentialPreviewChecks.TestDiscovery();return;}
     var capArg=args.SingleOrDefault(a=>a.StartsWith("--archive-byte-cap=",StringComparison.Ordinal));
     long cap=capArg is null?4L*1024*1024*1024:long.Parse(capArg["--archive-byte-cap=".Length..],System.Globalization.CultureInfo.InvariantCulture);
-    await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,cap);return;
+    await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,cap,
+        previewOnly:args.Contains("--preview-sample"),sequentialOnly:args.Contains("--sequential-sample"));return;
 }
 var source=await new ArchiveReader().OpenAsync(args[0]);using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(12));var token=stop.Token;var budget=new AssetMemoryBudget(1024L*1024*1024);
 if(args.Length>1&&args[1]=="--gates")
