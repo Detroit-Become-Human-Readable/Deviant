@@ -36,6 +36,16 @@ The download includes the runtime and audio utilities. Keep the extracted files 
 6. Follow resource references in a list or graph.
 7. Inspect shaders, animation records, and raw data.
 8. Save bookmarks, collections, aliases, and filters.
+## Screenshots
+<img width="2560" height="1388" alt="Main menu" src="https://github.com/user-attachments/assets/7608db12-c42d-4241-845c-52df1de94ed0" />
+<img width="2560" height="1388" alt="Audio playback menu" src="https://github.com/user-attachments/assets/35bfe955-8bc6-4417-9fd3-121c4d34b3c6" />
+<img width="2560" height="1388" alt="Scene viewer" src="https://github.com/user-attachments/assets/cdfb3aea-df2b-498a-b128-fdc1755685a2" />
+<img width="2560" height="1388" alt="Flowchart viewer" src="https://github.com/user-attachments/assets/0d9b33ae-4500-4b7d-a8c9-04458f96b97d" />
+<img width="2560" height="1388" alt="Bink Video playback" src="https://github.com/user-attachments/assets/1b4001dd-1752-4e15-a474-2a079230ff11" />
+<img width="2560" height="1388" alt="Model viewer" src="https://github.com/user-attachments/assets/49cbd8e2-9469-4deb-9382-be94f6ec2323" />
+<img width="2560" height="1388" alt="Text resource viewer" src="https://github.com/user-attachments/assets/f471e150-e515-47c8-bc35-5a16b5805718" />
+
+*Interface subject to change*
 
 ## Using the app
 
