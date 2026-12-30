@@ -45,13 +45,23 @@ if (args is ["--pinned-related", var relatedDirectory])
     PinnedRelatedEvidenceChecks.Run(relatedDirectory);
     return;
 }
+if (args is ["--pinned-related-discovery", var relatedSource])
+{
+    PinnedRelatedDiscoveryChecks.RunAsync(relatedSource).GetAwaiter().GetResult();
+    return;
+}
+if (args is ["--pinned-related-catalog", var relatedCatalog])
+{
+    PinnedRelatedCatalogChecks.RunAsync(relatedCatalog).GetAwaiter().GetResult();
+    return;
+}
 if (args is ["--synthetic-acquisition"])
 {
     DiscoveryChecks.CheckSyntheticArchiveAsync().GetAwaiter().GetResult();
     return;
 }
 if (args.Length != 0)
-    throw new ArgumentException("Use no arguments for in-memory checks, --synthetic-acquisition for generated files or --pinned-groups, --pinned-scripts, --pinned-browser, --pinned-acquisition, --pinned-discovery, --pinned-archive-discovery, --pinned-fun-fair-catalog or --pinned-related with a directory.");
+    throw new ArgumentException("Use no arguments for in-memory checks, --synthetic-acquisition for generated files or --pinned-groups, --pinned-scripts, --pinned-browser, --pinned-acquisition, --pinned-discovery, --pinned-archive-discovery, --pinned-fun-fair-catalog, --pinned-related, --pinned-related-discovery or --pinned-related-catalog with a directory.");
 
 // Default checks use only synthetic Lua chunks and NOCHK v1 groups.
 LuaOperandChecks.Run();
@@ -191,6 +201,7 @@ CheckTargetedLookup();
 BrowserEvidenceChecks.Run();
 DiscoveryChecks.Run();
 RelatedEvidenceChecks.Run();
+DiscoveryChecks.RunRelatedDiscovery();
 
 void CheckTargetedLookup()
 {

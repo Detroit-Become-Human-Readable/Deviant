@@ -113,7 +113,7 @@ public static class FlowchartEvidenceArchiveSource
         }, token);
     }
 
-    private static void ValidateVolume(ArchiveSnapshot snapshot, ResourceRecord row)
+    internal static void ValidateVolume(ArchiveSnapshot snapshot, ResourceRecord row)
     {
         var volumes = snapshot.Volumes.Where(v => v.Package == row.Package).Take(2).ToArray();
         if (row.Ordinal < 0 || row.Validity != ResourceValidity.Valid ||
@@ -123,7 +123,7 @@ public static class FlowchartEvidenceArchiveSource
             throw new InvalidDataException("Missing, unreliable or out-of-range flowchart source.");
     }
 
-    private sealed class BoundSource(ArchiveSnapshot snapshot, SourceRevision revision, ArchiveSourceSession session)
+    internal sealed class BoundSource(ArchiveSnapshot snapshot, SourceRevision revision, ArchiveSourceSession session)
         : IFlowchartDiscoverySource
     {
         public SourceRevision Revision => revision;

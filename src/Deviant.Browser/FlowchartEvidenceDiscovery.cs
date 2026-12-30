@@ -258,12 +258,12 @@ public static class FlowchartEvidenceDiscovery
 
     private static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    private static bool IsValid(ResourceRecord row) =>
+    internal static bool IsValid(ResourceRecord row) =>
         row.Ordinal >= 0 && row.Validity == ResourceValidity.Valid && row.Offset >= 0 && row.StoredSize > 0 &&
         row.Offset <= long.MaxValue - row.StoredSize && !string.IsNullOrWhiteSpace(row.VolumeName) &&
         row.VolumeName.Length <= 256 && row.VolumeName.IndexOfAny(['/', '\\', ':']) < 0;
 
-    private static bool DistinctRows(ResourceRecord[] rows)
+    internal static bool DistinctRows(ResourceRecord[] rows)
     {
         if (rows.DistinctBy(r => (r.Type, r.Id)).Count() != rows.Length ||
             rows.DistinctBy(r => r.Ordinal).Count() != rows.Length) return false;
@@ -288,22 +288,24 @@ public static class FlowchartEvidenceDiscovery
     private static Hint GroupHint(ReadOnlySpan<byte> prefix)
     {
         var other = new Hint(GroupKind.Other, "");
+        var name = GroupNameHint(prefix);
+        foreach (var family in new[] { "Flow Charts GUI", "Flow Charts Update", "FC Update" })
+            if (name.StartsWith(family, StringComparison.OrdinalIgnoreCase))
+                return new(family == "Flow Charts GUI" ? GroupKind.Gui : GroupKind.Update,
+                    name[family.Length..].Trim(' ', '-', '_'));
+        return other;
+    }
+
+    internal static string GroupNameHint(ReadOnlySpan<byte> prefix)
+    {
         if (prefix.Length < 37 || !prefix[..13].SequenceEqual("QZIP\0NOCHK___"u8) ||
-            prefix[27] != 0x88 || BinaryPrimitives.ReadUInt16LittleEndian(prefix[32..]) == 0) return other;
+            prefix[27] != 0x88 || BinaryPrimitives.ReadUInt16LittleEndian(prefix[32..]) == 0) return "";
         int at = 27 + (prefix[34] << 16 | prefix[35] << 8 | prefix[36]);
         if (at > prefix.Length - 9 || prefix[at] != 0x83 ||
-            BinaryPrimitives.ReadUInt32LittleEndian(prefix[(at + 1)..]) != 0x54835) return other;
+            BinaryPrimitives.ReadUInt32LittleEndian(prefix[(at + 1)..]) != 0x54835) return "";
         uint length = BinaryPrimitives.ReadUInt32LittleEndian(prefix[(at + 5)..]);
-        if (length > prefix.Length - at - 9) return other;
-        try
-        {
-            var name = Strict.GetString(prefix.Slice(at + 9, (int)length));
-            foreach (var family in new[] { "Flow Charts GUI", "Flow Charts Update", "FC Update" })
-                if (name.StartsWith(family, StringComparison.OrdinalIgnoreCase))
-                    return new(family == "Flow Charts GUI" ? GroupKind.Gui : GroupKind.Update,
-                        name[family.Length..].Trim(' ', '-', '_'));
-            return other;
-        }
-        catch (DecoderFallbackException) { return other; }
+        if (length > prefix.Length - at - 9) return "";
+        try { return Strict.GetString(prefix.Slice(at + 9, (int)length)); }
+        catch (DecoderFallbackException) { return ""; }
     }
 }

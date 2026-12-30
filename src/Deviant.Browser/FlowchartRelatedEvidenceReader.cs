@@ -63,7 +63,8 @@ public static class FlowchartRelatedEvidenceReader
             token.ThrowIfCancellationRequested();
             return new(revision, owner, variableId, status, partial || issues.Count != 0, group,
                 ownerExtent, contextExtent, binding,
-                reads.AsReadOnly(), writes.AsReadOnly(), issues.AsReadOnly()) { UnrelatedCollisions = unrelated };
+                reads.AsReadOnly(), writes.AsReadOnly(), issues.AsReadOnly())
+                { UnrelatedCollisions = unrelated, RetainedBytes = retained };
         }
 
         var sources = new Dictionary<ResourceIdentity, FlowchartEvidenceSource>();

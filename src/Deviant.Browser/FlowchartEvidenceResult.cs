@@ -62,6 +62,10 @@ public sealed class FlowchartEvidenceResult : IDisposable
     private readonly Func<long, bool> isCurrent;
     private FlowchartChapterEvidence? evidence;
 
+    internal bool UsesSession(ArchiveSourceSession session) => ReferenceEquals(lease?.Session, session);
+    internal bool IsSelectionCurrent(FlowchartChapterEvidence expected) =>
+        ReferenceEquals(Volatile.Read(ref evidence), expected) && isCurrent(expected.Generation);
+
     internal FlowchartEvidenceResult(FlowchartChapterEvidence evidence, AssetMemoryBudget.Reservation reservation,
         ArchiveSourceSession.Lease? lease, Func<long, bool> isCurrent)
     {

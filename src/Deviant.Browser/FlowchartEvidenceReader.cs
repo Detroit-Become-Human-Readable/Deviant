@@ -140,7 +140,8 @@ public static class FlowchartEvidenceReader
     internal sealed record Input(ResourceRecord Row, FlowchartEvidenceSource Source, ReadOnlyMemory<byte> Bytes);
 
     internal sealed record GroupReference(ResourceIdentity Group, FlowchartVariableOwner Owner,
-        DecodedExtent OwnerExtent, DecodedExtent TypeExtent, DecodedExtent IdExtent, uint Type, uint Id, ulong? ChunkKey)
+        DecodedExtent OwnerExtent, DecodedExtent TypeExtent, DecodedExtent IdExtent, uint Type, uint Id,
+        ulong? ChunkKey, DecodedExtent? ChunkKeyExtent)
     {
         public FlowchartTypedLink Bind(ResourceRecord row) =>
             row.Type == Type && row.Id == Id
@@ -242,13 +243,6 @@ public static class FlowchartEvidenceReader
         }
         foreach (var v in variables.Variables) Charge(1536L + 2L * (v.Name.Length + (v.ObjectReference?.Target.Context.Length ?? 0)));
 
-        IReadOnlyList<FlowchartGuard> Guards(Lua51CallSite call)
-        {
-            Charge(call.Conditions.Count * 512L);
-            return Array.AsReadOnly(call.Conditions.Select(g => new FlowchartGuard(g.Site, g.Operation, g.Required,
-                g.Left.Kind == Lua51ValueKind.CallResult ? g.Left.Site : null)).ToArray());
-        }
-
         foreach (var candidate in request.Scripts)
         {
             token.ThrowIfCancellationRequested();
@@ -281,17 +275,7 @@ public static class FlowchartEvidenceReader
             foreach (var call in operands.Calls)
             {
                 token.ThrowIfCancellationRequested();
-                // Only SELF has an implicit receiver with this exact transfer site. Do not
-                // join the table field to a closure by spelling or call order.
-                if (call.OpenArguments || call.Function is not
-                    { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: { Length: > 0 } method },
-                      Input: { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: { Length: > 0 } field },
-                        Input: { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: "nodes" },
-                          Input: { Kind: Lua51ValueKind.Parameter, Bits: { } parameter } } } receiver } ||
-                    call.Arguments is not [{ Kind: Lua51ValueKind.Transfer } self, ..] ||
-                    self.Site != call.Function.Site || !ReferenceEquals(self.Input, receiver)) continue;
-                Charge(1024L + 2L * (method.Length + field.Length));
-                dispatches.Add(new(call.Site, parameter, field, method, Guards(call)));
+                if (Dispatch(call, Charge) is { } dispatch) dispatches.Add(dispatch);
             }
             foreach (var issue in report.Issues)
             {
@@ -305,7 +289,7 @@ public static class FlowchartEvidenceReader
                 Charge(1024L + access.Owner.Context.Length * 2L);
                 var (match, node) = Match(access);
                 facts.Add(new(call.Site, access.Operation, access.Owner, access.VariableId,
-                    access.IntegerValue, access.BooleanValue, Guards(call), match, node));
+                    access.IntegerValue, access.BooleanValue, Guards(call, Charge), match, node));
             }
         }
         var result = new FlowchartChapterEvidence(request.Revision, request.Generation, fromArchive,
@@ -333,10 +317,32 @@ public static class FlowchartEvidenceReader
         }
     }
 
+    internal static IReadOnlyList<FlowchartGuard> Guards(Lua51CallSite call, Action<long> charge)
+    {
+        charge(call.Conditions.Count * 512L);
+        return Array.AsReadOnly(call.Conditions.Select(g => new FlowchartGuard(g.Site, g.Operation, g.Required,
+            g.Left.Kind == Lua51ValueKind.CallResult ? g.Left.Site : null)).ToArray());
+    }
+
+    internal static FlowchartNodeDispatch? Dispatch(Lua51CallSite call, Action<long> charge)
+    {
+        // Only SELF has an implicit receiver with this exact transfer site. Do not
+        // join the table field to a closure by spelling or call order.
+        if (call.OpenArguments || call.Function is not
+            { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: { Length: > 0 } method },
+              Input: { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: { Length: > 0 } field },
+                Input: { Kind: Lua51ValueKind.Index, Key: { Kind: Lua51ValueKind.String, Text: "nodes" },
+                  Input: { Kind: Lua51ValueKind.Parameter, Bits: { } parameter } } } receiver } ||
+            call.Arguments is not [{ Kind: Lua51ValueKind.Transfer } self, ..] ||
+            self.Site != call.Function.Site || !ReferenceEquals(self.Input, receiver)) return null;
+        charge(1024L + 2L * (method.Length + field.Length));
+        return new(call.Site, parameter, field, method, Guards(call, charge));
+    }
+
     // Traverse direct typed children only. Marker values are the observed QD component profile.
     internal static void ReadLinks(Input input, SourceRevision revision, bool includeScripts,
         Dictionary<FlowchartVariableOwner, Input> owners,
-        List<GroupReference> links, CancellationToken token)
+        List<GroupReference> links, CancellationToken token, Action<string>? reportEmptySlot = null)
     {
         const uint objects = 0x590BAE3, guid = 0x4EBF4, context = 0xA65ACB4, components = 0x76023F3,
             attributes = 0x8FD4173, properties = 0x6CCD6A3, marker = 0x4F8E898,
@@ -390,19 +396,35 @@ public static class FlowchartEvidenceReader
                             if (!roles.Add(role)) throw Invalid("Ambiguous script property role");
                             if (Number(Field(property, typeHash)) != 0x04B4C942)
                                 throw Invalid("Unexpected script property type");
-                            var nested = Tagged(Field(property, properties), 0x0A71B4BD, 0x05142CAD);
+                            var nestedProperties = Field(property, properties);
+                            var nested = Tagged(nestedProperties, 0x0A71B4BD, 0x05142CAD);
                             var attrs = Field(nested, attributes);
                             var resource = Tagged(attrs, 0x0585E36E, 0x000106C5);
-                            var chunk = Field(Tagged(attrs, 0x0A3B80D4, 0x073E7CE4), 0x005C83B5);
+                            var chunkField = Tagged(attrs, 0x0A3B80D4, 0x073E7CE4);
+                            // Only supplemental searches can report an unassigned pair.
+                            // Both complete descriptors contain just TypeHash, IdHash and Guid.
+                            // A missing key alone, a zero ID or a partial pair still fails below.
+                            if (reportEmptySlot is not null && nestedProperties.ChildCount == 1 &&
+                                nested.ChildCount == 4 && attrs.ChildCount == 2 && attrs.SubtreeExtentIsContiguous &&
+                                FullGuid(nested) is not null && resource.ChildCount == 3 && chunkField.ChildCount == 3 &&
+                                FullGuid(resource) is { } a && FullGuid(chunkField) is { } b && a != b &&
+                                Optional(resource, type) is null && Optional(resource, id) is null &&
+                                Optional(chunkField, 0x005C83B5) is null)
+                            {
+                                reportEmptySlot($"Unassigned script slot in group {source.Identity.Ordinal}, " +
+                                    $"role {role:X8}, descriptor offsets {resource.HeaderExtent.Offset} and {chunkField.HeaderExtent.Offset}.");
+                                continue;
+                            }
+                            var chunk = Field(chunkField, 0x005C83B5);
                             if (chunk.Kind != Kind.SignedInteger || chunk.RawValueBytes.Length != 8 ||
                                 chunk.NumericBits is not > 0) throw Invalid("Invalid script chunk key");
-                            Link(resource, 63, chunk.NumericBits.Value);
+                            Link(resource, 63, chunk.NumericBits.Value, chunk.ValueExtent);
                         }
                         break;
                 }
             }
 
-            void Link(Node attr, uint expected, ulong? chunkKey = null)
+            void Link(Node attr, uint expected, ulong? chunkKey = null, DecodedExtent? chunkKeyExtent = null)
             {
                 var t = Field(attr, type);
                 var i = Field(attr, id);
@@ -410,7 +432,7 @@ public static class FlowchartEvidenceReader
                 uint nativeId = Number(i);
                 if (links.Count >= 4096) throw Invalid("Reference limit");
                 links.Add(new(source.Identity, owner, key.ValueExtent!, t.ValueExtent!, i.ValueExtent!,
-                    expected, nativeId, chunkKey));
+                    expected, nativeId, chunkKey, chunkKeyExtent));
             }
         }
 
@@ -422,6 +444,9 @@ public static class FlowchartEvidenceReader
         }
 
         Node Field(Node parent, uint hash) => Optional(parent, hash) ?? throw Invalid("Missing group field");
+
+        ulong? FullGuid(Node n) => Optional(n, guid) is { Kind: Kind.SignedInteger,
+            RawValueBytes.Length: 8, NumericBits: > 0 } field ? field.NumericBits : null;
 
         Node Tagged(Node array, uint tag, uint expectedType)
         {
