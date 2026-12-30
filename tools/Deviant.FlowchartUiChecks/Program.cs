@@ -30,6 +30,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args is ["--evidence-inspector",var desktop])return EvidenceInspectorChecks.Run(desktop);
+        if(args is ["--pinned-evidence-inspector",var appPath,var directory])
+            return PinnedEvidenceInspectorChecks.Run(appPath,directory);
         if(args is ["--actual-sound",var index,var tools])
         {
             CheckActualSoundAsync(index,tools).GetAwaiter().GetResult();
@@ -324,7 +327,14 @@ internal static class Program
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref HostRect rect,uint flags);
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetHostStyle(IntPtr hwnd,int index);
     [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] private static extern IntPtr SetHostStyle(IntPtr hwnd,int index,IntPtr style);
-    private static void RequireHidden(IntPtr handle)
+    internal static IntPtr PrepareHidden(Window window)
+    {
+        var handle=new WindowInteropHelper(window).EnsureHandle();
+        SetHostStyle(handle,-20,new IntPtr(GetHostStyle(handle,-20).ToInt64()|0x08000080));
+        RequireHidden(handle);
+        return handle;
+    }
+    internal static void RequireHidden(IntPtr handle)
     {
         if(handle==IntPtr.Zero||GetForegroundWindow()==handle||!GetWindowRect(handle,out var rect)||
            MonitorFromRect(ref rect,0)!=IntPtr.Zero||(GetHostStyle(handle,-20).ToInt64()&0x08000000)==0)
@@ -362,9 +372,7 @@ internal static class Program
             if(nested)
             {
                 window.Activated+=(_,_)=>activated=true;
-                handle=new WindowInteropHelper(window).EnsureHandle();
-                SetHostStyle(handle,-20,new IntPtr(GetHostStyle(handle,-20).ToInt64()|0x08000080));
-                RequireHidden(handle);
+                handle=PrepareHidden(window);
             }
             window.Show();
             if(nested)RequireHidden(handle);

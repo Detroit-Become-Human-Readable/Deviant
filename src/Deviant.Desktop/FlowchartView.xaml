@@ -22,10 +22,13 @@
     <TextBlock Text="Chart" VerticalAlignment="Center" Margin="12,0,6,0"/>
     <ComboBox x:Name="ChartPicker" MinWidth="150" DisplayMemberPath="Label" SelectionChanged="ChartChanged"/>
     <ComboBox x:Name="LanguagePicker" SelectionChanged="LanguageChanged" MinWidth="100" Margin="12,0,0,0"/><Button x:Name="ResolveLabelsButton" Content="Retry localized labels" Margin="12,0,0,0" Click="ResolveLabels"/>
+    <Button x:Name="InspectScriptEvidence" Content="Inspect script evidence" IsEnabled="False" Margin="12,0,0,0"
+            Click="InspectEvidenceClicked" ToolTipService.ShowOnDisabled="True"
+            ToolTip="Select a chapter to inspect state writes in its scripts."/>
    </WrapPanel>
    <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource ControlDisabledForeground}">Authored game positions and component sizes; font wrapping and 2D endpoints are approximations. Compact is a derived browsing view. Read-only; not player progress.</TextBlock>
   </StackPanel>
-  <Grid Grid.Row="1">
+  <Grid x:Name="FlowchartSplit" Grid.Row="1">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="285" MinWidth="200"/></Grid.ColumnDefinitions>
    <Grid x:Name="GraphCanvas" ClipToBounds="True" Background="{DynamicResource WindowBackground}">
     <local:WelcomeMotionSurface x:Name="Backdrop" ThemeBrush="{DynamicResource WindowBackground}" Opacity="0.22"/>
@@ -33,9 +36,57 @@
    </Grid>
    <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch"/>
    <Border Grid.Column="2" Background="{DynamicResource SurfaceBackground}" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="1" Padding="12">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <Grid>
+    <ScrollViewer x:Name="EventInspector" VerticalScrollBarVisibility="Auto">
      <StackPanel x:Name="Inspector"><TextBlock Text="Select an event to inspect it." TextWrapping="Wrap"/></StackPanel>
     </ScrollViewer>
+    <ScrollViewer x:Name="EvidenceScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Visibility="{Binding Visibility,ElementName=EvidencePanel}">
+    <Grid x:Name="EvidencePanel" Visibility="Collapsed" VerticalAlignment="Top" TextElement.Foreground="{DynamicResource WindowForeground}">
+     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="98"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+     </Grid.RowDefinitions>
+     <StackPanel>
+      <Button Content="Back to event" HorizontalAlignment="Left" Click="ReturnToEvent"/>
+      <TextBlock Text="Script evidence" FontSize="18" FontWeight="SemiBold" Margin="0,10,0,4"/>
+      <TextBlock x:Name="EvidenceStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     </StackPanel>
+     <StackPanel x:Name="EvidenceFilters" Grid.Row="1" Visibility="Collapsed">
+      <ComboBox x:Name="EvidenceFilter" Margin="0,10,0,6" AutomationProperties.Name="State category" SelectionChanged="EvidenceFilterChanged">
+       <ComboBoxItem Content="Script-only"/><ComboBoxItem Content="Mapped events"/>
+      </ComboBox>
+      <TextBlock x:Name="EvidenceExplanation" TextWrapping="Wrap" Margin="0,0,0,6"/>
+      <Label Target="{Binding ElementName=EvidenceSearch}" Foreground="{DynamicResource WindowForeground}" Padding="0,0,0,3" Content="_Find state or value"/>
+      <TextBox x:Name="EvidenceSearch" TextChanged="EvidenceSearchChanged" MaxLength="160" AutomationProperties.Name="Find state or value"/>
+      <TextBlock x:Name="EvidenceCount" Margin="0,4" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     </StackPanel>
+     <ListBox x:Name="EvidenceList" Grid.Row="2" MaxHeight="460" VerticalAlignment="Top" MinHeight="98" Visibility="Collapsed" SelectionChanged="EvidenceSelected"
+              AutomationProperties.Name="Script states" HorizontalContentAlignment="Stretch"
+              ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizing="True"
+              VirtualizingPanel.VirtualizationMode="Recycling" TextSearch.TextPath="Title">
+      <ListBox.ItemTemplate>
+       <DataTemplate>
+        <StackPanel Margin="2,4" AutomationProperties.Name="{Binding AccessibleName}">
+         <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+         <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+        </StackPanel>
+       </DataTemplate>
+      </ListBox.ItemTemplate>
+     </ListBox>
+     <ScrollViewer x:Name="EvidenceSelection" Grid.Row="3" MaxHeight="144" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+      <StackPanel Margin="0,8,0,0">
+       <TextBlock x:Name="EvidenceDetails" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+       <Expander x:Name="EvidenceSourceSection" Header="Writer details" Margin="0,5,0,0">
+        <TextBlock x:Name="EvidenceSources" TextWrapping="Wrap" Margin="0,4,0,0"/>
+       </Expander>
+      </StackPanel>
+     </ScrollViewer>
+     <Button x:Name="GoToEvidenceNode" Grid.Row="4" Content="View event" Margin="0,6,0,0"
+             IsEnabled="False" Visibility="Collapsed" Click="ViewEvidenceEvent"/>
+    </Grid>
+    </ScrollViewer>
+    </Grid>
    </Border>
   </Grid>
   <TextBlock Grid.Row="2" x:Name="Status" Margin="0,6,0,0" TextWrapping="Wrap"/>

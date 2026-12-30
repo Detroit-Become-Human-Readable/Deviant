@@ -49,8 +49,10 @@ public partial class FlowchartView : UserControl, IDisposable
     public FlowchartView()
     {
         InitializeComponent();
+        EvidenceProvider=FlowchartEvidenceArchiveSource.InspectAsync;
         IsVisibleChanged+=PreviewVisibilityChanged;
         IsVisibleChanged+=SoundVisibilityChanged;
+        IsVisibleChanged+=EvidenceVisibilityChanged;
     }
 
     internal void ConfigureSounds(CacheManager settings,float level,
@@ -168,7 +170,7 @@ public partial class FlowchartView : UserControl, IDisposable
             if(string.IsNullOrEmpty(Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString()))
                 throw new InvalidOperationException("WebView2 Runtime is unavailable.");
             var host=new FlowchartWebHost();web=host;
-            host.SelectionChanged+=id=>ShowInspector(id);
+            host.SelectionChanged+=id=>{ShowEventInspector();ShowInspector(id);};
             host.ChartSignal+=ReceiveChartSignal;
             host.Failed+=Fallback;
             GraphCanvas.Children.Add(host.Element);
@@ -294,10 +296,11 @@ public partial class FlowchartView : UserControl, IDisposable
         }
     }
     private void FallbackSelection(object sender,SelectionChangedEventArgs e)
-    {if(!syncing)ShowInspector((FallbackList.SelectedItem as NodeChoice)?.Node.Id);}
+    {if(!syncing){ShowEventInspector();ShowInspector((FallbackList.SelectedItem as NodeChoice)?.Node.Id);}}
 
     private void ShowInspector(string? id)
     {
+        RefreshEvidenceAction();
         selectedNode=id;if(inspectorImage is not null)inspectorImage.Source=null;inspectorImage=null;inspectorImageStatus=null;Inspector.Children.Clear();
         if(chart is not { } current||id is null||current.Nodes.SingleOrDefault(n=>n.Id==id) is not { } node)
         {RetireSelectedPreview();Inspector.Children.Add(new TextBlock{Text="Select an event to inspect it.",TextWrapping=TextWrapping.Wrap});return;}
@@ -441,6 +444,6 @@ public partial class FlowchartView : UserControl, IDisposable
         finally{if(current==generation){operation=null;ActivityProgress=new(false,"");ActivityProgressChanged?.Invoke(this,EventArgs.Empty);}cts.Dispose();}
     }
     private void CancelMainActivity(){operation?.Cancel();operation=null;}
-    public void CancelActivity(){soundActive=false;RetireAudio();CancelMainActivity();chapterPreviewEpoch++;chapterPreviewLoading=false;RetireSelectedPreview();}
-    public void Dispose(){if(disposed)return;disposed=true;IsVisibleChanged-=PreviewVisibilityChanged;IsVisibleChanged-=SoundVisibilityChanged;CancelActivity();selectedPreview.Dispose();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
+    public void CancelActivity(){RetireEvidence();soundActive=false;RetireAudio();CancelMainActivity();chapterPreviewEpoch++;chapterPreviewLoading=false;RetireSelectedPreview();}
+    public void Dispose(){if(disposed)return;disposed=true;IsVisibleChanged-=PreviewVisibilityChanged;IsVisibleChanged-=SoundVisibilityChanged;IsVisibleChanged-=EvidenceVisibilityChanged;CancelActivity();selectedPreview.Dispose();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
 }
