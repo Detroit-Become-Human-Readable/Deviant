@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Deviant.Formats.Narrative/Deviant.Formats.Narrative.csproj" />
+    <ProjectReference Include="../../src/Deviant.Browser/Deviant.Browser.csproj" />
   </ItemGroup>
 </Project>

@@ -14,8 +14,13 @@ if (args is ["--pinned-scripts", var scriptDirectory])
     PinnedScriptChecks.Run(scriptDirectory);
     return;
 }
+if (args is ["--pinned-browser", var browserDirectory])
+{
+    PinnedBrowserEvidenceChecks.Run(browserDirectory);
+    return;
+}
 if (args.Length != 0)
-    throw new ArgumentException("Use no arguments for synthetic checks, --pinned-groups <directory> or --pinned-scripts <directory>.");
+    throw new ArgumentException("Use no arguments for synthetic checks or --pinned-groups, --pinned-scripts or --pinned-browser with a directory.");
 
 // Default checks use only synthetic Lua chunks and NOCHK v1 groups.
 LuaOperandChecks.Run();
@@ -150,6 +155,7 @@ var nonVariable = Obj(Int(0x4F8E898, 99), ListOf(attributes, duplicateTable));
 var decoy = Group(Obj(Wide(0x4EBF4, ownerId), ListOf(0x76023F3, nonVariable)));
 Reject<InvalidDataException>(() => Read(decoy), "unrelated component", "Missing variable marker");
 Console.WriteLine($"Passed {passed} synthetic flowchart binding checks.");
+BrowserEvidenceChecks.Run();
 
 static ReadOnlySpan<byte> Slice(byte[] bytes, DecodedExtent e) =>
     bytes.AsSpan(checked((int)e.Offset), checked((int)e.Length));
