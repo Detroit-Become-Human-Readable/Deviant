@@ -18,6 +18,7 @@ public partial class AudioWindow
     {
         Run("Activity", DisposeActivity);
         Run("Navigation", navigationCancellation.Cancel);Run("Flowcharts",flowchartView.Dispose);
+        if (backgroundMusic is not null) await Step("Background music", () => backgroundMusic.DisposeAsync().AsTask());
         IDisposable? foreground = null;
         Run("Preparation", () => foreground = workspacePreparation?.EnterForeground());
         try

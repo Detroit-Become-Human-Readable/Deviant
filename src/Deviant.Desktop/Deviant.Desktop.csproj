@@ -16,6 +16,7 @@
     <Version>0.0.2-alpha.2</Version>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Deviant.NavigationUiChecks" />
     <ProjectReference Include="../Deviant.Assets/Deviant.Assets.csproj" />
     <ProjectReference Include="../Deviant.Audio/Deviant.Audio.csproj" />
     <ProjectReference Include="../Deviant.Browser/Deviant.Browser.csproj" />

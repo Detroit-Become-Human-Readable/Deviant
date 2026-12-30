@@ -15,7 +15,7 @@ class Program
     static void Check(bool value,string label){if(!value)throw new InvalidOperationException(label);Console.WriteLine("PASS "+label);}
     static T Named<T>(FrameworkElement host,string name) where T:FrameworkElement => (T)(host.FindName(name)??throw new InvalidOperationException(name));
     static Task InvokeAsync(AudioWindow window,string method,params object[] args)=>(Task)typeof(AudioWindow).GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,args)!;
-    static void WriteArchive(string index)
+    internal static void WriteArchive(string index)
     {
         const int count=251; var bytes=new byte[IndexLayout.HeaderLength+count*IndexLayout.RecordLength];
         IndexLayout.Magic.CopyTo(bytes);BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(20),18);BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(101),count);
@@ -31,6 +31,12 @@ class Program
     }
     [STAThread] static void Main(string[] args)
     {
+        if(args is ["--menu-ui"]) { Environment.ExitCode=MenuMusicChecks.RunWindow();return; }
+        if(args is ["--menu-music"] or ["--verify-menu-music",_,_])
+        {
+            MenuMusicChecks.RunAsync(args).GetAwaiter().GetResult();
+            return;
+        }
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown}; int exit=1;
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
         var theme=typeof(AudioWindow).Assembly.GetType("Deviant.Desktop.ThemePalette")!;

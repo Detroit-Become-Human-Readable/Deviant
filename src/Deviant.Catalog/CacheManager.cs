@@ -11,6 +11,7 @@ public sealed record CacheSettings(string Location, long LimitBytes = CacheSetti
     public int? AssetMemoryMiB { get; init; }
     public bool AnimatedBackground { get; init; } = true;
     public bool FlowchartSounds { get; init; } = true;
+    public bool BackgroundMusicEnabled { get; init; } = true;
     public int BackgroundFrameRateCap { get; init; }
 }
 public sealed class CacheLease(string path, Func<ValueTask> release) : IAsyncDisposable, IDisposable
@@ -53,6 +54,7 @@ public sealed partial class CacheManager : IDisposable
     public int AssetMemoryMiB => settings.AssetMemoryMiB ?? AssetMemorySettings.MinimumMiB;
     public bool AnimatedBackground => settings.AnimatedBackground;
     public bool FlowchartSounds => settings.FlowchartSounds;
+    public bool BackgroundMusicEnabled => settings.BackgroundMusicEnabled;
     public static IReadOnlyList<int> BackgroundFrameRateCaps { get; } = Array.AsReadOnly(new[] {0,30,60,90,120,144,165,240,360});
     public int BackgroundFrameRateCap => BackgroundFrameRateCaps.Contains(settings.BackgroundFrameRateCap) ? settings.BackgroundFrameRateCap : 0;
     public int Workers => settings.Workers;
@@ -112,6 +114,12 @@ public sealed partial class CacheManager : IDisposable
     {
         await operation.WaitAsync(token).ConfigureAwait(false);
         try { await SaveSettingsAsync(settings with { FlowchartSounds = enabled }, token).ConfigureAwait(false); }
+        finally { operation.Release(); }
+    }
+    public async Task SetBackgroundMusicEnabledAsync(bool enabled, CancellationToken token = default)
+    {
+        await operation.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveSettingsAsync(settings with { BackgroundMusicEnabled = enabled }, token).ConfigureAwait(false); }
         finally { operation.Release(); }
     }
     public async Task SetBackgroundFrameRateCapAsync(int cap, CancellationToken token = default)

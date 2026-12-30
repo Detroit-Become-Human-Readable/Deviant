@@ -138,6 +138,29 @@ public partial class AudioWindow : Window, IAssetNavigator
     }
 
     public AudioExplorerSession? CurrentSession => session;
+    private BackgroundMusic? backgroundMusic;
+    internal void InitializeBackgroundMusic(BackgroundMusic? playback = null)
+    {
+        if (backgroundMusic is not null) return;
+        backgroundMusic = playback ?? new BackgroundMusic((source,token) => MenuMusicSource.OpenAsync(source,tools,
+            renderMemoryBudget ?? throw new InvalidOperationException("Workspace closed."),token),
+            (track,device) => new MusicOutput(track,device));
+        Loaded += (_,_) => RefreshMusic();
+        IsVisibleChanged += (_,_) => RefreshMusic();
+        AudioLayout.IsVisibleChanged += (_,_) => RefreshMusic();
+        VolumeSlider.ValueChanged += (_,_) => RefreshMusic();
+        DeviceBox.SelectionChanged += (_,_) => RefreshMusic();
+    }
+
+    internal void RefreshMusic()
+    {
+        if (backgroundMusic is null || closingInProgress) return;
+        var source = IsLoaded && IsVisible && IsWorkspaceValidated && cache.BackgroundMusicEnabled
+            ? session?.Snapshot : null;
+        bool quiet = AudioLayout.IsVisible || activePreview is not null || previewCancellation is not null;
+        var device = (DeviceBox.SelectedItem as AudioOutputDevice)?.Id ?? player.OutputDeviceId;
+        backgroundMusic.Update(source,quiet,(float)VolumeSlider.Value,string.IsNullOrEmpty(device)?null:device);
+    }
     public Player PlaybackPlayer => player;
     public PlaybackContext? PlayingContext => playing;
     public Task DevicesReady { get; private set; }=Task.CompletedTask;
@@ -242,6 +265,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         var committed=false;
         var entered=false;
         indexOpeningActive = true;
+        RefreshMusic();
         SetBusy(true, "Opening archive index…");
         archiveProgress?.Dispose();
         var progress = new CoalescedProgress<AudioExplorerProgress>(value => Dispatcher.BeginInvoke(new Action(() => ReceiveArchiveProgress(value, generation))));
@@ -311,6 +335,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         {
             if (generation == openGeneration) { indexOpeningActive = false; RefreshActivity(); RefreshWorkspaceNavigation(); }
             if(entered) { --workspaceTransitionDepth; workspaceCommit.Release(); RefreshWorkspaceNavigation(); }
+            if(generation==openGeneration) RefreshMusic();
             if(opened is not null&&!committed)await opened.DisposeAsync();
         }
     }
@@ -669,6 +694,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             ? CancellationTokenSource.CreateLinkedTokenSource(externalCancellation) : new CancellationTokenSource();
         jobCancellation = ownCancellation;
         previewCancellation = ownCancellation;
+        RefreshMusic();
         var token = ownCancellation.Token;
         PreviewSession? pendingPreview = null;
         bool acceptPreviewProgress = true;
@@ -694,6 +720,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             pendingPreview = await Task.Run(async () => await current.PreviewAsync(row.Identity, partial,
                 progress: previewProgress, cancellationToken: token).ConfigureAwait(false), token);
             acceptPreviewProgress = false;
+            if (backgroundMusic is not null) await backgroundMusic.WaitForSilenceAsync();
             if (token.IsCancellationRequested || request != previewRequestVersion || !ReferenceEquals(current, session)) return;
             await Task.Run(async () => await player.LoadAsync(pendingPreview.Path, volume, cancellationToken: token), token);
             if (token.IsCancellationRequested || request != previewRequestVersion || !ReferenceEquals(current, session)) { await Task.Run(player.Stop); return; }
@@ -720,6 +747,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             if (pendingPreview is not null) await pendingPreview.DisposeAsync();
             if (ReferenceEquals(jobCancellation, ownCancellation)) jobCancellation = null;
             if (ReferenceEquals(previewCancellation, ownCancellation)) previewCancellation = null;
+            RefreshMusic();
             ownCancellation.Dispose();
         }
     }
@@ -742,6 +770,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         seekTimer.Stop(); seeking = false;
         await Task.Run(player.Stop);
         var preview = activePreview; activePreview = null;
+        RefreshMusic();
         if (preview is not null) await preview.DisposeAsync();
         SeekSlider.Value = 0; PlayTime.Text = "0:00";
     }
@@ -934,13 +963,15 @@ public partial class AudioWindow : Window, IAssetNavigator
         try{await ShowStringsAsync();}catch(Exception error){StatusText.Text=error.Message;}
     }
     private void Cache_Click(object sender, RoutedEventArgs e) => new AudioCacheWindow(cache, session?.Snapshot.SourceRoot,
-        DrainCacheUsersAsync, ReopenAfterCacheChangeAsync, () => viewportService, renderMemoryBudget, value => welcomeMotion?.SetEnabled(value), value => welcomeMotion?.SetFrameCap(value)) { Owner = this }.ShowDialog();
+        DrainCacheUsersAsync, ReopenAfterCacheChangeAsync, () => viewportService, renderMemoryBudget, value => welcomeMotion?.SetEnabled(value), value => welcomeMotion?.SetFrameCap(value), RefreshMusic) { Owner = this }.ShowDialog();
 
     private async Task DrainCacheUsersAsync(CancellationToken token)
     {
         ++workspaceTransitionDepth;
         try
         {
+        RefreshMusic();
+        if (backgroundMusic is not null) await backgroundMusic.Ready;
         await PauseQueueAsync();
         await ClearPhysicsAsync();
         await ClearAudioDialogueAsync();

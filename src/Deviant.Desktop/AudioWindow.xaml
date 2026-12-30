@@ -71,7 +71,7 @@
                 </StackPanel>
                 <WrapPanel HorizontalAlignment="Right">
                     <StackPanel x:Name="StringsPlayerSummary" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock x:Name="StringsPlayingLabel" Margin="6,0"/><Button Content="Pause" Click="Pause_Click"/><Button Content="Stop" Click="Stop_Click"/></StackPanel>
-                    <Button Content="Cache &amp; memory" Click="Cache_Click" />
+                    <Button Content="Settings" ToolTip="Background music, appearance, cache &amp; memory" Click="Cache_Click" />
                     <Button x:Name="ExportQueueToggle" Content="Exports" Click="ExportQueue_Click" ToolTip="Show or hide the saved export queue" />
                     <Button Content="Diagnostics" Click="Diagnostics_Click" />
                     <Button x:Name="AdvancedButton" Visibility="Collapsed" Content="Advanced / Research" Tag="records" Click="HomeView_Click" />

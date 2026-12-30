@@ -156,13 +156,34 @@ internal sealed class AudioCacheWindow : Window
 
     public AudioCacheWindow(CacheManager cache, string? sourceRoot,
         Func<CancellationToken, Task> drain, Func<CancellationToken, Task> reopen,
-        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null, Action<int>? frameCapChanged = null)
+        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null,
+        Action<int>? frameCapChanged = null, Action? musicChanged = null)
     {
         this.cache = cache; this.sourceRoot = sourceRoot; this.drain = drain; this.reopen = reopen;
         ThemePalette.ApplyWindow(this);
-        Title = "Cache & memory"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "Settings"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         var panel = new StackPanel { Margin = new Thickness(18) };
+        var music = new CheckBox { Content = "Background music", IsChecked = cache.BackgroundMusicEnabled };
+        music.Click += async (_, _) =>
+        {
+            music.IsEnabled = false;
+            try
+            {
+                await cache.SetBackgroundMusicEnabledAsync(music.IsChecked == true);
+                musicChanged?.Invoke();
+            }
+            catch (Exception error)
+            {
+                music.IsChecked = cache.BackgroundMusicEnabled;
+                MessageBox.Show(this, error.Message, "Background music");
+            }
+            finally { music.IsEnabled = true; }
+        };
+        panel.Children.Add(music);
+        panel.Children.Add(new TextBlock { Text = "Play the main menu track from the open game archive. Music pauses in Audio and during previews.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 12) });
+        panel.Children.Add(new TextBlock { Text = "Cache & memory", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         panel.Children.Add(new TextBlock { Text = "Location", FontWeight = FontWeights.SemiBold });
         panel.Children.Add(location); panel.Children.Add(usage);
         var limitPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 6) };
