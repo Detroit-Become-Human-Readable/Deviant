@@ -846,14 +846,24 @@ partial class Program
                 return new Slot(1,(float)t,experimental(geometry,full,binding,keys,pose,budget,ct,inPlace),Id(3)){ExperimentalSources=pose.Sources};
             }
             await CheckSyntheticWindowAsync(new DirectedSource([new(new("First",snapshot),4,5,Prepare),new(new("Second",snapshot),4,5,Prepare)]));
+            var triangle=new MeshPrimitive("triangle",PrimitiveTopology.Triangles,[Vector3.UnitX,Vector3.UnitY,Vector3.Zero],
+                [0,1,2],IndexElementFormat.UInt16,[],[Vector3.UnitZ,Vector3.UnitZ,Vector3.UnitZ]);
+            var triangular=geometry with{Primitives=[triangle]};
+            var weighted=full with{Skins=[new("triangle",bind,[[new(1,1)],[new(1,1)],[new(1,1)]])]};
             await CheckSharedMotionAsync(snapshot,(i,t,inPlace,ct)=>new Slot(i,(float)t,
-                strict(geometry,full,binding,keys,(float)t,true,budget,ct,inPlace),Id(3)));
+                strict(triangular,weighted,binding,keys,(float)t,true,budget,ct,inPlace),Id(3)));
         }
     }
     if(budget.UsedBytes!=0)throw new Exception("Isolated root frame leaked memory.");
     Console.WriteLine("PASS isolated strict and experimental owner transforms, two roots, child, reverse seek, switch-off, missing/invalid owner, partial skin, cancellation and release.");
  }
  [STAThread] static void Main(string[] args){
+  if(args is [var meshPath,"--shared-mesh",..])
+  {
+    if(args is not [_,_,"--metadata"]&&(args.Length!=5||args.Skip(2).Any(d=>d.Length!=64||!d.All(Uri.IsHexDigit))))
+        throw new ArgumentException("Use --shared-mesh --metadata, then supply the three reviewed mesh digests.");
+    CheckPinnedRigAsync(meshPath,args[2..]).GetAwaiter().GetResult();return;
+  }
   if(args is [var rigPath,"--shared-rig"]){CheckRigDrawing(CheckPinnedRigAsync(rigPath).GetAwaiter().GetResult());return;}
   if(args is [var indexPath,"--shared-clock-metadata"]){CheckSharedClockMetadataAsync(indexPath).GetAwaiter().GetResult();return;}
   if(args is ["--stored-root-motion"]){CheckStoredRootMotionAsync().GetAwaiter().GetResult();return;}

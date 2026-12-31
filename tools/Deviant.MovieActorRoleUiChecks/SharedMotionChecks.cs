@@ -169,7 +169,7 @@ partial class Program
         public int UnspecifiedEnds=>0;
         public int OmittedStoredRoles=>0;
         public SpanReceipt InitialSharedMotion=>new(Start,End,1,2,count==3?3:null);
-        public bool WrongAction;
+        public bool WrongAction,WrongPlacement,InvalidTransform;
         public int RigReads,RigReleases;
         public Func<CancellationToken,Task>? DelayRig;
         public void ReleaseRigLayout()=>RigReleases++;
@@ -179,7 +179,9 @@ partial class Program
             if(Interlocked.Exchange(ref DelayRig,null) is {} delay)await delay(token);
             if(frame.Slots.Any(x=>x?.Pose.StoredRootMotionSource==null))throw new InvalidDataException("No common pose.");
             var rigs=frame.Slots.Select((x,i)=>new CinematicRigPose(System.Numerics.Matrix4x4.Identity,
-                [new(i,0,0),new(i,x!.SourceSeconds,0)],[new(1,0,null),new(2,1,0)])).ToArray();
+                [new(i,0,0),new(i,x!.SourceSeconds,0)],[new(1,0,null),new(2,1,0)])
+                {Placement=new(x.Pose.Revision,x.Clip,x.ActionIndex,WrongPlacement&&i==0?0:x.SourceSeconds,
+                    InvalidTransform?System.Numerics.Matrix4x4.Identity with{M41=float.NaN}:System.Numerics.Matrix4x4.Identity)}).ToArray();
             return new CinematicRigLayout(1,System.Numerics.Matrix4x4.Identity,rigs);
         }
         public Task<ICutscenePreviewFrame> SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token)
@@ -244,11 +246,56 @@ partial class Program
             while(window.PublicationPending)await Task.Delay(5,deadline.Token);
             if(window.PublishedRigLayout?.Poses.Count!=count||window.StoredRootMotionCheckBox.IsEnabled||
                 window.ExperimentalOverlapCheckBox.IsEnabled||uploads.Count!=startUploads)throw new Exception("Shared rig was mixed with isolated pose uploads.");
-            await window.SeekAsync(.4);
+            if(window.PublishedMeshVertices!=0||window.SolidActorsCheckBox.IsChecked==true)throw new Exception("Mesh layer not opt-in.");
+            window.SolidActorsCheckBox.IsChecked=true;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.PublishedMeshVertices!=3*count)throw new Exception("Missing shared mesh frame.");
+            var budget=snapshot.MemoryBudget;
+            using(budget.Reserve(budget.MaximumBytes-budget.UsedBytes-50000,"shared mesh pressure"))
+            {
+                await window.SeekAsync(.3);
+                if(window.PublishedMeshVertices!=0||window.PublishedRigLayout==null||budget.CategoryUsage.ContainsKey("shared actor meshes"))
+                    throw new Exception("Mesh pressure did not fall back to current rigs.");
+            }
+            source.WrongPlacement=true;
+            await window.SeekAsync(.35);
+            if(window.PublishedMeshVertices!=0||window.PublishedRigLayout==null)throw new Exception("Accepted wrong source time.");
+            source.WrongPlacement=false;
+            source.InvalidTransform=true;
+            await window.SeekAsync(.3);
+            if(window.PublishedMeshVertices!=0||window.PublishedRigLayout==null)throw new Exception("Accepted invalid actor transform.");
+            source.InvalidTransform=false;
+            entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            cancelled=false;
+            source.DelayRig=async ct=>{
+                entered.SetResult();
+                try{await Task.Delay(TimeSpan.FromSeconds(3),ct);}
+                catch(OperationCanceledException)when(ct.IsCancellationRequested){cancelled=true;}
+            };
+            var pendingMesh=window.SeekAsync(.4);
+            await entered.Task.WaitAsync(deadline.Token);
             await window.SeekAsync(.25);
-            if(window.PublishedRigLayout?.Poses[0].Joints[1].Y!=.25f)throw new Exception("Stale layout after backwards seek.");
+            await pendingMesh;
+            if(!cancelled||window.PublishedRigLayout?.Poses[0].Joints[1].Y!=.25f||window.PublishedMeshVertices!=3*count)throw new Exception("Stale layout after backwards seek.");
+            var published=window.PublishedSequence;
+            window.PlaybackButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            while(window.PublishedSequence<published+4||window.PublicationPending)
+            {
+                if(window.LastFailure is {} failed)throw new Exception(failed);
+                await Task.Delay(5,deadline.Token);
+            }
+            window.PlaybackButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(window.PublishedMeshVertices!=3*count||!source.InitialSharedMotion.Matches(window.PublishedActorActions))
+                throw new Exception("Mesh playback lost a synchronized actor.");
+            window.SolidActorsCheckBox.IsChecked=false;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.PublishedMeshVertices!=0||window.PublishedRigLayout==null||budget.CategoryUsage.ContainsKey("shared actor meshes"))
+                throw new Exception("Mesh switch-off retained a frame.");
+            window.SolidActorsCheckBox.IsChecked=true;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
             await window.SeekAsync(.55);
-            if(window.PublishedRigLayout!=null||!window.ActorTilesBlank)throw new Exception("Shared rig leaked into gap.");
+            if(window.PublishedRigLayout!=null||!window.ActorTilesBlank||window.PublishedMeshVertices!=0||
+                snapshot.MemoryBudget.CategoryUsage.ContainsKey("shared actor meshes"))throw new Exception("Shared rig or mesh leaked into gap.");
             window.SharedRigCheckBox.IsChecked=false;
             while(window.PublicationPending)await Task.Delay(5,deadline.Token);
             if(window.PublishedRigLayout!=null||source.RigReleases!=2||!window.StoredRootMotionCheckBox.IsEnabled)
@@ -280,5 +327,6 @@ partial class Program
         Console.WriteLine("PASS unshown 2/3 actor loop selection, independent clocks, owner reset, half-open gaps and action mismatch.");
         CheckRigTransform();
         Console.WriteLine("PASS shared rig opt-in, backward seek, release, unavailable gap, address convention and noncommuting placement controls.");
+        Console.WriteLine("PASS shared actor meshes for two and three actors, memory refusal, time mismatch, pending seek cancellation, switch-off and release.");
     }
 }

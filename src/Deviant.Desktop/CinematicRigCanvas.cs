@@ -1,17 +1,20 @@
 using System.Globalization;
 using System.Numerics;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using Deviant.Browser;
 
 namespace Deviant.Desktop;
 
 /// <summary>One orthographic camera for every rig and the script address. No scene geometry or game camera.</summary>
-public sealed class CinematicRigCanvas : FrameworkElement
+public sealed class CinematicRigCanvas : Grid
 {
     private static readonly Brush BackgroundBrush=Tone(17,24,34),Muted=Tone(173,194,211);
     private static readonly Brush[] ColorsByActor=[Tone(99,218,255),Tone(255,189,106),Tone(204,162,255)];
+    internal static Brush ActorBrush(int index)=>ColorsByActor[index];
     private static Brush Tone(byte r,byte g,byte b)
     {
         var result=new SolidColorBrush(Color.FromRgb(r,g,b));result.Freeze();return result;
@@ -23,11 +26,30 @@ public sealed class CinematicRigCanvas : FrameworkElement
     private Point? drag;
     private ulong lastAddress;
     private double radius;
+    private readonly Overlay overlay;
+    private readonly ModelVisual3D actors=new();
+    private readonly OrthographicCamera lens=new();
+    private readonly Viewport3D viewport=new(){IsHitTestVisible=false,Visibility=Visibility.Collapsed};
+    private sealed class Overlay(CinematicRigCanvas owner):FrameworkElement
+    {
+        protected override void OnRender(DrawingContext drawing)=>owner.Draw(drawing);
+    }
 
     public CinematicRigCanvas(IEnumerable<string> names)
     {
         labels=names.ToArray();
-        ClipToBounds=true;Focusable=true;
+        ClipToBounds=true;Focusable=true;Background=BackgroundBrush;
+        viewport.Camera=lens;
+        var lights=new Model3DGroup();
+        lights.Children.Add(new AmbientLight(Color.FromRgb(99,99,99)));
+        lights.Children.Add(new DirectionalLight(Color.FromRgb(193,193,193),new(-.5,-.8,-.7)));
+        lights.Children.Add(new DirectionalLight(Color.FromRgb(98,110,128),new(.8,-.3,.8)));
+        viewport.Children.Add(new ModelVisual3D{Content=lights});
+        viewport.Children.Add(actors);
+        Children.Add(viewport);
+        overlay=new(this){IsHitTestVisible=false};
+        Children.Add(overlay);
+        SizeChanged+=(_,_)=>Refresh();
         System.Windows.Automation.AutomationProperties.SetName(this,"Stored rig comparison. Arrow keys orbit, plus and minus zoom, Home resets.");
         MouseLeftButtonDown+=(_,e)=>{drag=e.GetPosition(this);CaptureMouse();Focus();e.Handled=true;};
         MouseLeftButtonUp+=(_,_)=>{drag=null;ReleaseMouseCapture();};
@@ -47,18 +69,21 @@ public sealed class CinematicRigCanvas : FrameworkElement
                 case Key.Down:Orbit(0,-.12);break;
                 case Key.Add:case Key.OemPlus:Zoom(1.15);break;
                 case Key.Subtract:case Key.OemMinus:Zoom(1/1.15);break;
-                case Key.Home:yaw=.58;pitch=.24;zoom=1;InvalidateVisual();break;
+                case Key.Home:yaw=.58;pitch=.24;zoom=1;Refresh();break;
                 default:return;
             }
             e.Handled=true;
         };
     }
-    private void Orbit(double dx,double dy){yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);InvalidateVisual();}
-    private void Zoom(double factor){zoom=Math.Clamp(zoom*factor,.2,10);InvalidateVisual();}
+    private void Orbit(double dx,double dy){yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
+    private void Zoom(double factor){zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
 
-    public void Present(CinematicRigLayout? value,string? reason=null)
+    public void Present(CinematicRigLayout? value,string? reason=null,CinematicMeshFrame? mesh=null)
     {
         if(value!=null&&value.Poses.Count!=labels.Length)throw new ArgumentException("Rig count changed.");
+        if(mesh!=null&&!ReferenceEquals(mesh.Layout,value))throw new ArgumentException("Mesh layout changed.");
+        actors.Content=mesh?.Models;
+        viewport.Visibility=mesh==null?Visibility.Collapsed:Visibility.Visible;
         layout=value;unavailable=reason;
         if(value!=null)
         {
@@ -70,15 +95,31 @@ public sealed class CinematicRigCanvas : FrameworkElement
                 radius=Math.Max(radius,Vector3.Distance(actor.Owner.Translation,value.Address.Translation));
             }
         }
-        InvalidateVisual();
+        Refresh();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    private Matrix4x4 CameraRotation=>Matrix4x4.CreateRotationY((float)yaw)*Matrix4x4.CreateRotationX((float)pitch);
+    private double PixelsPerUnit=>Math.Min(ActualWidth-60,ActualHeight-80)*.46*zoom/Math.Max(.01,radius);
+    private void Refresh()
     {
-        base.OnRender(dc);
+        overlay.InvalidateVisual();
+        if(layout==null||actors.Content==null||ActualWidth<100||ActualHeight<100)return;
+        var inverse=Matrix4x4.Transpose(CameraRotation);
+        var back=Vector3.TransformNormal(Vector3.UnitZ,inverse);
+        var up=Vector3.TransformNormal(Vector3.UnitY,inverse);
+        var anchor=layout.Address.Translation;
+        double distance=Math.Max(10,4*radius);
+        lens.Position=new(anchor.X+distance*back.X,anchor.Y+distance*back.Y,anchor.Z+distance*back.Z);
+        lens.LookDirection=new(-back.X,-back.Y,-back.Z);
+        lens.UpDirection=new(up.X,up.Y,up.Z);
+        lens.Width=ActualWidth/PixelsPerUnit;
+        lens.NearPlaneDistance=.01;lens.FarPlaneDistance=distance*2;
+    }
+
+    private void Draw(DrawingContext dc)
+    {
         double w=ActualWidth,h=ActualHeight;
         if(w<100||h<100)return;
-        dc.DrawRectangle(BackgroundBrush,null,new Rect(0,0,w,h));
         void Text(string s,Brush color,double x,double y,double width,double size=13)
         {
             var text=new FormattedText(s,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
@@ -92,8 +133,8 @@ public sealed class CinematicRigCanvas : FrameworkElement
             return;
         }
         var anchor=current.Address.Translation;
-        var camera=Matrix4x4.CreateRotationY((float)yaw)*Matrix4x4.CreateRotationX((float)pitch);
-        double scale=Math.Min(w-60,h-80)*.46*zoom/Math.Max(.01,radius);
+        var camera=CameraRotation;
+        double scale=PixelsPerUnit;
         Point Project(Vector3 position)
         {
             var view=Vector3.TransformNormal(position-anchor,camera);
@@ -108,17 +149,20 @@ public sealed class CinematicRigCanvas : FrameworkElement
         for(int i=0;i<current.Poses.Count;i++)
         {
             var actor=current.Poses[i];var brush=ColorsByActor[i];
-            var skeleton=new StreamGeometry();
-            using(var lines=skeleton.Open())
+            if(actors.Content==null)
             {
-                foreach(var joint in actor.Hierarchy)
+                var skeleton=new StreamGeometry();
+                using(var lines=skeleton.Open())
                 {
-                    if(joint.ParentOrdinal is not int parent)continue;
-                    lines.BeginFigure(Project(actor.Joints[parent]),false,false);
-                    lines.LineTo(Project(actor.Joints[joint.NodeOrdinal]),true,false);
+                    foreach(var joint in actor.Hierarchy)
+                    {
+                        if(joint.ParentOrdinal is not int parent)continue;
+                        lines.BeginFigure(Project(actor.Joints[parent]),false,false);
+                        lines.LineTo(Project(actor.Joints[joint.NodeOrdinal]),true,false);
+                    }
                 }
+                skeleton.Freeze();dc.DrawGeometry(null,new Pen(brush,1.65),skeleton);
             }
-            skeleton.Freeze();dc.DrawGeometry(null,new Pen(brush,1.65),skeleton);
             // Nested rings keep coincident owner tracks visible without moving any actor.
             var root=Project(actor.Owner.Translation);
             dc.DrawEllipse(null,new Pen(brush,2),root,4+i*3,4+i*3);

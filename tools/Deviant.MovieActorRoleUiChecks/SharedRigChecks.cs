@@ -39,16 +39,17 @@ partial class Program
         }
     }
 
-    // Projection fixture uses the exact bound actors, with no registry search, geometry or GPU.
-    static async Task<CinematicRigLayout> CheckPinnedRigAsync(string path)
+    // Geometry is acquired only by the separate opt-in --shared-mesh fixture.
+    static async Task<CinematicRigLayout> CheckPinnedRigAsync(string path,string[]? meshDigests=null)
     {
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        bool loadMeshes=meshDigests is {Length:3};
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(loadMeshes?120:60));
         var token=timeout.Token;
         long total=0;
         void Charge(string kind,long bytes)
         {
             token.ThrowIfCancellationRequested();
-            if(bytes<0||Interlocked.Add(ref total,bytes)>64L<<20)throw new InvalidDataException("Shared rig read limit at "+kind);
+            if(bytes<0||Interlocked.Add(ref total,bytes)>(loadMeshes?128L:64L)<<20)throw new InvalidDataException("Shared rig read limit at "+kind);
         }
         using var guard=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission(Charge);
         path=ArchiveReader.ResolveIndex(path);
@@ -58,10 +59,11 @@ partial class Program
         if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||!source.IndexStamp.Reliable)
             throw new InvalidDataException("Index changed.");
         ResourceIdentity Id(int ordinal)=>new(source.IndexContentId,ordinal);
-        var budget=new AssetMemoryBudget(256L<<20);
+        var budget=new AssetMemoryBudget((meshDigests==null?256L:512L)<<20);
         try
         {
             await using var lease=ArchiveSourceSession.Acquire(source,budget.Reserve);
+            using var meshTest=meshDigests==null?null:new MeshProof(meshDigests,budget);
             using var scratch=budget.Reserve(80L<<20,"directed shared rig");
             var row=source.Records[232613];
             if(row is not {Type:4288,Id:16453,StoredSize:102333})throw new InvalidDataException("Script identity.");
@@ -72,6 +74,8 @@ partial class Program
             var report=MovieAddressEvidenceReader.Read(script,row,Id(232613),rev,
                 new(row.VolumeName,row.Offset,row.StoredSize,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
                 doc.Actions.Where(x=>x.AnimationReference!=null).Select(x=>x.StartOffset).ToArray(),token);
+            // The parsed QD graph retires here. Only the compact actions and rig reference tables survive.
+            scratch.ReduceTo(24L<<20);
             async Task<NativeAnimationRigBinding> Bind(int ordinal,uint id,uint rigId,string hash,NativeInlineAnimationClipSession clip)
             {
                 if(source.Records[ordinal] is not {Type:29} r||r.Id!=id)throw new InvalidDataException("Rig container changed.");
@@ -88,7 +92,9 @@ partial class Program
                 var globals=typeof(CompatibleArchiveClipSession).GetMethod("BuildReferenceGlobals",BindingFlags.NonPublic|BindingFlags.Static)!
                     .CreateDelegate<Func<NativeNodeArrayBodyDocument,CancellationToken,Matrix4x4[]>>()(nodes,token);
                 var reference=NativeAnimationReferencePose.Create(nodes,globals,token:token);
-                return new(rig,clip.Samples,clip.Identity,rev,reference);
+                var binding=new NativeAnimationRigBinding(rig,clip.Samples,clip.Identity,rev,reference);
+                if(meshTest!=null)await meshTest.AdmitAsync(lease,binding,rigId,token);
+                return binding;
             }
             using var alice=await NativeInlineAnimationClipSession.OpenAsync(source,Id(232627),28535,budget,
                 "b691cf5ddc835f52408e0dad53f6b593e5fae49e5b0f73339a535e8c6d4e5040",token);
@@ -110,7 +116,7 @@ partial class Program
                 if(raw.AnimationReference?.Id!=(binding==a?28535u:binding==b?28532u:28533u)||
                     raw.StoredAliasKeys?.Primary!=(binding==a?0x66C13C05F53E1BD0UL:binding==b?0x8005BFC839F67632UL:0xE24E912719812319UL))
                     throw new Exception("Actor differs.");
-                return new(entry,raw.AnimationPlaybackProfile!,spec,binding,spec.Bind(binding.Timing)!.SourceSeconds(t-spec.Clock.StartSeconds!.Value));
+                return new(entry,raw.AnimationPlaybackProfile!,spec,binding,spec.Bind(binding.Timing)!.SourceSeconds(t-spec.Clock.StartSeconds!.Value),index);
             }
             int checkedJoints=0;
             CinematicRigLayout Sample(double t)
@@ -149,6 +155,12 @@ partial class Program
             {
                 try{CinematicRigLayout.Project([refused,other],start,token);throw new Exception("Unsupported occurrence accepted.");}
                 catch(InvalidDataException){}
+            }
+            if(loadMeshes)
+            {
+                long before=total;
+                await meshTest!.CheckAsync(t=>[Input(83,a,t),Input(84,b,t),Input(81,c,t)],start,end,token);
+                if(total!=before)throw new Exception("Unexpected archive reads while drawing.");
             }
             lease.Session.EnsureCurrent();alice.EnsureUnchanged();luther.EnsureUnchanged();kara.EnsureUnchanged();
             Console.WriteLine($"PASS actions 81/83/84 at {start:R}..{end:R}, {checkedJoints} joint comparisons and negative controls.");

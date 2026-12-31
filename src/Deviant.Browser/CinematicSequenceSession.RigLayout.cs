@@ -14,12 +14,19 @@ public interface ICinematicRigLayoutSource
 }
 
 public sealed record CinematicRigPose(Matrix4x4 Owner,IReadOnlyList<Vector3> Joints,
-    IReadOnlyList<NativeAnimationJointBinding> Hierarchy);
+    IReadOnlyList<NativeAnimationJointBinding> Hierarchy)
+{
+    public CinematicMeshPlacement? Placement {get;init;}
+}
+
+/// <summary>Remaining transform for a frame whose skinned vertices already include the sampled owner.</summary>
+public sealed record CinematicMeshPlacement(SourceRevision Revision,ResourceIdentity Clip,int ActionIndex,
+    float SourceSeconds,Matrix4x4 FromOwnerSpace);
 
 public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadOnlyList<CinematicRigPose> Poses)
 {
     public sealed record Input(MovieActionAddress Action,MovieAnimationPlaybackProfile Profile,
-        AuthoredCinematicSegmentSpec Segment,NativeAnimationRigBinding Binding,float Seconds);
+        AuthoredCinematicSegmentSpec Segment,NativeAnimationRigBinding Binding,float Seconds,int ActionIndex=-1);
 
     // Pinned PC build ecf52321: GC_ADDRESS 0x140795b60, vector defaults 0x1404a6e80,
     // degrees 0x1404a6bf0, HPR 0x1405f9200, standalone address 0x140745d8c.
@@ -72,6 +79,7 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
             // roots with no wrap, these deltas telescope from trim start, never from the
             // first visible action sample (which can have a nonzero local timing offset).
             var local=binding.RootLocalAt(input.Seconds);
+            var unadjusted=local.Translation;
             if(binding.TranslationScale!=1)
             {
                 var origin=binding.RootLocalAt(0).Translation;
@@ -85,7 +93,11 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
                 points[i]=Vector3.Transform(joints[i].Translation,owner);
                 if(!float.IsFinite(points[i].LengthSquared()))throw new InvalidDataException("Invalid shared joint position.");
             }
-            poses.Add(new(owner,Array.AsReadOnly(points),binding.Joints));
+            poses.Add(new(owner,Array.AsReadOnly(points),binding.Joints)
+            {
+                Placement=input.ActionIndex<0?null:new(binding.Revision,binding.ClipIdentity,input.ActionIndex,
+                    input.Seconds,Matrix4x4.CreateTranslation(local.Translation-unadjusted)*anchor)
+            });
         }
         return new(address.ObjectGuid,anchor,poses.AsReadOnly());
     }
@@ -166,7 +178,7 @@ public sealed partial class CinematicSequenceSession : ICinematicRigLayoutSource
                 action.Receipt.Clip.Id!=motion.Selector.NativeId||motion.Binding.Revision!=actor.Request.Revision)
                 throw new InvalidDataException("Exact action, rig or clip binding unavailable.");
             motion.EnsureUnchanged();
-            inputs.Add(new(action.Receipt,action.Profile,action.Segment,motion.Binding,slot.SourceSeconds));
+            inputs.Add(new(action.Receipt,action.Profile,action.Segment,motion.Binding,slot.SourceSeconds,slot.ActionIndex));
         }
         using var scratch=sessionBudget.Reserve(checked(65536L+inputs.Sum(a=>a.Binding.Joints.Count*512L)),"shared rig projection");
         var result=CinematicRigLayout.Project(inputs,frame.TimelineSeconds,token);
