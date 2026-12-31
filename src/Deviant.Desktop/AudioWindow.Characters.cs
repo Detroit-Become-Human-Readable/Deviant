@@ -130,8 +130,16 @@ public partial class AudioWindow
         {
             charactersView.CancelPreview();
             characterModelProvider = value;
-            charactersView.PreviewProvider = value is null ? null : LoadCharacterModelAsync;
+            charactersView.PreviewProvider = value is null ? null : PreviewStandaloneModelAsync;
         }
+    }
+
+    private async Task PreviewStandaloneModelAsync(AssetDescriptor descriptor, CancellationToken token)
+    {
+        await LoadCharacterModelAsync(descriptor, token);
+        token.ThrowIfCancellationRequested();
+        if (characterModelProvider == ReadProductionCharacterModelAsync && nativeModels != null)
+            modelView.EnableMaterialProject(nativeModels.Textures);
     }
 
     private Task LoadCharacterModelAsync(AssetDescriptor descriptor, CancellationToken token) { ClearCompatibleClipSelection(); return

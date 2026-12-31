@@ -199,6 +199,7 @@ public partial class SceneView
     private void UpdateLinkedButtons()
     {
         if(IndexLinkedScriptsButton is null||OpenLinkedScriptButton is null||LinkedScriptRowsList is null||LinkedScriptNext is null)return;
+        if(linkedScroll!=null)UpdateLinkedPagers();
         IndexLinkedScriptsButton.IsEnabled=section?.Result.Value is not null&&!linkedScriptsActive&&linkedIndex is null;
         CancelLinkedScriptsButton.IsEnabled=linkedScriptsActive||storedTargetCensusCancel is not null;LinkedScriptPrevious.IsEnabled=linkedPage>0;LinkedScriptNext.IsEnabled=(linkedPage+1)*LinkedPageSize<linkedFiltered.Length;
         OpenLinkedScriptButton.IsEnabled=!linkedScriptsActive&&OpenLinkedScriptProvider is not null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
@@ -218,6 +219,7 @@ public partial class SceneView
         if(LinkedScriptRowsList.SelectedItem is not LinkedScriptRow row){LinkedScriptDetails.Text="";UpdateLinkedButtons();return;}
         RefreshLinkedTargetDetails(selectTree:true);
         UpdateLinkedButtons();
+        RevealLinked(FindLinkedTimelinesButton);
     }
     private void RefreshLinkedTargetDetails(bool selectTree=false)
     {
@@ -308,6 +310,7 @@ public partial class SceneView
             LinkedTimelineStatus.Text=$"{timelineResult.Timelines.Count:N0} stored cutscene lists ({complete:N0} complete, {partial:N0} partial). "+
                 (timelineResult.RejectedHeaders>0?$"{timelineResult.RejectedHeaders:N0} malformed list headers skipped. ":"")+
                 "Script references this scene; placement, camera path and runtime playback are not proven.";
+            RevealLinked(LinkedTimelineList);
         }
         catch(OperationCanceledException){if(ReferenceEquals(selected,LinkedScriptRowsList.SelectedItem))LinkedTimelineStatus.Text="Cutscene search cancelled.";}
         catch(Exception error){if(ReferenceEquals(selected,LinkedScriptRowsList.SelectedItem))LinkedTimelineStatus.Text=$"Cutscene search unavailable: {error.Message}";}
@@ -320,6 +323,11 @@ public partial class SceneView
         RenderTimelineActions();
         UpdateLinkedButtons();
         SelectLinkedConditions();
+        if(LinkedTimelineList.SelectedItem is LinkedTimelineRow)
+        {
+            RevealTimelineRow();
+            RevealLinked(conditionButton is {Visibility:Visibility.Visible}?conditionButton:LinkedTimelineActions);
+        }
     }
     private async void FindLinkedAnimations_Click(object sender,RoutedEventArgs e)=>await OpenSelectedLinkedCutsceneAsync();
     public async Task OpenSelectedLinkedCutsceneAsync(CancellationToken token=default)
@@ -381,6 +389,7 @@ public partial class SceneView
         if(highlight is int index&&index>=start&&index<end)
         {
             int position=heading.Length+lines.Take(index-start).Sum(line=>line.Length+1);
+            RevealLinked(LinkedTimelineActions);
             if(LinkedTimelineActions.IsVisible)LinkedTimelineActions.Focus();
             LinkedTimelineActions.Select(position,lines[index-start].Length);
             LinkedTimelineActions.UpdateLayout();

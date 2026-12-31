@@ -12,10 +12,23 @@ public partial class AssetViewport
     private sealed record ProjectSlot(MaterialBinding Binding, RenderMaterial Original,
         RenderTexture Texture, MaterialTextureRole Role, MaterialSlotKey Key);
 
+    internal MaterialTextureRole DescribeMaterialSlot(RenderAssetSnapshot model, MaterialSlotKey key) =>
+        ReferenceEquals(snapshot, model) ? FindProjectSlot(model, key).Role :
+            throw new InvalidDataException("The selected model changed.");
+
+    internal async Task<MaterialSlotReceipt> PreviewDraftAsync(NativeTextureSession textures,
+        MaterialSlotKey key, byte[] bytes, CancellationToken token) =>
+        (await ShowMaterialAsync(textures, null, key, bytes, token)).Receipt!;
+
     /// <summary>Preview one exact project use on an already loaded standalone model.
     /// A null project restores the original material for that primitive.</summary>
     public async Task<MaterialTextureRole> PreviewMaterialAsync(NativeTextureSession textures,
-        MaterialOverrideProject? project, MaterialSlotKey key, CancellationToken token = default)
+        MaterialOverrideProject? project, MaterialSlotKey key, CancellationToken token = default) =>
+        (await ShowMaterialAsync(textures, project, key, null, token)).Role;
+
+    private async Task<(MaterialTextureRole Role, MaterialSlotReceipt? Receipt)> ShowMaterialAsync(
+        NativeTextureSession textures, MaterialOverrideProject? project, MaterialSlotKey key,
+        byte[]? draftBytes, CancellationToken token)
     {
         Dispatcher.VerifyAccess();
         ArgumentNullException.ThrowIfNull(key);
@@ -30,10 +43,14 @@ public partial class AssetViewport
         try
         {
             var selected = FindProjectSlot(source, key);
-            using var scratch = project == null ? null : source.MemoryBudget.Reserve(
+            bool restore = project == null && draftBytes == null;
+            using var scratch = restore ? null : source.MemoryBudget.Reserve(
                 2L * MaterialOverrideManifest.MaximumReplacementBytes + (2L << 20), "project texture preview");
-            var material = project == null ? selected.Original :
-                await Task.Run(() => PrepareProjectMaterialAsync(textures, source, project, selected, stop.Token), stop.Token);
+            var material = selected.Original;
+            MaterialSlotReceipt? receipt = null;
+            if (!restore)
+                (material, receipt) = await Task.Run(() =>
+                    PrepareProjectMaterialAsync(textures, source, project, selected, draftBytes, stop.Token), stop.Token);
             CheckMaterialGeneration(current, stop.Token);
             var lease = await service.AcquireMaterialAsync(source, material, selected.Binding.Primitive, stop.Token);
             bool transferred = false;
@@ -49,7 +66,7 @@ public partial class AssetViewport
                 transferred = true;
                 await BindPartMaterialAsync(source, selected.Binding, lease, false, current, stop.Token);
                 await FlushMaterialRetirementsAsync(CancellationToken.None);
-                return selected.Role;
+                return (selected.Role, receipt);
             }
             finally { if (!transferred) lease.Dispose(); }
         }
@@ -85,6 +102,8 @@ public partial class AssetViewport
             texture.NativeIdentity.Ordinal != key.Container || texture.NativeIdentity.IndexContentId != source.Revision.IndexContentId ||
             texture.SourceIdentity.IndexContentId != source.Revision.IndexContentId || texture.SourceIdentity.MemberPath != null)
             throw new InvalidDataException("The original material or texture binding is incomplete.");
+        if (texture.Surface.SourceIsHdr || texture.Surface.EncodedDds?.Info.IsCubeMap == true)
+            throw new InvalidDataException("HDR and cube textures cannot use a 2D RGBA8 replacement.");
         var indices = Enumerable.Range(0, parts.Count).Where(i =>
             parts[i].GeometryKey == mesh.Key && parts[i].PrimitiveKey == primitive.Key).Take(2).ToArray();
         if (indices.Length != 1 || parts[indices[0]].MaterialLease is not { SurfaceMapped: true } active ||
@@ -117,19 +136,23 @@ public partial class AssetViewport
         }
     }
 
-    private static async Task<RenderMaterial> PrepareProjectMaterialAsync(NativeTextureSession textures,
-        RenderAssetSnapshot source, MaterialOverrideProject project, ProjectSlot selected, CancellationToken token)
+    private static async Task<(RenderMaterial, MaterialSlotReceipt)> PrepareProjectMaterialAsync(NativeTextureSession textures,
+        RenderAssetSnapshot source, MaterialOverrideProject? project, ProjectSlot selected,
+        byte[]? draftBytes, CancellationToken token)
     {
         var key = selected.Key;
         var catalog = selected.Binding.Mesh.CatalogIdentity!;
-        if (source.Revision != textures.Revision || source.MemoryBudget != textures.MemoryBudget ||
-            project.Journal.Active().Where(e => e.Source.Key with { Slot=key.Slot } == key).Take(2).ToArray()
-                is not [{ Source: var receipt }] || receipt.Key != key || receipt.Revision != source.Revision ||
-            receipt.Catalog != catalog.Ordinal || receipt.MaterialMember != selected.Original.Asset.Identity.MemberPath ||
-            receipt.TextureMember != selected.Texture.NativeIdentity.MemberPath ||
-            receipt.TextureResource != selected.Texture.SourceIdentity!.Ordinal)
-            throw new InvalidDataException("Expected one current project slot for this primitive.");
-        var bytes = project.Read(receipt, token);
+        if (source.Revision != textures.Revision || source.MemoryBudget != textures.MemoryBudget)
+            throw new InvalidDataException("The model no longer matches the current workspace.");
+        byte[] bytes;
+        if (project == null) bytes = draftBytes!;
+        else
+        {
+            if (project.Journal.Active().Where(e => (e.Source.Key with { Slot=key.Slot }) == key).Take(2).ToArray()
+                is not [{ Source: var saved }] || saved.Key != key || saved.Revision != source.Revision)
+                throw new InvalidDataException("Expected one current project slot for this primitive.");
+            bytes = project.Read(saved, token);
+        }
         var document = new DdsTextureReader().Read(bytes);
         var info = document.Info;
         if (info is not { IsCubeMap: false, ArrayLayerCount: 1, MipCount: 1, Format: TextureStorageFormat.Rgba8,
@@ -139,11 +162,15 @@ public partial class AssetViewport
         var surface = new DdsTextureDecoder().ViewRgbaSubresource(document, document.DefaultSelection, token);
         using var container = await NativeContainerLease.OpenMetadataAsync(textures.Snapshot,
             new(source.Revision.IndexContentId, key.Container), source.MemoryBudget, token).ConfigureAwait(false);
-        await NativeMaterialSlotReader.ValidateAsync(project.Journal, textures, container, catalog, key,
-            bytes, token).ConfigureAwait(false);
+        var receipt = await NativeMaterialSlotReader.CaptureAsync(textures, container, catalog, key, token).ConfigureAwait(false);
+        if (receipt.MaterialMember != selected.Original.Asset.Identity.MemberPath ||
+            receipt.TextureMember != selected.Texture.NativeIdentity.MemberPath ||
+            receipt.TextureResource != selected.Texture.SourceIdentity!.Ordinal)
+            throw new InvalidDataException("The original material binding changed.");
+        project?.Journal.Validate(receipt, bytes);
         var texture = new RenderTexture(selected.Texture.NativeIdentity, surface,
             Convert.ToHexString(SHA256.HashData(surface.Rgba8.Span))) { Sampling = selected.Texture.Sampling };
         var map = new Dictionary<int, RenderTexture>(selected.Original.TexturesBySlot) { [key.Slot] = texture };
-        return selected.Original with { TexturesBySlot = new ReadOnlyDictionary<int, RenderTexture>(map) };
+        return (selected.Original with { TexturesBySlot = new ReadOnlyDictionary<int, RenderTexture>(map) }, receipt);
     }
 }

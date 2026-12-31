@@ -29,7 +29,7 @@ internal static class ProjectMaterialChecks
         return dds;
     }
 
-    public static async Task RunAsync(string indexPath,string projectDirectory)
+    public static async Task RunAsync(string indexPath,string projectDirectory,bool ui)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var token=timeout.Token;
@@ -51,7 +51,12 @@ internal static class ProjectMaterialChecks
         var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         var budget=new AssetMemoryBudget(768L<<20);
         ResourceIdentity Id(int ordinal)=>new(source.IndexContentId,ordinal);
-        var project=MaterialOverrideProject.Create(projectDirectory);
+        var project=ui?null:MaterialOverrideProject.Create(projectDirectory);
+        if(ui)
+        {
+            Require(!Path.Exists(projectDirectory),"Expected a new fixture directory.");
+            Directory.CreateDirectory(projectDirectory);
+        }
         try
         {
             await using var pin=ArchiveSourceSession.Acquire(source,budget.Reserve);
@@ -100,12 +105,20 @@ internal static class ProjectMaterialChecks
                 Require(proof.TextureResource==resource && texture.SourceIdentity==Id(resource) &&
                     proof.MaterialMember==material.Asset.Identity.MemberPath &&
                     proof.TextureMember==texture.NativeIdentity.MemberPath,"Shared original mismatch.");
-                await using var view=new AssetViewport { Width=Width, Height=Height };
+                await using var editor=ui?new AssetModelView():null;
+                await using var standalone=ui?null:new AssetViewport();
+                var view=editor?.Viewport??standalone!;
+                view.Width=Width;view.Height=Height;
                 view.SetService(service);
                 var render=view.Viewport;
                 render.ShowCoordinateSystem=false;render.ShowViewCube=false;
                 view.Measure(new Size(Width,Height));view.Arrange(new Rect(0,0,Width,Height));view.UpdateLayout();render.ApplyTemplate();
-                await view.LoadSnapshotAsync(model,token);
+                if(editor!=null)
+                {
+                    await editor.LoadAsync(model,token);
+                    ProjectPanelChecks.Attach(editor,textures);
+                }
+                else await view.LoadSnapshotAsync(model,token);
                 var lo=target.Positions.Aggregate(Vector3.Min);var hi=target.Positions.Aggregate(Vector3.Max);
                 var center=(lo+hi)*.5f;var radius=Math.Max((hi-lo).Length(),.01f);
                 var distance=radius*2;
@@ -138,7 +151,16 @@ internal static class ProjectMaterialChecks
                     for(int i=0;i<originalNodes.Length;i++)if(i!=chosen)originalNodes[i].Visibility=Visibility.Collapsed;
                     var original=Capture();
                     Require(Capture().SequenceEqual(original),"Unstable original.");
-                    var first=project.Set(proof,Image(255,color),token);
+                    if(editor!=null)
+                    {
+                        await ProjectPanelChecks.ExerciseAsync(editor,projectDirectory,proof,Image(255,color),
+                            Image(0,color),original,Capture,token);
+                        for(int i=0;i<originalNodes.Length;i++)if(i!=chosen)originalNodes[i].Visibility=visibility[i];
+                        Require(full.SequenceEqual(Capture()),"Complete model changed after UI test.");
+                        Console.WriteLine($"PASS restored full model {cat} {Convert.ToHexStringLower(SHA256.HashData(full))}.");
+                        continue;
+                    }
+                    var first=project!.Set(proof,Image(255,color),token);
                     project=MaterialOverrideProject.Open(projectDirectory,token);
                     Require(project.Revision==first.Revision,"Project reopen failed.");
                     var role=await view.PreviewMaterialAsync(textures,project,key,token);

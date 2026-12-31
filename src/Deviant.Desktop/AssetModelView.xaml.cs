@@ -45,6 +45,17 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     public Func<RenderTexture, SourceRevision, CancellationToken, Task>? TexturePreviewProvider { get; set; }
     public AssetViewport Viewport => ModelViewport;
     public RenderAssetSnapshot? CurrentSnapshot => snapshot;
+    internal void EnableMaterialProject(NativeTextureSession textures)
+    {
+        if (snapshot != null && !loading && !HasAnimation && ProjectPanel.Attach(ModelViewport, snapshot, textures))
+            ProjectTab.Visibility = Visibility.Visible;
+    }
+
+    private void ModelTabChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, ModelTabs) && ProjectTab is { IsSelected: false })
+            ProjectPanel?.CancelPreview();
+    }
     internal Func<RenderAssetSnapshot, CancellationToken, Task>? SnapshotLoadAsyncOverride { get; set; }
     public void SetBackLabel(string label) => BackButton.Content = label;
     public void SetDisplayName(string name) => ModelName.Text = name;
@@ -308,6 +319,9 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     }
     private async Task ReleaseAsync()
     {
+        await ProjectPanel.DetachAsync();
+        if (ProjectTab.IsSelected) ModelTabs.SelectedIndex = 0;
+        ProjectTab.Visibility = Visibility.Collapsed;
         await ClearAnimationAsync();
         await ModelViewport.UnloadAsync();
         if (snapshotLease is { } lease)

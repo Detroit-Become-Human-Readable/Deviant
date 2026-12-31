@@ -1,0 +1,346 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Deviant.Browser;
+using Deviant.Assets;
+using Microsoft.Win32;
+
+namespace Deviant.Desktop;
+
+public partial class MaterialProjectPanel : UserControl
+{
+    private sealed record Choice(MaterialSlotKey Key, string Label, string Hint, string Details, bool Supported);
+    private sealed record Draft(MaterialSlotReceipt Source, byte[] Content, IDisposable Memory) : IDisposable
+    {
+        public void Dispose() => Memory.Dispose();
+    }
+
+    private AssetViewport? viewport;
+    private RenderAssetSnapshot? model;
+    private NativeTextureSession? textures;
+    private MaterialOverrideProject? project;
+    private string? folder;
+    private Draft? draft;
+    private MaterialSlotKey? shown;
+    private Choice? Selection => SlotPicker.SelectedItem as Choice;
+    private bool binding, closing;
+    private CancellationTokenSource? operation;
+    private Task running = Task.CompletedTask;
+
+    public MaterialProjectPanel()
+    {
+        InitializeComponent();
+        PickFolder = create =>
+        {
+            var dialog = new OpenFolderDialog { Title = create ? "Choose the parent folder for your new project" : "Open a material project folder" };
+            return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FolderName : null;
+        };
+        PickImage = () =>
+        {
+            var dialog = new OpenFileDialog { Title = "Preview a replacement texture", Filter = "DDS texture (*.dds)|*.dds" };
+            return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
+        };
+    }
+
+    // The unshown fixture substitutes only the dialogs. All operations use the real controls.
+    internal Func<bool,string?> PickFolder { get; set; }
+    internal Func<string?> PickImage { get; set; }
+    internal Task Running => running;
+
+    internal bool Attach(AssetViewport view, RenderAssetSnapshot source, NativeTextureSession session)
+    {
+        if (model != null || source.Meshes.Count != 1 || source.Occurrences is not [{ PlacementOrigin: RenderPlacementOrigin.ModelLocal }] ||
+            source.Revision != session.Revision || source.MemoryBudget != session.MemoryBudget ||
+            source.IncompletePreviewReason != null || source.Meshes.Values.Single() is not { Pose: null, CatalogIdentity: not null } mesh ||
+            mesh.Identity.MemberPath == null || mesh.Geometry.Primitives.Count is < 1 or > 4096) return false;
+
+        (viewport, model, textures) = (view, source, session);
+        closing = false;
+        PartPicker.ItemsSource = mesh.Geometry.Primitives.Select((p,i) => $"Part {i+1} · {p.Positions.Count:N0} vertices").ToArray();
+        PartPicker.SelectedIndex = 0;
+        return true;
+    }
+
+    internal async Task DetachAsync()
+    {
+        if (model == null) return;
+        closing = true;
+        operation?.Cancel();
+        await running;
+        // The owning view now unloads this exact viewport, including its material leases.
+        ForgetDraft();
+        shown = null;
+        viewport = null; model = null; textures = null; project = null; folder = null;
+        PartPicker.ItemsSource = SlotPicker.ItemsSource = null;
+        CreatePanel.Visibility = Visibility.Collapsed;
+        NewProject.Content = "New";
+        Refresh();
+    }
+
+    private void PartChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (model == null || viewport == null || PartPicker.SelectedIndex < 0) return;
+        binding = true;
+        try
+        {
+            var mesh = model.Meshes.Values.Single();
+            int part = PartPicker.SelectedIndex;
+            var primitive = mesh.Geometry.Primitives[part];
+            var choices = new List<Choice>();
+            if (mesh.MaterialsByPrimitive?.GetValueOrDefault(primitive.Key) is { } id &&
+                model.Materials.TryGetValue(id, out var material))
+            {
+                foreach (int index in Enumerable.Range(0, material.Asset.References.Count))
+                {
+                    var key = new MaterialSlotKey(mesh.Identity.Ordinal, mesh.Identity.MemberPath!, mesh.GroupIndex, part, index);
+                    var texture = material.TexturesBySlot.GetValueOrDefault(index);
+                    var details = $"Mesh {key.MeshMember}\nNative group {key.Group} · primitive {part}\nMaterial {id.MemberPath}\nNative slot {index} · {texture?.NativeIdentity.MemberPath ?? "Unresolved"}\nOriginal resource {texture?.SourceIdentity?.Ordinal}";
+                    try
+                    {
+                        var role = viewport.DescribeMaterialSlot(model, key);
+                        var label = role == MaterialTextureRole.Opacity ? "Blended opacity" : "Base color";
+                        var space = texture!.Surface.IsSrgb ? "sRGB" : "linear";
+                        choices.Add(new(key, $"Slot {index+1} · {label}", $"Original · {space}\nUse a single-mip {space} RGBA8 DDS up to 2048 px and 16 MiB.", details, true));
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        choices.Add(new(key, $"Slot {index+1} · Unavailable", ex.Message, details, false));
+                    }
+                }
+            }
+            SlotPicker.ItemsSource = choices;
+            SlotPicker.SelectedItem = choices.FirstOrDefault(c => c.Supported) ?? choices.FirstOrDefault();
+        }
+        finally { binding = false; }
+        SelectionChanged();
+    }
+
+    private void SlotChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!binding && model != null) SelectionChanged();
+    }
+
+    private void SelectionChanged()
+    {
+        Status.Text = "";
+        CancelPreview();
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        bool idle = operation == null && !closing;
+        var item = Selection;
+        bool stale = project is { IsReadOnly: false } && project.Journal.Active().Any(e => e.Source.Revision != model?.Revision);
+        bool writable = idle && !stale && project is { IsReadOnly: false } && item?.Supported == true;
+        bool saved = false, conflict = false, undo = false;
+        if (writable)
+        {
+            var key = item!.Key;
+            var entries = project!.Journal.Active().Where(e => (e.Source.Key with { Slot = key.Slot }) == key).ToArray();
+            saved = entries.Length == 1 && entries[0].Source.Key == key;
+            conflict = entries.Length != 0 && !saved;
+            if (saved)
+                undo = !project.Journal.Undo().Active().Contains(entries[0]);
+        }
+        FolderLabel.Text = folder == null ? "No project open" : Path.GetFileName(folder);
+        FolderLabel.ToolTip = folder;
+        Original.Text = item?.Hint ?? "No stored texture slots on this part.";
+        Details.Text = item?.Details ?? "";
+        ProjectCommands.IsEnabled = CreatePanel.IsEnabled = PartPicker.IsEnabled = idle;
+        SlotPicker.IsEnabled = idle && SlotPicker.Items.Count > 0;
+        Reopen.IsEnabled = folder != null;
+        PreviewFile.IsEnabled = writable && !conflict;
+        PreviewSaved.IsEnabled = writable && saved;
+        ApplyFile.IsEnabled = writable && draft != null && draft.Source.Key == item?.Key;
+        Undo.IsEnabled = writable && undo && draft == null;
+        Restore.Content = operation == null ? "Show original" : "Cancel";
+        Restore.IsEnabled = operation != null || shown != null;
+        if (Status.Text.Length == 0)
+            Status.Text = project == null ? "Create or open a project to start." :
+                project.IsReadOnly ? "Newer project format. Read-only." :
+                stale ? "This project belongs to another archive revision." :
+                conflict ? "Another slot on this part already has a change. Only one is supported per part." :
+                saved && !undo ? "Saved change available. The latest edit belongs to another slot." :
+                saved ? "Showing original. A saved change is available." : "Showing original.";
+    }
+
+    private void ToggleNew(object sender, RoutedEventArgs e)
+    {
+        bool show = CreatePanel.Visibility != Visibility.Visible;
+        CreatePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        NewProject.Content = show ? "Close" : "New";
+    }
+
+    private void CancelClicked(object sender, RoutedEventArgs e) => CancelPreview();
+
+    internal void CancelPreview()
+    {
+        if (operation != null) { operation.Cancel(); return; }
+        if (shown != null) Start(async _ => { await RestoreAsync(); Status.Text = ""; });
+    }
+
+    private void ForgetDraft()
+    {
+        draft?.Dispose();
+        draft = null;
+    }
+
+    private async Task RestoreAsync()
+    {
+        ForgetDraft();
+        if (shown == null || closing) return;
+        await viewport!.PreviewMaterialAsync(textures!, null, shown);
+        shown = null;
+    }
+
+    private void Start(Func<CancellationToken,Task> work)
+    {
+        if (closing || operation != null || model == null) return;
+        operation = new CancellationTokenSource();
+        Refresh();
+        running = ExecuteAsync(work, operation);
+    }
+
+    private async Task ExecuteAsync(Func<CancellationToken,Task> work, CancellationTokenSource own)
+    {
+        try
+        {
+            await work(own.Token);
+            if (own.IsCancellationRequested && !closing)
+            {
+                await RestoreAsync();
+                Status.Text = "";
+            }
+        }
+        catch (Exception error)
+        {
+            string message = error is OperationCanceledException ? "Cancelled." : error.Message;
+            try { await RestoreAsync(); }
+            catch (Exception restore) { message += " Could not restore the original. " + restore.Message; }
+            Status.Text = message;
+        }
+        finally
+        {
+            operation = null;
+            own.Dispose();
+            Refresh();
+        }
+    }
+
+    private void Command(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { IsEnabled: true } button || operation != null || textures == null) return;
+        var session = textures;
+        var selectedModel = model;
+        var target = Selection;
+        var selectedProject = project;
+        bool create = button == CreateProject;
+        string? picked = null;
+        try
+        {
+            if (create || button == OpenProject) picked = PickFolder(create);
+            else if (button == PreviewFile) picked = PickImage();
+        }
+        catch (Exception error) { Status.Text = error.Message; return; }
+        if ((create || button == OpenProject || button == PreviewFile) && picked == null) return;
+        if (closing || model != selectedModel || textures != session || target != Selection ||
+            selectedProject != project || !button.IsEnabled) return;
+        Start(async token =>
+        {
+            if (create || button == OpenProject || button == Reopen)
+            {
+                var name = FolderName.Text;
+                if (create && (string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
+                    name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name != name.Trim()))
+                    throw new ArgumentException("Choose a single new folder name.");
+                string path = create ? Path.Combine(picked!, name) : picked ?? folder!;
+                CheckLocation(path, session.Snapshot.SourceRoot);
+                Status.Text = create ? "Creating project…" : "Opening project…";
+                await RestoreAsync();
+                var result = await Task.Run(() => create ? MaterialOverrideProject.Create(path) :
+                    MaterialOverrideProject.Open(path, token), token);
+                project = result;
+                folder = path;
+                CreatePanel.Visibility = Visibility.Collapsed;
+                NewProject.Content = "New";
+                Status.Text = result.IsReadOnly ? "Newer project format. Read-only." :
+                    result.PendingFiles != 0 ? "Incomplete saves found. Opened the last committed revision." : "";
+                return;
+            }
+            var key = target!.Key;
+            var current = selectedProject!;
+            if (button == PreviewFile)
+            {
+                Status.Text = "Checking DDS and original slot…";
+                await RestoreAsync();
+                var input = await Task.Run(() => ReadDraftAsync(model!, picked!, token), token);
+                try
+                {
+                    var receipt = await viewport!.PreviewDraftAsync(session, key, input.Bytes, token);
+                    draft = new(receipt, input.Bytes, input.Memory);
+                }
+                catch { input.Memory.Dispose(); throw; }
+                shown = key;
+                Status.Text = $"Previewing {Path.GetFileName(picked)}. Apply to save.";
+            }
+            else if (button == ApplyFile)
+            {
+                var pending = draft!;
+                Status.Text = "Checking original and saving…";
+                project = await Task.Run(async () =>
+                {
+                    using var lease = await NativeContainerLease.OpenMetadataAsync(session.Snapshot,
+                        new(session.Revision.IndexContentId, key.Container), session.MemoryBudget, token);
+                    await NativeMaterialSlotReader.ValidateAsync(current.Journal.Set(pending.Source, pending.Content),
+                        session, lease, new(session.Revision.IndexContentId, pending.Source.Catalog), key, pending.Content, token);
+                    return current.Set(pending.Source, pending.Content, token);
+                }, token);
+                ForgetDraft();
+                Status.Text = "Saved to project. Showing replacement.";
+            }
+            else if (button == PreviewSaved || button == Undo)
+            {
+                await RestoreAsync();
+                bool undo = button == Undo;
+                Status.Text = undo ? "Undoing last change…" : "Checking saved change…";
+                if (undo) project = await Task.Run(() => current.Undo(token), token);
+                if (!project!.Journal.Active().Any(x => x.Source.Key == key))
+                {
+                    Status.Text = "Change undone. Showing original.";
+                    return;
+                }
+                await viewport!.PreviewMaterialAsync(session, project, key, token);
+                shown = key;
+                Status.Text = undo ? "Change undone. Showing previous replacement." : "Showing saved replacement.";
+            }
+        });
+    }
+
+    private static void CheckLocation(string directory, string archive)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(archive));
+        var chosen = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (chosen.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+            chosen.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose a material project outside the game folder.");
+    }
+
+    private static async Task<(byte[] Bytes, IDisposable Memory)> ReadDraftAsync(RenderAssetSnapshot source,
+        string file, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (input.Length is <= 0 or > MaterialOverrideManifest.MaximumReplacementBytes)
+            throw new InvalidDataException("Select a DDS file up to 16 MiB.");
+        var memory = source.MemoryBudget.Reserve(input.Length, "unsaved project DDS");
+        try
+        {
+            var bytes = new byte[(int)input.Length];
+            await input.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+            return (bytes, memory);
+        }
+        catch { memory.Dispose(); throw; }
+    }
+}

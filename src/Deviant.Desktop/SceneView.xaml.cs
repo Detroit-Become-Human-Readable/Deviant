@@ -75,6 +75,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     public SceneView()
     {
         InitializeComponent();
+        InitializeLinkedLayout();
         InitializeRendering();
         searchTimer.Tick += async (_, _) => { searchTimer.Stop(); await QueryAsync(); };
         catalogRefreshTimer.Tick += async (_, _) =>

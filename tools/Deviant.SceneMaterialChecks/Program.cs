@@ -62,9 +62,9 @@ internal static class Program
     }
     static async Task Run(string[] args)
     {
-        if (args is ["--project-visual", var indexPath, var projectDirectory])
+        if (args is ["--project-visual" or "--project-ui", var indexPath, var projectDirectory])
         {
-            await ProjectMaterialChecks.RunAsync(indexPath, projectDirectory);
+            await ProjectMaterialChecks.RunAsync(indexPath, projectDirectory, args[0]=="--project-ui");
             return;
         }
         var identity = new ResourceIdentity(new string('a', 64), 1, "fixture");

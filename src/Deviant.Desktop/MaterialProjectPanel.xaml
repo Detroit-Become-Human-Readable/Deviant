@@ -1,0 +1,40 @@
+<UserControl x:Class="Deviant.Desktop.MaterialProjectPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Background="{DynamicResource SurfaceBackground}" Foreground="{DynamicResource WindowForeground}">
+ <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="8,10">
+   <TextBlock Text="Material project" FontSize="15" FontWeight="SemiBold"/>
+   <TextBlock Text="Changes stay in the project folder. Game files stay unchanged." TextWrapping="Wrap" Margin="0,3,0,8"/>
+   <TextBlock x:Name="FolderLabel" Text="No project open" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+   <WrapPanel x:Name="ProjectCommands" Margin="0,5,0,0">
+    <Button x:Name="NewProject" Content="New" Padding="8,4" Margin="0,0,5,4" Click="ToggleNew"/>
+    <Button x:Name="OpenProject" Content="Open…" Padding="8,4" Margin="0,0,5,4" Click="Command"/>
+    <Button x:Name="Reopen" Content="Reopen" Padding="8,4" Margin="0,0,0,4" Click="Command"/>
+   </WrapPanel>
+   <StackPanel x:Name="CreatePanel" Visibility="Collapsed" Margin="0,5,0,0">
+    <TextBlock Text="New project folder name" Margin="0,0,0,3"/>
+    <TextBox x:Name="FolderName" Text="Material edits" MaxLength="90" AutomationProperties.Name="New project folder name"/>
+    <Button x:Name="CreateProject" Content="Choose parent folder…" Margin="0,4,0,0" Click="Command"/>
+   </StackPanel>
+   <Separator Margin="0,10"/>
+   <TextBlock Text="Mesh part" FontWeight="SemiBold" Margin="0,0,0,4"/>
+   <ComboBox x:Name="PartPicker" AutomationProperties.Name="Mesh part" SelectionChanged="PartChanged"/>
+   <TextBlock Text="Texture slot" FontWeight="SemiBold" Margin="0,10,0,4"/>
+   <ComboBox x:Name="SlotPicker" AutomationProperties.Name="Texture slot" DisplayMemberPath="Label" SelectionChanged="SlotChanged"/>
+   <TextBlock x:Name="Original" Margin="0,6,0,4" TextWrapping="Wrap"/>
+   <Expander Header="Source details" Margin="0,2,0,8">
+    <TextBlock x:Name="Details" FontSize="11" TextWrapping="Wrap" Margin="4"/>
+   </Expander>
+   <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
+              Background="{DynamicResource SurfaceAlternateBackground}" Padding="7" Margin="0,0,0,7"/>
+   <Button x:Name="PreviewFile" Content="Preview DDS…" Click="Command" Margin="0,0,0,5"/>
+   <Button x:Name="ApplyFile" Content="Apply to project" Click="Command" Margin="0,0,0,5"/>
+   <Button x:Name="PreviewSaved" Content="Preview saved change" Click="Command" Margin="0,0,0,5"/>
+   <WrapPanel>
+    <Button x:Name="Restore" Content="Show original" Click="CancelClicked" Padding="8,5" Margin="0,0,5,4"/>
+    <Button x:Name="Undo" Content="Undo" ToolTip="Undo the latest saved change when it belongs to this slot" Click="Command" Padding="8,5" Margin="0,0,0,4"/>
+   </WrapPanel>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

@@ -31,6 +31,7 @@ public partial class SceneView
             conditionButton=new Button{Margin=new Thickness(4,0,0,0)};
             pager.Children.Add(conditionButton);
             conditionPanel=new SceneConditionPanel();
+            SizeLinkedLists();
             Grid.SetRowSpan(conditionPanel,2);
             host.Children.Add(conditionPanel);
             conditionButton.Click+=ConditionClicked;
@@ -56,7 +57,8 @@ public partial class SceneView
         conditionPanel!.Visibility=open?Visibility.Visible:Visibility.Collapsed;
         var old=open?Visibility.Collapsed:Visibility.Visible;
         LinkedTimelineList.Visibility=LinkedTimelineActions.Visibility=old;
-        LinkedTimelinePrevious.Visibility=LinkedTimelineNext.Visibility=LinkedTimelineRange.Visibility=old;
+        LinkedTimelineRange.Visibility=old;
+        UpdateLinkedPagers();
         LinkedTimelineStatus.Visibility=FindLinkedTimelinesButton.Visibility=FindLinkedAnimationsButton.Visibility=old;
     }
 
@@ -89,7 +91,7 @@ public partial class SceneView
 
     private async void ConditionClicked(object sender,RoutedEventArgs args)
     {
-        if(conditionRequest!=null){CloseLinkedConditions();return;}
+        if(conditionRequest!=null){CloseLinkedConditions();RevealLinked(conditionButton!);return;}
         if(linkedScriptsActive || linkedCutsceneOpening || timelineCancel!=null ||
            timelineResult is not {} result || linkedIndex is not {} registry ||
            LinkedTimelineList.SelectedItem is not LinkedTimelineRow row ||
@@ -118,6 +120,7 @@ public partial class SceneView
         ShowConditionPane(true);
         SetConditionButton("Cancel inspection");
         panel.Reset($"Conditions · {SceneConditionPanel.Safe(timeline.DisplayName,"selected cutscene")}","Checking the selected script…");
+        RevealLinked(conditionButton!);
         MovieConditionInspection? pending=null;
         try
         {
@@ -150,6 +153,7 @@ public partial class SceneView
                     throw new InvalidDataException("Condition action changed.");
             }
             panel.Present(graph,ordinals,timeline.Complete);
+            RevealLinked(panel);
             conditionResult=pending;
             pending=null;
         }

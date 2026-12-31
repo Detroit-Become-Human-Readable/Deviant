@@ -40,8 +40,11 @@
     </ToggleButton>
     <DockPanel x:Name="ModelInspectorBody">
     <TextBlock x:Name="ModelSummary" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"/>
-    <TabControl>
+    <TabControl x:Name="ModelTabs" SelectionChanged="ModelTabChanged">
      <TabItem Header="Textures"><ListBox x:Name="ModelTextures" DisplayMemberPath="Label" MouseDoubleClick="ModelTextures_DoubleClick"/></TabItem>
+     <TabItem x:Name="ProjectTab" Header="Project" Visibility="Collapsed">
+      <local:MaterialProjectPanel x:Name="ProjectPanel"/>
+     </TabItem>
      <TabItem x:Name="ModelAnimationTab" Header="Animation" Visibility="Collapsed">
       <StackPanel Margin="8"><TextBlock x:Name="ModelAnimationName" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
        <local:AnimationPlaybackView x:Name="ModelAnimationPlayback" PlaybackFailed="ModelAnimationFailed"/>
