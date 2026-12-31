@@ -88,6 +88,7 @@ internal static class NativeMaterialBindingCensusChecks
             complete.SharedUseOutsideSuppliedScope == "Unresolved", "Exact supplied catalog references, not global exclusivity.");
         Require(JsonSerializer.SerializeToUtf8Bytes(complete).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(Read(directory, catalog))),
             "Repeat census is nondeterministic.");
+        NativeMaterialArchiveCensusChecks.Run(complete, local, revision);
         var projectedAway = Read(directory with { Objects = [] }, catalog);
         Require(projectedAway.PrimitiveSlots.Length == 12 && projectedAway.DeclaredFrames == 7,
             "Caller-provided partial object projection cannot hide raw directory rows.");

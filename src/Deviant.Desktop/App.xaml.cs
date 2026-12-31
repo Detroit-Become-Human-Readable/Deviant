@@ -37,8 +37,10 @@ public partial class App : Application
             audioWindow.InitializeBackgroundMusic();
             if (AudioWindowFactory is null)
             {
-                if (StartupPresentationDiagnostic.IsRequested(e.Args) && WorkflowDiagnostics.Current is { } log)
+                bool refreshStartup = StartupPresentationRefresh.IsRequested(e.Args);
+                if ((refreshStartup || StartupPresentationDiagnostic.IsRequested(e.Args)) && WorkflowDiagnostics.Current is { } log)
                     audioWindow.EnableStartupPresentationDiagnostic(log);
+                if (refreshStartup) audioWindow.ArmStartupPresentationRefresh();
                 audioWindow.SourceInitialized += (_, _) =>
                 {
                     audioWindow.RecordStartupPresentation(StartupPresentationPhase.SourceInitialized);

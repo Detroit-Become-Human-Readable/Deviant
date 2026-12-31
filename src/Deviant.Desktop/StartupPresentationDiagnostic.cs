@@ -6,7 +6,8 @@ namespace Deviant.Desktop;
 
 internal enum StartupPresentationPhase
 {
-    Attached, SourceInitialized, Placement, Loaded, ContentRendered, ShowReturned, HomeBefore, HomeAfter, Closed
+    Attached, SourceInitialized, Placement, Loaded, ContentRendered, ShowReturned, HomeBefore, HomeAfter, Closed,
+    RefreshRequested, RefreshSkipped, RefreshUnavailable
 }
 
 /// <summary>Opt-in observation only. No frame sampling, automatic navigation, layout or rendering requests.</summary>
