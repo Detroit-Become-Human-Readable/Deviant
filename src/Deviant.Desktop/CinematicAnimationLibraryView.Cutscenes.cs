@@ -170,9 +170,9 @@ public partial class CinematicAnimationLibraryView
     {
         if(CutscenePickerPanel is null||ModelPickerPanel is null||CutsceneModelPicker is null||CutsceneActionPaging is null)return;
         bool active=IsCutsceneFirst;
-        CutscenePickerPanel.Visibility=CutsceneModelPicker.Visibility=CutsceneActionPaging.Visibility=active?Visibility.Visible:Visibility.Collapsed;
-        ModelPickerPanel.Visibility=active?Visibility.Collapsed:Visibility.Visible;
-        if(active){AnimationHeading.Text="2. Stored animation actions";AnimationSearchHeading.Text="Search animation or role";AnimationSearch.ToolTip="Filter exact stored animation occurrences in the selected cutscene.";}
+        CutsceneCard.Visibility=CutscenePickerPanel.Visibility=CutsceneModelPicker.Visibility=active?Visibility.Visible:Visibility.Collapsed;
+        ModelCard.Visibility=ModelPickerPanel.Visibility=active?Visibility.Collapsed:Visibility.Visible;
+        if(active){AnimationHeading.Text="Animation actions";AnimationSearchHeading.Text="Search animation or role";AnimationSearch.ToolTip="Filter exact stored animation occurrences in the selected cutscene.";}
     }
     private void StopCutsceneSearch()=>cutsceneSearchDebounce?.Stop();
     private void RefreshPendingCutsceneSearch()
@@ -194,7 +194,7 @@ public partial class CinematicAnimationLibraryView
         ClearCutsceneCandidates();if(!IsCutsceneFirst||Animations is null)return;bool old=updating;updating=true;
         try{Animations.ItemsSource=null;Animations.SelectedItem=null;}
         finally{updating=old;}
-        AnimationCount.Text="Select a cutscene to see its stored animations.";UpdateCutscenePaging();
+        AnimationCount.Text="";UpdateCutscenePaging();
     }
     private void ClearCutsceneSelection()
     {
@@ -351,7 +351,7 @@ public partial class CinematicAnimationLibraryView
             cutsceneActionPage=matched.Skip(cutsceneActionPageIndex*CutscenePageSize).Take(CutscenePageSize).ToArray();
             cutsceneActionLease=memory.Reserve(checked(4096L+cutsceneActionPage.Length*512L),"cutscene stored animation page");
             bool old=updating;updating=true;try{Animations.ItemsSource=cutsceneActionPage;}finally{updating=old;}
-            AnimationCount.Text=$"{e.QualifiedActions}/{e.DeclaredActions} stored actions ({(e.Complete?"complete":"partial; remaining actions unknown")}). {e.ExactIndexedAnimations.Count:N0}/{e.QualifiedAnimationActions:N0} qualified animation actions have exact indexed references."+
+            AnimationCount.Text=$"{e.QualifiedActions}/{e.DeclaredActions} stored actions ({(e.Complete?"complete":"partial; remaining actions unknown")}). {e.ExactIndexedAnimations.Count:N0}/{e.QualifiedAnimationActions:N0} animations linked."+
                 (e.UnmatchedAnimationActions>0?$" {e.UnmatchedAnimationActions:N0} animation references unavailable.":"")+(matched.Length==0?" No matching animations.":$" {matched.Length:N0} {(matched.Length==1?"match":"matches")}. ");
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneActions(true);AnimationCount.Text="Cutscene action search exceeds spare memory.";}
@@ -385,7 +385,7 @@ public partial class CinematicAnimationLibraryView
         {
             cutsceneCandidateLease=memory.Reserve(checked(4096L+result.Count*512L),"cutscene exact model choices");cutsceneCandidates=result.ToArray();
             bool old=updating;updating=true;try{CutsceneModels.ItemsSource=cutsceneCandidates;CutsceneModels.SelectedItem=null;}finally{updating=old;}
-            CutsceneCandidateStatus.Text=result.Count==0?(compatibility.ForAction(a,registry)?.ExternalReferenceBlockedReason(a)??"No qualified associated model/object for this stored action. It remains inspectable; preview is unavailable."):$"{result.Count:N0} eligible stored model/object {(result.Count==1?"candidate":"candidates")}. Choose one; actual motion is checked before preview or export.";
+            CutsceneCandidateStatus.Text=result.Count==0?(compatibility.ForAction(a,registry)?.ExternalReferenceBlockedReason(a)??"No matching model was found. The animation preview is unavailable."):$"{result.Count:N0} {(result.Count==1?"model":"models")} available. Choose one to preview or export.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneCandidates();CutsceneCandidateStatus.Text="Associated choices exceed spare memory.";}
         UpdateButtons();
@@ -399,6 +399,8 @@ public partial class CinematicAnimationLibraryView
     private void UpdateCutscenePaging()
     {
         if(PreviousCutscenePage is null||PreviousCutsceneActionPage is null)return;
+        CutscenePaging.Visibility=cutsceneResultCount>CutscenePageSize?Visibility.Visible:Visibility.Collapsed;
+        CutsceneActionPaging.Visibility=IsCutsceneFirst&&cutsceneActionCount>CutscenePageSize?Visibility.Visible:Visibility.Collapsed;
         PreviousCutscenePage.IsEnabled=cutscenePageIndex>0&&cutsceneResultCount>0;NextCutscenePage.IsEnabled=(cutscenePageIndex+1)*CutscenePageSize<cutsceneResultCount;
         CutscenePageStatus.Text=cutsceneResultCount==0?"":$"Page {cutscenePageIndex+1:N0} of {(cutsceneResultCount+CutscenePageSize-1)/CutscenePageSize:N0}";
         PreviousCutsceneActionPage.IsEnabled=cutsceneActionPageIndex>0&&cutsceneActionCount>0;NextCutsceneActionPage.IsEnabled=(cutsceneActionPageIndex+1)*CutscenePageSize<cutsceneActionCount;

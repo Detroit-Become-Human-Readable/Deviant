@@ -23,6 +23,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     private AssetMemoryBudget.Reservation? retained;
     private AssetMemoryBudget.Reservation? retainedNames;
     private string nameStatus="";
+    private string? readySummary;
     private MovieCinematicBulkIndex? projectedCinematic;
     private CinematicRegistryRoleIndex? projectedRegistry;
     private CinematicRigCompatibilityIndex? projectedCompatibility;
@@ -30,16 +31,23 @@ public partial class CinematicAnimationLibraryView : UserControl
     private CancellationTokenSource? operation;
     private long generation;
     private bool updating;
-    public CinematicAnimationLibraryView(){InitializeComponent();InitializeReverseBrowse();InitializeCutsceneBrowse();}
+    public CinematicAnimationLibraryView()
+    {
+        InitializeComponent();
+        InitializeReverseBrowse();
+        InitializeCutsceneBrowse();
+        UpdateButtons();
+    }
     public IReadOnlyList<ModelChoice> ModelChoices=>models;
     public bool IsProcessing=>operation is not null;
-    public string ActivityStatus=>LibraryStatus.Text;
+    // Keep the source qualification available to diagnostics without crowding the result summary.
+    public string ActivityStatus => LibraryStatus.Text + (LibraryStatus.Text == readySummary ? nameStatus : "");
     public long ModelNameReadBytes {get;private set;}
     public void Bind(MovieActorRoleView? source,AssetMemoryBudget? memory)
     {
         Cancel();generation++;research=source;budget=source is null?null:memory??source.LibraryBudget;
         ResetBrowseMode();
-        ClearProjection();FindAnimations.Content="Find animations";LibraryStatus.Text=source is null?"Open the game archive first.":"Find animations once for this open archive. This may take a few minutes; the game files remain unchanged.";
+        ClearProjection();FindAnimations.Content="Find animations";LibraryStatus.Text=source is null?"Open the game archive first.":"Find animations in this archive to start browsing.";
         UpdateButtons();
     }
     private void ClearProjection()
@@ -68,20 +76,20 @@ public partial class CinematicAnimationLibraryView : UserControl
         var current=++generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);operation=own;ClearProjection();UpdateButtons();
         try
         {
-            LibraryStatus.Text="Finding cinematic animations (1 of 3)…";
+            ShowPhase(1,"Finding cinematic animations");
             await r.LoadBulkAsync(own.Token);own.Token.ThrowIfCancellationRequested();
             if(current!=generation||!ReferenceEquals(research,r))return;
             if(r.CurrentCinematicIndex is not {} c)throw new InvalidOperationException("Could not read cinematic names. "+r.StatusText);
-            LibraryStatus.Text="Finding character and model assignments (2 of 3)…";
+            ShowPhase(2,$"Matching characters and models · {c.Cutscenes.Count:N0} cutscenes");
             await r.LoadRegistryRolesAsync(own.Token);own.Token.ThrowIfCancellationRequested();
             if(current!=generation||!ReferenceEquals(research,r))return;
             if(r.CurrentRegistryRoleIndex is not {} g)throw new InvalidOperationException("Could not resolve the models. "+r.StatusText);
-            LibraryStatus.Text="Checking animation and model compatibility (3 of 3)…";
+            ShowPhase(3,$"Checking model compatibility · {c.Cutscenes.Count:N0} cutscenes");
             await r.LoadRigCompatibilityAsync(own.Token);own.Token.ThrowIfCancellationRequested();
             if(current!=generation||!ReferenceEquals(research,r))return;
             if(r.CurrentRigCompatibilityIndex is not {} k)throw new InvalidOperationException("Could not check compatibility. "+r.StatusText);
             BuildProjection(c,g,k,own.Token);
-            LibraryStatus.Text="Reading stored model names where available (4 of 4).";
+            ShowPhase(4,$"Reading model names · {models.Length:N0} models and objects");
             await QualifyModelNamesAsync(r,current,own.Token);
             if(current!=generation||!ReferenceEquals(research,r))return;
             LibraryStatus.Text=ReadyStatus();FindAnimations.Content="Refresh animations";
@@ -90,8 +98,19 @@ public partial class CinematicAnimationLibraryView : UserControl
         catch(Exception ex){if(current==generation){ClearProjection();LibraryStatus.Text="Could not find animations. "+ex.Message;}}
         finally{if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
-    private string ReadyStatus()=>models.Length==0?"No suitable named cinematic animations were found. Other records remain available in Advanced / Research.":
-        $"{models.Count(m=>!m.IsRigid):N0} rigged model variants, {models.Count(m=>m.IsRigid):N0} animated objects, {models.Sum(m=>m.Clips.Count):N0} named animation choices. Choose a model or animation to begin. These are stored assignments; playback is checked when you select an animation." + nameStatus +(projectedCinematic?.CompleteCandidateScope==false||projectedCompatibility?.Complete==false?" Partial results; some sources remain unavailable.":"");
+    private void ShowPhase(int phase,string label)
+    {
+        LibraryProgress.IsIndeterminate = false;
+        LibraryProgress.Value = phase;
+        LibraryStatus.Text = $"Step {phase} of 4   ·   {label}";
+    }
+    private string ReadyStatus()
+    {
+        readySummary=models.Length==0?"No matching animations. Other records are available in Advanced / Research.":
+            $"{models.Count(m=>!m.IsRigid):N0} models   ·   {models.Count(m=>m.IsRigid):N0} objects   ·   {models.Sum(m=>m.Clips.Count):N0} animation choices"
+            +(projectedCinematic?.CompleteCandidateScope==false||projectedCompatibility?.Complete==false?"   ·   Partial results":"");
+        return readySummary;
+    }
     private void BuildProjection(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CancellationToken token)
     {
         if(budget is not {} memory||cinematic.Revision!=registry.Revision||cinematic.Revision!=compatibility.Revision)throw new InvalidOperationException("Animation sources changed.");
@@ -198,6 +217,7 @@ public partial class CinematicAnimationLibraryView : UserControl
         var filtered=FilterModels(models);
         updating=true;try{Models.ItemsSource=filtered;Models.SelectedItem=prior is not null&&filtered.Contains(prior)?prior:null;}
         finally{updating=false;}
+        AssociatedModelCount.Text=filtered.Length==models.Length?$"{models.Length:N0} results":$"{filtered.Length:N0} of {models.Length:N0} results";
         RefreshAnimations();
     }
     private void RefreshAnimations()
@@ -208,14 +228,32 @@ public partial class CinematicAnimationLibraryView : UserControl
         var filtered=model?.Clips.Where(c=>term.Length==0||c.Name.Contains(term,StringComparison.OrdinalIgnoreCase)).ToArray()??[];
         updating=true;try{Animations.ItemsSource=filtered;Animations.SelectedItem=prior is not null&&filtered.Contains(prior)?prior:null;}
         finally{updating=false;}
-        AnimationCount.Text=model is null?"Select a model to see its animations.":filtered.Length==0?"No animations match your search.":filtered.Length==1?"1 animation":$"{filtered.Length:N0} animations";
+        AnimationCount.Text=model is null?"":filtered.Length==1?"1 animation":$"{filtered.Length:N0} animations";
         UpdateButtons();
     }
     private void UpdateButtons()
     {
-        if(FindAnimations is null)return;bool busy=operation is not null;
-        FindAnimations.IsEnabled=!busy&&research is not null;CancelOperation.IsEnabled=busy;LibraryProgress.Visibility=busy?Visibility.Visible:Visibility.Collapsed;LibraryPickers.IsEnabled=!busy;BrowseModes.IsEnabled=!busy&&research is not null;
-        bool ready=!busy&&research is not null&&SelectedLibraryModel() is {} model&&models.Contains(model)&&SelectedModelClip(model) is {} clip&&(IsCutsceneFirst||model.Clips.Contains(clip))&&
+        if (FindAnimations is null) return;
+        bool busy = operation is not null;
+        bool available = projectedCinematic is not null;
+        FindAnimations.IsEnabled = BrowseModes.IsEnabled = !busy && research is not null;
+        FindAnimations.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        CancelOperation.IsEnabled = busy;
+        CancelOperation.Visibility = LibraryProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (!busy) LibraryProgress.IsIndeterminate = true;
+        LibraryStatus.ToolTip = LibraryStatus.Text == readySummary && nameStatus.Length > 0 ? nameStatus.Trim() : null;
+        LibraryPlaceholder.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        LibraryPickers.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        LibraryPickers.IsEnabled = !busy;
+        PlaceholderTitle.Text = busy ? "Building the animation library" : "Explore cinematic animations";
+        PlaceholderText.Text = busy ? "You can cancel the search at any time. Your game files stay unchanged." :
+            "Browse by model, animation or cutscene. Select a motion and its model to preview it or export an animated FBX.";
+        Models.Tag = IsAnimationFirst && Animations.SelectedItem is null ? "Select an animation to see its models" : "No matching models";
+        Animations.Tag = IsCutsceneFirst && CutsceneList.SelectedItem is null ? "Select a cutscene to see its actions" :
+            !IsAnimationFirst && !IsCutsceneFirst && Models.SelectedItem is null ? "Select a model to see its animations" : "No matching animations";
+        var selectedModel = SelectedLibraryModel();
+        var selectedClip = selectedModel is null ? null : SelectedModelClip(selectedModel);
+        bool ready=!busy&&research is not null&&selectedModel is {} model&&models.Contains(model)&&selectedClip is {} clip&&(IsCutsceneFirst||model.Clips.Contains(clip))&&
             (model.IsRigid?clip.Item is not null&&NativeRigidItemAnimationSession.CanAttempt(clip.Item):clip.Item is null&&research.AuthoredClipProvider is not null);
         PreviewAnimation.IsEnabled=ExportAnimation.IsEnabled=ready;
         UpdateCombinedCheckButton();
@@ -224,12 +262,17 @@ public partial class CinematicAnimationLibraryView : UserControl
             PreviewCutscene.IsEnabled=!busy&&IsCutsceneFirst&&CurrentCutsceneSources()&&research?.SequenceProvider is not null&&CutsceneList.SelectedItem is CutsceneChoice selectedCutscene&&projectedRegistry is {} registry&&projectedCompatibility is {} compatibility&&CinematicSequenceRequest.CanAttempt(selectedCutscene.Entry,registry,compatibility);
             PreviewCutscene.ToolTip="Preview one to three independently qualified isolated actor models. Optional overlapping motion is validated when enabled.";
         }
-        if(!busy)SelectedAnimationStatus.Text=SelectedLibraryModel() is {} activeModel&&SelectedModelClip(activeModel) is {} selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":IsCutsceneFirst?"Choose a stored animation and an eligible associated model.":Models.SelectedItem is ModelChoice chosen&&chosen.HeadContext is not null?"Model name from stored head context. Choose an animation.":IsAnimationFirst&&Animations.SelectedItem is GlobalClipChoice?"Choose one of the associated models to preview or export.":"Choose a model and an animation.";
+        SelectionBar.Visibility = !available ? Visibility.Collapsed :
+            selectedModel is not null || Animations.SelectedItem is not null ? Visibility.Visible : Visibility.Hidden;
+        SelectionHeading.Text = selectedClip?.Name ?? (Animations.SelectedItem as GlobalClipChoice)?.Name
+            ?? (Animations.SelectedItem as CutsceneActionChoice)?.DisplayName ?? selectedModel?.Label ?? "Animation preview";
+        SelectedAnimationStatus.Text = selectedClip is not null ? selectedModel!.AssociatedDisplayLabel :
+            IsCutsceneFirst || IsAnimationFirst ? "Choose an associated model." : "Choose an animation to preview or export.";
     }
     private async void PreviewCutscene_Click(object sender,RoutedEventArgs e)
     {
         if(operation is not null||!PreviewCutscene.IsEnabled||research is not {} r||CutsceneList.SelectedItem is not CutsceneChoice row)return;
-        long current=generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();LibraryStatus.Text="Preparing exact isolated actor preview(s).";
+        long current=generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();LibraryStatus.Text="Preparing the cutscene preview…";
         try{await r.RunLibrarySequenceAsync(row.Entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)LibraryStatus.Text=r.StatusText;}
         catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Cutscene preview cancelled.";}
         catch(Exception error){if(current==generation)LibraryStatus.Text="Cutscene preview unavailable: "+error.Message;}

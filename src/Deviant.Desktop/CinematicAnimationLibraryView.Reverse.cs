@@ -56,12 +56,13 @@ public partial class CinematicAnimationLibraryView
     private void UpdateBrowseHeadings()
     {
         if(ModelHeading is null||AnimationHeading is null||GlobalAnimationPaging is null)return;
-        ModelHeading.Text=IsAnimationFirst?"2. Associated character / model / object":"1. Character / model / object";
-        AnimationHeading.Text=IsAnimationFirst?"1. Animation":"2. Animation";
+        ModelHeading.Text=IsAnimationFirst?"Associated models":"Models and objects";
+        Grid.SetColumn(ModelCard,IsAnimationFirst?2:0);
+        Grid.SetColumn(AnimationCard,IsAnimationFirst?0:2);
+        AnimationHeading.Text="Animations";
         AnimationSearchHeading.Text=IsAnimationFirst?"Search all animation names":"Search animation name";
         AnimationSearch.ToolTip=IsAnimationFirst?"Search all named preview-candidate clips in this library":"Filter animations for the selected model";
         Models.DisplayMemberPath=IsAnimationFirst?nameof(ModelChoice.AssociatedDisplayLabel):nameof(ModelChoice.DisplayLabel);
-        GlobalAnimationPaging.Visibility=AssociatedModelCount.Visibility=IsAnimationFirst?Visibility.Visible:Visibility.Collapsed;
         UpdateAnimationPaging();UpdateCutsceneHeadings();
     }
     private void BrowseMode_Changed(object sender,RoutedEventArgs e)
@@ -189,7 +190,7 @@ public partial class CinematicAnimationLibraryView
             finally{updating=old;}
             // Count these exact candidate variants, not all stored uses or demonstrated compatibility.
             AnimationCount.Text=globalResultCount==0?"No animations match your search.":
-                $"{globalResultCount:N0} named {(globalResultCount==1?"animation":"animations")} in the preview-candidate library. Select one to see associated models.";
+                $"{globalResultCount:N0} named {(globalResultCount==1?"animation":"animations")} available.";
         }
         catch(ArchiveException e)when(e.Code=="AssetMemoryLimit")
         {
@@ -203,6 +204,7 @@ public partial class CinematicAnimationLibraryView
         if(PreviousAnimationPage is null||NextAnimationPage is null||AnimationPageStatus is null)return;
         PreviousAnimationPage.IsEnabled=IsAnimationFirst&&globalPageIndex>0&&globalResultCount>0;
         NextAnimationPage.IsEnabled=IsAnimationFirst&&(globalPageIndex+1)*GlobalAnimationPageSize<globalResultCount;
+        GlobalAnimationPaging.Visibility=IsAnimationFirst&&globalResultCount>GlobalAnimationPageSize?Visibility.Visible:Visibility.Collapsed;
         AnimationPageStatus.Text=globalResultCount==0?"":$"Page {globalPageIndex+1:N0} of {(globalResultCount+GlobalAnimationPageSize-1)/GlobalAnimationPageSize:N0}";
     }
     private void PreviousAnimationPage_Click(object sender,RoutedEventArgs e){if(IsAnimationFirst&&globalPageIndex>0){globalPageIndex--;RefreshGlobalAnimations();}}
@@ -247,8 +249,8 @@ public partial class CinematicAnimationLibraryView
             Models.SelectedItem=prior is not null&&filtered.Contains(prior)?prior:null;
         }
         finally{updating=old;}
-        AssociatedModelCount.Text=selected is null?"Select an animation to see its associated models.":
-            $"{associated.Length:N0} stored {(associated.Length==1?"model/object variant":"model/object variants")} in this preview-candidate library."
+        AssociatedModelCount.Text=selected is null?"":
+            $"{associated.Length:N0} stored {(associated.Length==1?"model":"models")}"
             +(filtered.Length!=associated.Length?$" Showing {filtered.Length:N0}.":"");
         UpdateButtons();
     }
