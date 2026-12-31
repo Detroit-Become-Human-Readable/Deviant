@@ -123,6 +123,23 @@ internal static class CameraTrackFilterChecks
             void Settle()=>library.RefreshIfIndexed();
             byCutscene.IsChecked=true;
             Check(filter.IsChecked!=true&&Page().Length==5&&Page().All(r=>r.CameraLabel==""),"default ordinary cutscene browse unchanged");
+            var mixed=Named<CheckBox>("MixedActorItemCandidates");
+            var mixedRank=Named<CheckBox>("SequentialActorCandidates");
+            Check(mixed.IsChecked!=true,"mixed filter defaults off");
+            mixed.IsChecked=true;Settle();
+            Check(Page().Length==0&&count.Text.Contains("0 actor + item candidates from 5/5"),"mixed filter excludes unqualified retained lists and reports exact coverage");
+            var cache=library.GetType().GetField("mixedRankCache",BindingFlags.Instance|BindingFlags.NonPublic)!;
+            var firstCache=cache.GetValue(library);Settle();
+            Check(firstCache is not null&&ReferenceEquals(firstCache,cache.GetValue(library)),"empty result uses exact query cache");
+            filter.IsChecked=true;Settle();
+            Check(mixed.IsChecked==true&&Page().Length==0&&count.Text.Contains("from 2/2")&&!ReferenceEquals(firstCache,cache.GetValue(library)),"camera flag intersects mixed census and invalidates query cache");
+            search.Text="PARTIAL";Settle();Check(count.Text.Contains("from 1/1"),"name search intersects mixed and camera filters");
+            mixedRank.IsChecked=true;Settle();Check(mixed.IsChecked!=true&&filter.IsChecked==true,"actor rank mode excludes mixed while camera remains independent");
+            mixed.IsChecked=true;Settle();Check(mixedRank.IsChecked!=true,"mixed excludes other actor rank modes");
+            var mixedNegative=entries.Single(e=>e.DisplayName=="B empty");
+            var mixedLocator=new CinematicCutsceneLocator(revision,script,hash,mixedNegative.TrailerStart,trailer,mixedNegative.ListStart,mixedNegative.ListEnd,mixedNegative.ListSha256,mixedNegative.DeclaredActions,mixedNegative.QualifiedActions,mixedNegative.Complete);
+            Check(library.TryRevealExactCutscene(mixedLocator)&&mixed.IsChecked!=true&&filter.IsChecked!=true&&ReferenceEquals((rows.SelectedItem as CinematicAnimationLibraryView.CutsceneChoice)?.Entry,mixedNegative)&&cache.GetValue(library) is null,
+                "exact linked navigation clears mixed and camera flags and releases cache");
             filter.IsChecked=true;Settle();
             Check(Page().Select(r=>r.Entry.DisplayName).SequenceEqual(new[]{"A positive","C partial"})&&
                 Page()[0].CameraLabel.Contains("1 camera action")&&Page()[1].CameraLabel.Contains("partial census"),"actual checkbox filters exact positives and identifies partial census");

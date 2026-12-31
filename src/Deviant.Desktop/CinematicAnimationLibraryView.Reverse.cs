@@ -32,7 +32,7 @@ public partial class CinematicAnimationLibraryView
     private void ResetBrowseMode()
     {
         bool old=updating;updating=true;
-        try{BrowseByModel.IsChecked=true;StoredCameraTracks.IsChecked=false;ClearGlobalResults(resetPage:true);ClearCutsceneResults(resetPage:true);cutsceneModeActive=false;}
+        try{BrowseByModel.IsChecked=true;StoredCameraTracks.IsChecked=false;MixedActorItemCandidates.IsChecked=false;ClearGlobalResults(resetPage:true);ClearCutsceneResults(resetPage:true);cutsceneModeActive=false;}
         finally{updating=old;}
         UpdateBrowseHeadings();
     }

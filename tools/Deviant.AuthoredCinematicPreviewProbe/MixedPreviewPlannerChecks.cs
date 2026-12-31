@@ -44,6 +44,24 @@ internal static class MixedPreviewPlannerChecks
         Check(plan is {Start:2,End:4}&&ReferenceEquals(plan.Entry,entry)&&ReferenceEquals(plan.Actor.ExactRow,actor.ExactRow)&&
             ReferenceEquals(plan.Item.ExactRow,rigid.ExactRow)&&ReferenceEquals(plan.ItemLink,item)&&plan.ActorBinding==actorBinding,
             "exact one actor and one direct rigid occurrence, common half-open interval");
+        var censusBudget=new AssetMemoryBudget(16L*1024*1024);
+        using(var noRead=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((stage,_)=>throw new InvalidOperationException("Unexpected archive read "+stage)))
+        {
+            var negative=Entry(actor,rigid with{Start=4,End=5});
+            var partial=entry with{Complete=false};
+            var census=CinematicMixedPreviewCensus.Scan([negative,entry,partial],Bind,censusBudget);
+            Check(census.Complete&&census.Visited==3&&census.Matches==3&&census.Candidates.Count==1&&ReferenceEquals(census.Candidates[0],entry),
+                "bounded mixed census uses exact planner positives, excludes negative and partial lists");
+            census=CinematicMixedPreviewCensus.Scan([entry,negative,partial],Bind,censusBudget,maximumLists:1);
+            Check(!census.Complete&&census.Visited==1&&census.Matches==3&&census.Candidates.Count==1,"list cap retains exact observed positive and reports partial count");
+            int calls=0;
+            census=CinematicMixedPreviewCensus.Scan([entry,negative],r=>{calls++;return Bind(r);},censusBudget,maximumWork:3);
+            Check(!census.Complete&&census.Visited==0&&census.Matches==2&&census.Candidates.Count==0&&calls==0,"work cap stops before unchecked expensive planner invocation");
+            using var cancelled=new CancellationTokenSource();
+            try{CinematicMixedPreviewCensus.Scan([entry],r=>{cancelled.Cancel();return Bind(r);},censusBudget,cancelled.Token);throw new InvalidOperationException("census cancellation ignored");}
+            catch(OperationCanceledException){Check(true,"census cancellation reaches actual planner");}
+            Check(censusBudget.UsedBytes==0,"bounded census scratch released on cap and cancellation");
+        }
         Check(plan!.Contains(2)&&plan.Contains(Math.BitDecrement(4d))&&!plan.Contains(4)&&!plan.Contains(Math.BitDecrement(2d))&&!plan.Contains(double.NaN),
             "half-open bounds and nonfinite refusal");
         double Native(int n)=>MoviePhysicalTiming.FromRaw(n*MoviePhysicalTiming.GridMilliseconds,0,n*MoviePhysicalTiming.GridMilliseconds).StartSeconds!.Value;

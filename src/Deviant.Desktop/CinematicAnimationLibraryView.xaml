@@ -301,6 +301,7 @@
         <CheckBox x:Name="ActorPreviewCandidates" Content="Actor previews" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Rank overlapping character actions. Models and motion are checked on opening."/>
         <CheckBox x:Name="SequentialActorCandidates" Content="Single actor sequences" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find consecutive actions for one actor. Each clip is checked when sampled."/>
         <CheckBox x:Name="PotentialCombinedAnimations" Content="Potential combined animations" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find overlapping animations for one role. Playback is not yet verified."/>
+        <CheckBox x:Name="MixedActorItemCandidates" Content="Actor + item candidates" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find exact retained character and direct rigid item intervals. Source and playback are checked on opening; broad searches have a bounded coverage count."/>
         <CheckBox x:Name="StoredCameraTracks" Content="Stored camera tracks" Margin="0,5,0,0" Checked="StoredCameraTracks_Changed" Unchecked="StoredCameraTracks_Changed" ToolTip="Show cutscenes with decoded primary camera channels. Stored curves are not proof of camera playback."/>
        </WrapPanel>
        <Expander Header="Search coverage" Margin="0,6,0,0">
