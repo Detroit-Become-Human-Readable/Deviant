@@ -47,11 +47,14 @@ internal static class MixedPreviewUiChecks
             new(Vector3.Zero,Vector3.One),[],[],new(0,0,0,0,0,0),[],budget);
         var actorCtor=typeof(ModelAnimationFrame).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var mixedCtor=typeof(CinematicMixedPreviewFrame).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
-        bool hold=false,stale=false,failUpload=false;int loads=0,uploads=0,samples=0;
+        bool hold=false,holdSample=false,failSample=false,stale=false,failUpload=false;int loads=0,uploads=0,samples=0;
         TaskCompletionSource enter=new(TaskCreationOptions.RunContinuationsAsynchronously),release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource sampleEnter=new(TaskCreationOptions.RunContinuationsAsynchronously),sampleRelease=new(TaskCreationOptions.RunContinuationsAsynchronously);
         CinematicMixedPreviewFrame Sample(double at,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();samples++;
+            if(holdSample){sampleEnter.TrySetResult();sampleRelease.Task.WaitAsync(token).GetAwaiter().GetResult();}
+            if(failSample)throw new InvalidDataException("fixture stale during preparation");
             var actor=(ModelAnimationFrame)actorCtor.Invoke([revision,new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor"}}},budget.Reserve(1024,"fixture actor frame")]);
             return (CinematicMixedPreviewFrame)mixedCtor.Invoke([plan,at,(float)(at*2),(float)(at+1),actor,
                 new Dictionary<string,Matrix4x4>{{"item",Matrix4x4.CreateTranslation((float)at,0,0)}},budget.Reserve(1024,"fixture mixed frame")]);
@@ -109,6 +112,66 @@ internal static class MixedPreviewUiChecks
             hold=false;release.TrySetResult();try{await seeking;}catch(OperationCanceledException){}
             await closing;await concurrent;
             Check(window.PublicationBlank&&window.PublishedTimelineSeconds is null&&budget.UsedBytes==0,"concurrent close prevents late publication and frees all reservations");
+        }
+        await using(var window=Open(ct))
+        {
+            await window.InitializeAsync();
+            var play=Descendants(window).OfType<Button>().Single(b=>Equals(b.Content,"Play"));
+            int oldUploads=uploads;
+            holdSample=true;hold=true;enter=new(TaskCreationOptions.RunContinuationsAsynchronously);release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await sampleEnter.Task.WaitAsync(ct);
+                Check(!window.PublicationBlank&&window.PublishedTimelineSeconds==plan.Start&&
+                    window.PublishedActorSeconds==(float)(plan.Start*2)&&window.PublishedItemSeconds==(float)(plan.Start+1)&&uploads==oldUploads,
+                    "ordinary playback sampling retains the complete old pair and its published timestamp");
+                play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                holdSample=false;sampleRelease.TrySetResult();
+                await enter.Task.WaitAsync(ct);
+                Check(window.PublicationBlank&&window.PublishedTimelineSeconds is null,
+                    "shield starts before live actor mutation and covers the upload receipt");
+            }
+            finally{holdSample=hold=false;sampleRelease.TrySetResult();release.TrySetResult();}
+            await window.SeekAsync(.2);
+            Check(!window.PublicationBlank&&window.PublishedTimelineSeconds==.2,"latest explicit seek still publishes the exact common clock");
+        }
+        Check(budget.UsedBytes==0,"playback sampling and mutation phases release all reservations");
+        await using(var window=Open(ct))
+        {
+            await window.InitializeAsync();
+            int oldUploads=uploads;
+            sampleEnter=new(TaskCreationOptions.RunContinuationsAsynchronously);sampleRelease=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            holdSample=true;
+            Descendants(window).OfType<Button>().Single(b=>Equals(b.Content,"Play")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await sampleEnter.Task.WaitAsync(ct);
+                Check(!window.PublicationBlank&&window.PublishedTimelineSeconds==plan.Start,"pending preparation retains only the known old pair");
+                failSample=true;holdSample=false;sampleRelease.TrySetResult();
+                while(window.LastFailure is null)await Task.Delay(10,ct);
+                Check(window.LastFailure=="fixture stale during preparation"&&window.PublicationBlank&&window.PublishedTimelineSeconds is null&&uploads==oldUploads,
+                    "pre-mutation source failure hides the old pair without uploading");
+            }
+            finally{holdSample=failSample=false;sampleRelease.TrySetResult();}
+        }
+        Check(budget.UsedBytes==0,"preparation failure releases all reservations");
+        await using(var window=Open(ct))
+        {
+            await window.InitializeAsync();
+            int oldUploads=uploads;
+            sampleEnter=new(TaskCreationOptions.RunContinuationsAsynchronously);sampleRelease=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            holdSample=true;
+            Descendants(window).OfType<Button>().Single(b=>Equals(b.Content,"Play")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await sampleEnter.Task.WaitAsync(ct);
+                var closing=window.DisposeAsync().AsTask();
+                await closing.WaitAsync(ct);
+                Check(window.PublicationBlank&&window.PublishedTimelineSeconds is null&&uploads==oldUploads&&budget.UsedBytes==0,
+                    "close during retained-pair preparation cancels and clears before mutation");
+            }
+            finally{holdSample=false;sampleRelease.TrySetResult();}
         }
         Check(Application.Current.Windows.Cast<Window>().All(w=>!w.IsVisible),"all preview fixtures remained unshown");
     }

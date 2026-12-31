@@ -139,12 +139,17 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     private async Task UpdateAsync(double elapsed,bool _,CancellationToken token)
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);var ct=linked.Token;
-        Hide("Preparing both preview tiles.");
         // The controller serializes frames. Preserve an explicit absolute seek exactly,
         // even when subtract/add on its relative clock would round to another stored time.
-        double at=explicitSeek is {} requested&&requested.Elapsed==elapsed?requested.Absolute:ToAbsolute(elapsed);
+        var request=explicitSeek;
+        bool explicitRequest=request is {} requested&&requested.Elapsed==elapsed;
+        double at=explicitRequest?request!.Value.Absolute:ToAbsolute(elapsed);
         explicitSeek=null;ct.ThrowIfCancellationRequested();
         if(at==plan.End){displayedTime=at;Hide("End of the common interval. Both source poses are unavailable at this exclusive boundary.");status.Text=$"Stored time {at:0.###} s (end).";return;}
+        // Normal playback can retain the last complete pair and its timestamp while
+        // preparing immutable data. An explicit seek still clears the visual receipt.
+        if(explicitRequest||!controller.IsPlaying)Hide("Preparing both preview tiles.");
+        using var preparation=AssetLoadDiagnostics.Measure("MixedPosePreparation");
         using var frame=await Task.Run(()=>sample(at,ct),ct);
         ct.ThrowIfCancellationRequested();
         if(!ReferenceEquals(frame.Plan,plan)||frame.TimelineSeconds!=at||frame.ActorPose.Revision!=plan.Entry.Revision||
@@ -157,6 +162,12 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
             var transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));transform.Freeze();transforms.Add(key,transform);
         }
         if(!cameraFitted)FitItem(frame.ItemPrimitiveTransforms,ct);
+        preparation?.Dispose();
+        ct.ThrowIfCancellationRequested();
+        // The following upload changes the live actor before its frame receipt; the
+        // previous pair is no longer a valid display once this mutation starts.
+        using var commitTiming=AssetLoadDiagnostics.Measure("MixedPoseShieldedCommit");
+        Hide("Preparing both preview tiles.");
         // The shield stays opaque across async upload, failures and cancellation; the actor render host stays visible to obtain a frame receipt. The rigid
         // transform commit and revealing both controls occur in the same dispatcher turn.
         if(!await upload(new(frame.ActorPose.Revision,++serial,frame.ActorPose.Primitives),ct)||actorView.LastRenderException is not null)
