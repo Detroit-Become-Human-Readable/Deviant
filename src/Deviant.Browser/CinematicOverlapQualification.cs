@@ -130,9 +130,23 @@ public static class CinematicOverlapQualification
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         if(compatibility.Revision!=revision||census.Ranked.Count>MaximumRankedSpans)throw new InvalidDataException("Foreign or unbounded overlap census.");
-        var entries=new HashSet<CinematicCutsceneEntry>(cinematic.Cutscenes,ReferenceEqualityComparer.Instance);
-        var rows=new HashSet<CinematicActionReference>(cinematic.Rows,ReferenceEqualityComparer.Instance);
-        using var scratch=budget.Reserve(checked(2L*1024*1024+32L*(entries.Count+rows.Count)),"overlap qualification metadata join");
+        // Reserve before allocating. Only retain identities wanted by this bounded rank (at most
+        // 128 lists and 256 actions), never a fresh reference set of every action in the game.
+        using var scratch=budget.Reserve(2L*1024*1024+MaximumRankedSpans*512L,"overlap qualification metadata join");
+        var entries=Retained(cinematic.Cutscenes,census.Ranked.Select(c=>c.Entry));
+        var rows=Retained(cinematic.Rows,census.Ranked.SelectMany(c=>new[]{c.First,c.Second}));
+        HashSet<T> Retained<T>(IReadOnlyList<T> all,IEnumerable<T> requested) where T:class
+        {
+            var missing=new HashSet<T>(requested,ReferenceEqualityComparer.Instance);
+            var found=new HashSet<T>(ReferenceEqualityComparer.Instance);
+            for(int i=0;missing.Count!=0&&i<all.Count;i++)
+            {
+                if((i&1023)==0)token.ThrowIfCancellationRequested();
+                var item=all[i];
+                if(missing.Remove(item))found.Add(item);
+            }
+            return found;
+        }
         var candidates=new List<Candidate>();int rejected=0;
         // Exact source rows only. The fourfold request factor is a conservative planned upper bound
         // for normal one-group metadata verification/decode; the eventual reader must enforce it.
@@ -149,9 +163,11 @@ public static class CinematicOverlapQualification
             if(!entries.Contains(e)||e.Revision!=revision||!e.Complete||!rows.Contains(c.First)||!rows.Contains(c.Second)||!e.ExactIndexedAnimations.Any(x=>ReferenceEquals(x,c.First))||!e.ExactIndexedAnimations.Any(x=>ReferenceEquals(x,c.Second))||
                 c.First.Script!=e.Script||c.Second.Script!=e.Script||c.First.ScriptSha256!=e.ScriptSha256||c.Second.ScriptSha256!=e.ScriptSha256||
                 c.First.Keys.Primary!=c.Role||c.Second.Keys.Primary!=c.Role||c.FirstAction==c.SecondAction||c.First.Clip==c.Second.Clip){rejected++;continue;}
-            var a=AuthoredCinematicClipRequest.TryCreateExperimental(source,cinematic,registry,compatibility,c.First,e);
-            var b=AuthoredCinematicClipRequest.TryCreateExperimental(source,cinematic,registry,compatibility,c.Second,e);
-            if(a is null||b is null||a.Role.ObjectGuid!=c.Target.ObjectGuid||b.Role.ObjectGuid!=c.Target.ObjectGuid||a.Catalog!=c.Target.Catalog||b.Catalog!=c.Target.Catalog||
+            // Source freshness brackets the complete plan. Never build playback requests for
+            // unselected candidates. QualifyGroup still constructs and revalidates every selected request.
+            if(AuthoredCinematicClipRequest.MatchExperimental(c.First,registry,compatibility) is not {} a||
+                AuthoredCinematicClipRequest.MatchExperimental(c.Second,registry,compatibility) is not {} b||
+                a.Role.ObjectGuid!=c.Target.ObjectGuid||b.Role.ObjectGuid!=c.Target.ObjectGuid||a.Catalog!=c.Target.Catalog||b.Catalog!=c.Target.Catalog||
                 a.Evidence.Pair.Container!=c.Target.Container||b.Evidence.Pair.Container!=c.Target.Container||a.SourceRig!=c.Target.Skeleton||b.SourceRig!=c.Target.Skeleton||a.Evidence.NodeArrayIdentity!=c.Target.NodeArray||b.Evidence.NodeArrayIdentity!=c.Target.NodeArray||
                 a.Evidence.Pair.RigId!=b.Evidence.Pair.RigId||a.Role.Model?.DirectorySha256 is not {Length:64} dir||dir!=b.Role.Model?.DirectorySha256||
                 a.Evidence.ClipKeyExtent is not {} ak||b.Evidence.ClipKeyExtent is not {} bk){rejected++;continue;}
@@ -168,7 +184,7 @@ public static class CinematicOverlapQualification
         }
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         return Plan(candidates,census.Ranked.Count,rejected,budget,token,maximumResourceRequestedBytes,maximumOccurrences);
-        (ActionReceipt Receipt,Request Group,Request Collection)? Receipt(AuthoredCinematicClipRequest request,int index,Clip clip)
+        (ActionReceipt Receipt,Request Group,Request Collection)? Receipt(AuthoredCinematicClipRequest.ExperimentalMatch request,int index,Clip clip)
         {
             var group=Read(request.Role.Group,19000,GameObjectRegistryReader.MaximumGroupBytes,2);var collection=Read(request.Role.Collection,19001,1024*1024,2);
             if(group is null||collection is null||request.Role.GuidExtent is not {} guid||guid.Container!=group.Identity||request.Role.Model?.CatalogPairExtent is not {} cp||cp.Container!=request.Catalog||cp.Length!=9)return null;

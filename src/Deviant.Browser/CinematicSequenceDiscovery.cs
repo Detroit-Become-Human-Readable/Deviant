@@ -125,10 +125,10 @@ public static class CinematicOverlapCensus
     }
     public static Binding? FromRetained(CinematicActionReference row,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
     {
-        if(registry.ForAction(row) is not {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true,ObjectGuid:ulong guid} role||guid==0||
-            compatibility.ForAction(row,registry) is not {TrackFlagsQualified:true,RootRelativeFlag:false,ExternalReference:null,SkeletonIdentity:{} skeleton,NodeArrayIdentity:{} nodes,AmbiguousKeys:0} evidence||
-            evidence.Status is not (CinematicRigKeyStatus.PrimaryKeysMatch or CinematicRigKeyStatus.MissingOrAmbiguousRigKeys)||role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=row.Clip||row.AuxiliaryGraph is not null)return null;
-        return new(guid,evidence.Pair.Catalog,evidence.Pair.Container,skeleton,nodes,AuthoredCinematicClipRequest.CanAttempt(role,evidence));
+        if(AuthoredCinematicClipRequest.MatchExperimental(row,registry,compatibility) is not {} match||
+            match.Role.ObjectGuid is not ulong guid||guid==0)return null;
+        return new(guid,match.Catalog,match.Evidence.Pair.Container,match.SourceRig,match.Evidence.NodeArrayIdentity!,
+            AuthoredCinematicClipRequest.CanAttempt(match.Role,match.Evidence));
     }
     public static Result Analyze(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,AssetMemoryBudget memory,CancellationToken token=default,Func<Candidate,bool>? rankEligible=null)
     {

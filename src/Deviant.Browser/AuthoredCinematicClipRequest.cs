@@ -37,11 +37,25 @@ public sealed class AuthoredCinematicClipRequest
     internal static AuthoredCinematicClipRequest? TryCreateExperimental(ArchiveSnapshot source, MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,CinematicCutsceneEntry entry)
     {
         cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
-        if(!cinematic.Rows.Any(r=>ReferenceEquals(r,action))||registry.ForAction(action) is not {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true} role||
+        if(!cinematic.Rows.Any(r=>ReferenceEquals(r,action))||MatchExperimental(action,registry,compatibility) is not {} match)return null;
+        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,match.Role,match.Evidence,true){Cutscene=entry,Experimental=true};
+    }
+
+    // A metadata join cannot open a clip. Request creation above still requires current source stamps
+    // and index membership, followed by independent action, catalog, rig and payload revalidation.
+    internal readonly record struct ExperimentalMatch(CinematicActionReference Action,CinematicRegistryRoleEvidence Role,CinematicRigCompatibility Evidence)
+    {
+        public ResourceIdentity Catalog=>Evidence.Pair.Catalog;
+        public ResourceIdentity SourceRig=>Evidence.SkeletonIdentity!;
+        public ResourceIdentity Clip=>Evidence.Pair.Clip;
+    }
+    internal static ExperimentalMatch? MatchExperimental(CinematicActionReference action,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
+    {
+        if(registry.ForAction(action) is not {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true} role||
             compatibility.ForAction(action,registry) is not {TrackFlagsQualified:true,RootRelativeFlag:false,ExternalReference:null,SkeletonIdentity:not null,NodeArrayIdentity:not null,AmbiguousKeys:0} evidence||
             evidence.Status is not (CinematicRigKeyStatus.PrimaryKeysMatch or CinematicRigKeyStatus.MissingOrAmbiguousRigKeys)||
             role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=action.Clip||action.AuxiliaryGraph is not null)return null;
-        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,true){Cutscene=entry,Experimental=true};
+        return new(action,role,evidence);
     }
     internal bool Experimental {get;private init;}
     public async Task<AuthoredCinematicSegmentSpec?> RevalidateAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
