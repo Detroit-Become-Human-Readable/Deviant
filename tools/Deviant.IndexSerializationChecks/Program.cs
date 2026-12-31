@@ -49,6 +49,7 @@ if (args is ["--verify-index", var path])
     return;
 }
 if (args.Length != 0) throw new ArgumentException("Optional --verify-index <path> only.");
+await ArchiveRelocationChecks.RunAsync();
 
 var root = Directory.CreateTempSubdirectory("Deviant-index-serialization-");
 try

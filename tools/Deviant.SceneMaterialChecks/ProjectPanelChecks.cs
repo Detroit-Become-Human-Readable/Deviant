@@ -257,6 +257,8 @@ internal static class ProjectPanelChecks
                     var details=Get<TextBox>("PlanDetails");
                     Require(details.IsReadOnly && details.Visibility==Visibility.Visible &&
                         details.Text.Contains(source.TextureMember) && details.Text.Contains("LIMITATIONS") &&
+                        details.Text.Contains("FILETEXT metadata: byte-identical round trip verified") &&
+                        details.Text.Contains("Round-trip SHA-256: ") &&
                         details.Text.Contains("not a file offset") && Get<TextBlock>("PlanStatus").Text.Contains("not supported"),
                         "Missing verified native binding or export limitation: "+Get<TextBlock>("PlanStatus").Text);
                 }

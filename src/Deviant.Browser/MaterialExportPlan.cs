@@ -41,6 +41,7 @@ public sealed record MaterialExportPlan(MaterialExportSelection Selection,
     MaterialDecodedRange Directory, MaterialMemberSource Mesh, MaterialDecodedRange Primitive,
     MaterialMemberSource Shader, MaterialDecodedRange Slot, MaterialDecodedRange SlotReference,
     MaterialMemberSource Texture, string FileTextMember, MaterialDecodedRange FileText,
+    string FileTextRoundTripSha256,
     ImmutableArray<MaterialTextureReference> References, ImmutableArray<MaterialStoredSource> Payloads,
     ImmutableArray<NativeTextureMipSource> Mips, MaterialReplacementProfile Dds,
     int OtherActiveEditsOnPrimitive, int OtherActiveEditsWithSameBaseResource)

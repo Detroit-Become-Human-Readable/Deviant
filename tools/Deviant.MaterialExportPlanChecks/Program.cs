@@ -90,6 +90,7 @@ static async Task Synthetic()
 }
 
 await Synthetic();
+FileTextRoundtripChecks.Run();
 if (args.Length == 0) return;
 if (args is not ["--pinned", var input]) throw new ArgumentException("Supply --pinned and a local PC index.");
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -164,6 +165,16 @@ try
         Require(charged == previous, "Read on cancellation or stale source.");
         var plan = await Read(selection, token);
         Require(ReceiptDigest(plan) == selection.Original.EvidenceSha256, "Original slot digest changed.");
+        var texture = lease.Directory.Objects.Single(f => f.Identity.MemberPath == "dc-object/" + c.Texture);
+        int fileTextStart = checked((int)(plan.FileText.Extent.Offset - texture.PayloadExtent.Offset));
+        int fileTextLength = checked((int)plan.FileText.Extent.Length);
+        Require(plan.FileText.Extent.Container == lease.Identity &&
+            fileTextStart >= 0 && fileTextLength >= 112 &&
+            fileTextStart <= texture.RawPayload.Length - fileTextLength &&
+            texture.RawPayload.Span.Slice(fileTextStart, 8).SequenceEqual("FILETEXT"u8) &&
+            plan.FileTextRoundTripSha256 == plan.FileText.Sha256 &&
+            plan.FileTextRoundTripSha256 == Hash(texture.RawPayload.Span.Slice(fileTextStart, fileTextLength)),
+            "Encoded FILETEXT proof differs from the independently retained member bytes.");
         var shader = lease.Directory.Objects.Single(f => f.Identity.MemberPath == "dc-object/" + c.Shader);
         int offset = 83 + 13 * c.Slot;
         Require(plan.Selection == selection && plan.Directory.Sha256 == c.Hash &&
@@ -185,7 +196,9 @@ try
         if (c.Source == 6760) shared.Add(selection.Original.EvidenceSha256);
         byte[] json = plan.ToUtf8();
         using var parsed = JsonDocument.Parse(json);
-        Require(parsed.RootElement.GetProperty("version").GetInt32() == 1 && json.Length < 128 * 1024 &&
+        Require(parsed.RootElement.GetProperty("version").GetInt32() == 1 &&
+            parsed.RootElement.GetProperty("fileTextRoundTripSha256").GetString() == plan.FileTextRoundTripSha256 &&
+            json.Length < 128 * 1024 &&
             !Encoding.UTF8.GetString(json).Contains("originalBytes", StringComparison.OrdinalIgnoreCase) &&
             !Encoding.UTF8.GetString(json).Contains("synthetic", StringComparison.OrdinalIgnoreCase), "Unexpected plan content.");
         if (c.Catalog == 229453)
@@ -196,7 +209,7 @@ try
             await Reject<InvalidDataException>(() => Read(selection with { Original = selection.Original with
                 { EvidenceSha256 = new string('1', 64) } }, token));
         }
-        Console.WriteLine($"PASS catalog {c.Catalog}, source {c.Source}, {plan.Payloads.Length} payloads, {plan.Mips.Length} mips, {json.Length} B, {Hash(json)}");
+        Console.WriteLine($"PASS catalog {c.Catalog}, source {c.Source}, {plan.Payloads.Length} payloads, {plan.Mips.Length} mips, {json.Length} B, {Hash(json)}; FILETEXT {fileTextLength} B {plan.FileTextRoundTripSha256}");
     }
     Require(shared.Count == 3 && before.SequenceEqual(Inventory()), "Shared uses collapsed or history changed.");
     Console.WriteLine("PASS six pinned uses, three independent shared-source receipts, unchanged project inventory.");

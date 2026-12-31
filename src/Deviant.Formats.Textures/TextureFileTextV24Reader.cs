@@ -23,7 +23,11 @@ public sealed record TextureFileTextV24Document(ResourceIdentity Identity, Sourc
     bool PostSelectorBoolean, byte PostSelectorByte0, byte PostSelectorByte1,
     IReadOnlyList<IReadOnlyList<uint>> MipByteLengthGroups,
     IReadOnlyList<TextureFileTextV24ResourceReference> References,
-    IReadOnlyList<SourceExtent> OriginalPhysicalExtents);
+    IReadOnlyList<SourceExtent> OriginalPhysicalExtents)
+{
+    // A byte other than 1 is false to the reader, but must not be normalized on re-encoding.
+    public byte RawPostSelectorBoolean { get; init; } = PostSelectorBoolean ? (byte)1 : (byte)0;
+}
 
 /// <summary>Parses one bounded FILETEXT v24 record from an already extracted DC_DATA body.</summary>
 public sealed class TextureFileTextV24Reader
@@ -138,7 +142,8 @@ public sealed class TextureFileTextV24Reader
                 }
             }
 
-            var postSelectorBoolean = ReadByte(body, ref cursor, cancellationToken) == 1;
+            var rawPostSelectorBoolean = ReadByte(body, ref cursor, cancellationToken);
+            var postSelectorBoolean = rawPostSelectorBoolean == 1;
             var postSelectorByte0 = ReadByte(body, ref cursor, cancellationToken);
             var postSelectorByte1 = ReadByte(body, ref cursor, cancellationToken);
 
@@ -208,7 +213,8 @@ public sealed class TextureFileTextV24Reader
                 rawPrefix, firstByte, mip0Width, mip0Height, thirdU16, mipSizeCount, sizeGroupSelector,
                 skipLodSizeTables, nativeRegistryKey, serializedSelector, selectorLeadingByte, descriptorCount,
                 lodDescriptors.AsReadOnly(), postSelectorBoolean, postSelectorByte0, postSelectorByte1,
-                mipByteLengthGroups.AsReadOnly(), references.AsReadOnly(), originalPhysicalExtents.ToArray());
+                mipByteLengthGroups.AsReadOnly(), references.AsReadOnly(), originalPhysicalExtents.ToArray())
+                { RawPostSelectorBoolean = rawPostSelectorBoolean };
             var digest = Sha256(body);
             var extents = originalPhysicalExtents.Concat(matchedCatalogRows.Select(row => row.Extent)).Distinct().ToArray();
             var unresolved = references.Where(reference => reference.Resolution.Status != ReferenceStatus.Unique)

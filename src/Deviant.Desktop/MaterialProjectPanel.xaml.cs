@@ -393,6 +393,8 @@ public partial class MaterialProjectPanel : UserControl
             $"Shader {plan.Shader.Member}",
             $"Texture {plan.Texture.Member} · base resource {plan.Selection.Original.TextureResource}",
             $"FILETEXT {plan.FileTextMember}",
+            "FILETEXT metadata: byte-identical round trip verified",
+            $"Round-trip SHA-256: {plan.FileTextRoundTripSha256}",
             "",
             "ORIGINAL AND REPLACEMENT",
             Image(plan.Dds.Original) + " → " + Image(plan.Dds.Replacement),

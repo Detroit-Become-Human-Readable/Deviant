@@ -54,6 +54,8 @@ jobs:
         run: |
           dotnet run --project tools/Deviant.IndexSerializationChecks -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.MaterialExportPlanChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.AssetBudgetSettingsChecks -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.EventsInspectorProbe -c Release

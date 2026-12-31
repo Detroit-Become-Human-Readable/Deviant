@@ -45,6 +45,14 @@ public static class MaterialExportPlanReader
             if (metadata.Identity.MemberPath == null || metadata.References.Any(r => r.CatalogReferenceIndices.Count != 1))
                 throw new InvalidDataException("Expected one catalog row per FILETEXT reference.");
 
+            // The standalone encoder is not an archive writer: certify that the typed record
+            // still reconstructs the precise retained bytes and the consumed native member range.
+            var fileText = Within(binding.Texture, metadata.ExactConsumedDecodedExtent);
+            var roundTripDigest = Convert.ToHexStringLower(SHA256.HashData(
+                TextureFileTextV24Writer.VerifyOriginal(metadata, source.MetadataBytes.Span, token)));
+            if (roundTripDigest != source.MetadataSha256 || roundTripDigest != fileText.Sha256)
+                throw new InvalidDataException("FILETEXT source and exact consumed member range disagree.");
+
             var decoder = new NativeTextureDecoder();
             using var working = budget.Reserve(decoder.EstimateWorkingSetBytes(source), "material plan mip validation");
             var decoded = decoder.ReadDetailed(source, token);
@@ -67,7 +75,7 @@ public static class MaterialExportPlanReader
                 directory.DataVersion, Range(directory.DirectoryExtent, directory.RawDirectory),
                 Member(binding.Mesh), Within(binding.Mesh, binding.Part.Extent), Member(binding.Shader),
                 Within(binding.Shader, binding.Slot.Extent), Within(binding.Shader, binding.Slot.Reference.Extent),
-                Member(binding.Texture), metadata.Identity.MemberPath, Within(binding.Texture, metadata.ExactConsumedDecodedExtent),
+                Member(binding.Texture), metadata.Identity.MemberPath, fileText, roundTripDigest,
                 metadata.References.Select(r => new MaterialTextureReference(r.Sequence, r.Resolution.Candidates.Single().Ordinal,
                     r.CatalogReferenceIndices.ToImmutableArray(), r.FollowingUInt32)).ToImmutableArray(),
                 evidence.Payloads.Select(p => Stored(p.Identity.Ordinal, p.Extent)).ToImmutableArray(),
