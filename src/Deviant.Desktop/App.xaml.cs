@@ -38,8 +38,12 @@ public partial class App : Application
             if (AudioWindowFactory is null)
             {
                 bool refreshStartup = StartupPresentationRefresh.IsRequested(e.Args);
-                if ((refreshStartup || StartupPresentationDiagnostic.IsRequested(e.Args)) && WorkflowDiagnostics.Current is { } log)
+                bool rasterStartup = StartupRetainedRasterDiagnostic.IsRequested(e.Args);
+                if ((refreshStartup || rasterStartup || StartupPresentationDiagnostic.IsRequested(e.Args)) && WorkflowDiagnostics.Current is { } log)
+                {
                     audioWindow.EnableStartupPresentationDiagnostic(log);
+                    if (rasterStartup) audioWindow.ArmStartupRetainedRaster(log);
+                }
                 if (refreshStartup) audioWindow.ArmStartupPresentationRefresh();
                 audioWindow.SourceInitialized += (_, _) =>
                 {

@@ -97,7 +97,7 @@ class Program
         BuildIdentityChecks.Run();
         WindowPlacementChecks.Run();
         if(args is ["--window-placement"]) return;
-        if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); return; }
+        if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); StartupRetainedRasterChecks.Run(); return; }
         if(args is ["--playback-close"]) { PlaybackCloseChecks.Run(); return; }
         if(args is ["--camera-tracks"]) { CameraTrackFilterChecks.Run(); return; }
         if(args is ["--native-translation"]) { Environment.ExitCode=NativeTranslationUiChecks.Run();return; }
