@@ -4,6 +4,27 @@ using Deviant.Browser;
 namespace Deviant.Desktop;
 public partial class AudioWindow
 {
+    private Task OpenMixedCinematicSequenceAsync(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,CancellationToken token)=>
+        TrackLibraryTask(OpenMixedCinematicSequenceCoreAsync(cinematic,registry,compatibility,entry,token));
+    private async Task OpenMixedCinematicSequenceCoreAsync(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,CancellationToken token)
+    {
+        var owner=session??throw new InvalidOperationException("Open a workspace first.");
+        if(!IsWorkspaceValidated||currentView!="animation"||closingInProgress)throw new InvalidOperationException("Animation workspace unavailable.");
+        var budget=renderMemoryBudget??throw new InvalidOperationException("Asset budget unavailable.");
+        long nav=navigationGeneration;using var foreground=BeginRenderForeground();
+        await using var refs=new CatalogReferenceProvider(owner.Snapshot,budget);
+        await using var catalog=new TextureCatalogSession(owner.Snapshot,entry.Revision,referenceProvider:refs);
+        using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
+        var models=new NativeModelSession(texture,budget);
+        using var mixed=await Task.Run(()=>CinematicMixedPreviewSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
+        Verify();await EnsureViewportServiceAsync(token);Verify();
+        await using var window=new MixedCutscenePreviewWindow(mixed,viewportService!,token){Owner=this};
+        window.ShowDialog();
+        token.ThrowIfCancellationRequested();if(window.LastFailure is {} error)throw new InvalidOperationException(error);
+        if(!window.HasPublished)throw new OperationCanceledException(token);
+        void Verify(){token.ThrowIfCancellationRequested();if(!ReferenceEquals(owner,session)||nav!=navigationGeneration||currentView!="animation"||closingInProgress||
+            !ReferenceEquals(animationView.ScriptRoles.CurrentCinematicIndex,cinematic)||!ReferenceEquals(animationView.ScriptRoles.CurrentRegistryRoleIndex,registry)||!ReferenceEquals(animationView.ScriptRoles.CurrentRigCompatibilityIndex,compatibility))throw new OperationCanceledException(token);}
+    }
     private Task OpenCinematicSequenceAsync(CinematicSequenceRequest request,CancellationToken token)=>TrackLibraryTask(OpenCinematicSequenceCoreAsync(request,token));
     private async Task OpenCinematicSequenceCoreAsync(CinematicSequenceRequest request,CancellationToken token)
     {

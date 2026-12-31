@@ -95,9 +95,10 @@ DetachedTextureBufferChecks.Run();
 MaterialDetachedEligibilityChecks.Run();
 NativeMaterialBindingCensusChecks.Run();
 if (args.Length == 0) return;
-if (args.Length != 2 || args[0] is not ("--pinned" or "--pinned-local"))
-    throw new ArgumentException("Supply --pinned or --pinned-local and a local PC index.");
-bool localOnly = args[0] == "--pinned-local";
+if (args.Length != 2 || args[0] is not ("--pinned" or "--pinned-local" or "--pinned-etf"))
+    throw new ArgumentException("Supply --pinned, --pinned-local or --pinned-etf and a local PC index.");
+bool etfOnly = args[0] == "--pinned-etf";
+bool localOnly = args[0] == "--pinned-local" || etfOnly;
 var input = args[1];
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var token = deadline.Token;
@@ -231,6 +232,83 @@ try
             foreach (var row in report.Rows)
                 Console.WriteLine($"LOCAL row {row.PayloadOrdinal}/{row.PayloadType}/{row.PayloadId} {row.Kind} {row.Source.Split(':',3).Last()} seq={row.Sequence} group={row.Group} primitive={row.Primitive} slot={row.Slot} unique={row.Unique} selected={row.SelectedPrimitive}");
             Require(before.SequenceEqual(Inventory()),"Opt-in inspection changed project inventory.");
+            if (etfOnly)
+            {
+                var layout=local.NativeLayout;
+                var eligibility=local.DetachedCandidate;
+                Console.WriteLine($"ETF native format={layout.Format}, converted={layout.Converted}, group={layout.SizeGroupSelector}, descriptors={layout.DescriptorCount}, {layout.Width}x{layout.Height}, mips={layout.MipCount}, srgb={layout.IsSrgb}; original DDS={local.Dds.Original.Format}, layout qualified={eligibility.ByteLayoutQualified}, candidate={eligibility.CanConstructCandidate}");
+                Console.WriteLine("ETF layout blockers="+string.Join(",",eligibility.LayoutIssues.Select(i=>i.Code))+
+                    "; remaining="+string.Join(",",eligibility.RemainingProofs.Select(i=>i.Code)));
+                foreach(var payload in local.Payloads)
+                {
+                    var row=payload.Row;
+                    var identity=new ResourceIdentity(snapshot.IndexContentId,row.Ordinal);
+                    var reference=local.References.Single(r=>r.ResourceOrdinal==row.Ordinal);
+                    var expected=(long)reference.FollowingUInt32;
+                    Require(row.StoredSize is > TextureBufferPatternInspector.HeaderLength and <= TextureBufferPatternInspector.MaximumStoredBytes &&
+                        expected is > 0 and <= TextureBufferPatternInspector.MaximumDecodedBytes,"ETF bound exceeded.");
+                    using var scratch=budget.Reserve(checked(row.StoredSize*3+expected*4+(1L<<20)),"pinned ETF segment verification");
+                    var bytes=await new ArchiveResourceResolver(snapshot).ReadAsync(identity,0,(int)row.StoredSize,token);
+                    Require(Hash(bytes)==payload.Verified.PayloadSha256,"ETF stored digest changed.");
+                    var parsedEtf=new TextureBufferPatternInspector().Parse(bytes,identity,revision,payload.Verified,row.Type,
+                        TextureBufferPatternProfile.ObservedEtfSeGsCandidateV1,cancellationToken:token);
+                    Require(parsedEtf.Value!=null,"ETF parser refused: "+string.Join("; ",parsedEtf.Diagnostics));
+                    var pattern=parsedEtf.Value!;
+                    var segs=pattern.Segments;
+                    Require(pattern.StoredExtent==payload.Verified &&
+                        (row.Type==2229 ? pattern.Kind==TextureBufferPatternKind.Raw : pattern.Kind==TextureBufferPatternKind.RawLod) &&
+                        segs.DeclaredDecodedLength==expected && segs.ActualDecodedLength==expected &&
+                        segs.DecodedPrefix.Length==expected && segs.RawSuffix.Length==0,"ETF envelope or FILETEXT padded size mismatch.");
+                    int literal=0, compressed=0;
+                    long literalDecoded=0, compressedDecoded=0;
+                    foreach(var chunk in segs.Chunks)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Require(chunk.DecodedExtent.Container==identity && chunk.DecodedExtent.Length==chunk.DecodedLength &&
+                            chunk.DecodedExtent.Offset>=0 && chunk.DecodedExtent.Offset<=expected-chunk.DecodedLength &&
+                            chunk.PhysicalExtent.RelativeSource==row.VolumeName &&
+                            chunk.PhysicalExtent.Offset>=payload.Verified.Offset &&
+                            chunk.PhysicalExtent.Offset-payload.Verified.Offset<=bytes.Length-chunk.PhysicalExtent.Length &&
+                            Hash(bytes.AsSpan(checked((int)(chunk.PhysicalExtent.Offset-payload.Verified.Offset)),checked((int)chunk.PhysicalExtent.Length)))==chunk.PhysicalExtent.PayloadSha256,
+                            "ETF segment physical/decoded extent mismatch.");
+                        if((chunk.EncodedOffsetTag&1)==0)
+                        {
+                            literal++; literalDecoded+=chunk.DecodedLength;
+                            Require(chunk.PhysicalExtent.Length==chunk.DecodedLength &&
+                                bytes.AsSpan(checked((int)(chunk.PhysicalExtent.Offset-payload.Verified.Offset)),chunk.DecodedLength).SequenceEqual(chunk.DecodedBytes),
+                                "Literal chunk did not equal pinned physical bytes.");
+                        }
+                        else {compressed++; compressedDecoded+=chunk.DecodedLength;}
+                    }
+                    Require(literalDecoded+compressedDecoded==expected,"ETF decoded segment coverage incomplete.");
+                    Console.WriteLine($"ETF row {row.Ordinal}/{row.Type}/{row.Id}, stored={bytes.Length} B, decoded={expected} B, chunks={segs.Chunks.Count}, literal={literal}/{literalDecoded} B, compressed={compressed}/{compressedDecoded} B, gaps={segs.Gaps.Count}/{segs.Gaps.Sum(g=>g.Bytes.Length)} B, suffix={segs.RawSuffix.Length} B; stored SHA={payload.Verified.PayloadSha256}, decoded SHA={Hash(segs.DecodedPrefix)}");
+                    foreach(var mip in local.Mips.Where(m=>m.Identity==identity))
+                    {
+                        Require(mip.MipExtent is { } && mip.MipExtent.Container==identity &&
+                            mip.MipExtent.Offset>=0 && mip.MipExtent.Length>0 && mip.MipExtent.Offset<=expected-mip.MipExtent.Length &&
+                            mip.OriginalSha256==payload.Verified.PayloadSha256 && mip.PayloadExtent==pattern.PayloadExtent,
+                            "Mip evidence does not bind to pinned ETF extent.");
+                        var range=mip.MipExtent!;
+                        Require(Hash(segs.DecodedPrefix.AsSpan(checked((int)range.Offset),checked((int)range.Length)))==mip.DecodedSha256,
+                            "Independent ETF decoded mip digest differs.");
+                        long literalBytes=0, compressedBytes=0;
+                        foreach(var chunk in segs.Chunks)
+                        {
+                            long overlap=Math.Max(0,Math.Min(range.Offset+range.Length,chunk.DecodedExtent.Offset+chunk.DecodedExtent.Length)-
+                                Math.Max(range.Offset,chunk.DecodedExtent.Offset));
+                            if((chunk.EncodedOffsetTag&1)==0)literalBytes+=overlap; else compressedBytes+=overlap;
+                        }
+                        Require(literalBytes+compressedBytes==range.Length,"Mip segment coverage incomplete.");
+                        Console.WriteLine($"ETF mip {mip.MipIndex} {mip.Width}x{mip.Height}, range={range.Offset}+{range.Length} B; literal={literalBytes}, compressed={compressedBytes}, SHA={mip.DecodedSha256}");
+                    }
+                    using var fence=await new SourceExtentVerifier().AcquireAsync(snapshot,[payload.Verified],token,
+                        maximumBytes:TextureBufferPatternInspector.MaximumStoredBytes);
+                    fence.EnsureUnchanged();
+                }
+                Require(!eligibility.CanConstructCandidate && report.OtherKnownPrimitiveSlots>0 &&
+                    before.SequenceEqual(Inventory()),"No detached candidate should be produced for a known shared texture.");
+                Console.WriteLine("PASS pinned ETF envelopes, segment extents, independent mip hashes; no candidate generated.");
+            }
         }
         if (!localOnly && c.Catalog == 229453)
         {
@@ -243,7 +321,7 @@ try
         Console.WriteLine($"PASS catalog {c.Catalog}, source {c.Source}, {plan.Payloads.Length} payloads, {plan.Mips.Length} mips, {json.Length} B, {Hash(json)}; FILETEXT {fileTextLength} B {plan.FileTextRoundTripSha256}");
     }
     Require(shared.Count == (localOnly ? 1 : 3) && before.SequenceEqual(Inventory()), "Shared uses collapsed or history changed.");
-    Console.WriteLine(localOnly ? "PASS one pinned local material usage inspection; unchanged project inventory." : "PASS six pinned uses, three independent shared-source receipts, unchanged project inventory.");
+    Console.WriteLine(etfOnly ? "PASS one pinned shared ETF material inspection; unchanged project inventory." : localOnly ? "PASS one pinned local material usage inspection; unchanged project inventory." : "PASS six pinned uses, three independent shared-source receipts, unchanged project inventory.");
 }
 finally
 {

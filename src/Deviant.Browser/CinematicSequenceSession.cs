@@ -390,7 +390,7 @@ public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePrev
             catch(Exception e) when(e is InvalidDataException or IOException||e is ArchiveException {Code:"AssetMemoryLimit"}){return null;}
         }
     }
-    private static async Task<Actor> OpenActorAsync(ArchiveSnapshot source,AuthoredCinematicClipRequest request,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token)
+    internal static async Task<Actor> OpenActorAsync(ArchiveSnapshot source,AuthoredCinematicClipRequest request,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token)
     {
         var spec=await request.RevalidateAsync(source,budget,token).ConfigureAwait(false)??throw new InvalidDataException("Stored actor interval unavailable.");
         CompatibleArchiveClipSelector selector;

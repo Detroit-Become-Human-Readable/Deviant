@@ -216,6 +216,8 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         return matrices;
     }
     public Matrix4x4 PrimitiveWorld(string key,IReadOnlyList<Matrix4x4> world)=>world[primitiveNodes[key]];
+    // Mixed preview owns separate retained script/catalog/clip verification receipts.
+    internal void EnsureUnchanged(){ObjectDisposedException.ThrowIf(disposed,this);container.EnsureUnchanged();}
     public async Task ValidateSourceAsync(CancellationToken token=default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);container.EnsureUnchanged();

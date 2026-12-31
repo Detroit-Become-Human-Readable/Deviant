@@ -90,6 +90,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --camera-tracks
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --mixed-preview-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --playback-close
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --startup-presentation

@@ -8,6 +8,17 @@ public partial class MovieActorRoleView
     private void CancelAuthoredAction(){if(authoredActionCancellation is not null){authoredActionCancellation.Cancel();RoleStatus.Text="Authored clip operation cancelled.";}}
     public Func<AuthoredCinematicClipRequest,bool,CancellationToken,Task>? AuthoredClipProvider{get;set;}
     public Func<CinematicSequenceRequest,CancellationToken,Task>? SequenceProvider{get;set;}
+    public Func<MovieCinematicBulkIndex,CinematicRegistryRoleIndex,CinematicRigCompatibilityIndex,CinematicCutsceneEntry,CancellationToken,Task>? MixedSequenceProvider{get;set;}
+    public async Task RunLibraryMixedSequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)
+    {
+        if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||MixedSequenceProvider is not {} provider||entry.Revision.IndexContentId!=source.IndexContentId||!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility,token) is null)
+            throw new InvalidOperationException("Exact actor + item preview is unavailable.");
+        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text="Checking exact stored character and item actions.";
+        try{await provider(cinematic,registry,compatibility,entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)RoleStatus.Text="Isolated actor + item preview complete.";}
+        catch(OperationCanceledException){if(current==generation)RoleStatus.Text="Actor + item preview cancelled.";}
+        catch(Exception error){if(current==generation)RoleStatus.Text="Actor + item preview unavailable: "+error.Message;}
+        finally{if(ReferenceEquals(authoredActionCancellation,own))authoredActionCancellation=null;authoredActionActive=false;UpdateButtons();}
+    }
     public async Task RunLibrarySequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)
     {
         if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||SequenceProvider is not {} provider)throw new InvalidOperationException("Cutscene preview is unavailable.");

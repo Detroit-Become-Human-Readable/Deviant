@@ -1,0 +1,177 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Reflection;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Core;
+using Deviant.Formats.Animation;
+using Deviant.Formats.Narrative;
+
+internal static class MixedPreviewAdmissionChecks
+{
+    const BindingFlags Private=BindingFlags.NonPublic|BindingFlags.Instance;
+    static string Hash(ReadOnlySpan<byte> value)=>Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+    private static readonly SourceRevision Revision=new("fixture","stamp");
+    static ResourceIdentity Id(long ordinal,string? path=null)=>new("fixture",ordinal,path);
+    static object Invoke(MethodInfo method,object? owner,params object?[] args)
+    {try{return method.Invoke(owner,args)!;}catch(TargetInvocationException error)when(error.InnerException is not null){System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}}
+    static byte[] Action(ulong role,uint clip,float start,float end,uint mask=0,byte body=0,byte offset=0,byte attach=0)
+    {
+        using var m=new System.IO.MemoryStream();using var w=new System.IO.BinaryWriter(m);
+        void T(ReadOnlySpan<byte> name,uint version){w.Write(name);w.Write(version);}
+        w.Write(0xfbau);w.Write(6u);T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
+        T("SCRIPT  "u8,5);w.Write(0u);w.Write(new byte[5]);
+        T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
+        w.Write(start);w.Write(0f);w.Write(end);w.Write(new byte[44]);w.Write(0u);
+        T("MPAA_CHK"u8,18);w.Write(role);w.Write(0ul);w.Write(0ul);w.Write(0xAABBCCDDu);w.Write((byte)0x80);w.Write((byte)0x81);
+        w.Write(0xfa2u);w.Write(0xfa2u);w.Write(1u);
+        T("ANIM_CHK"u8,15);w.Write(2033u);w.Write(clip);w.Write((byte)0);w.Write((byte)0);
+        w.Write(1u);w.Write(1f);w.Write(0f);w.Write(90f);
+        byte[] options=new byte[25];options[1]=body;options[20]=offset;
+        BinaryPrimitives.WriteUInt32LittleEndian(options.AsSpan(12),0xFEED1234);
+        BinaryPrimitives.WriteUInt32LittleEndian(options.AsSpan(16),mask);
+        BinaryPrimitives.WriteUInt32LittleEndian(options.AsSpan(21),mask);
+        w.Write(options);w.Write(0u);w.Write(new byte[6]);w.Write(0u);w.Write(0u);w.Write(0u);w.Write((byte)0);w.Write(0u);
+        byte[] tail=new byte[16];tail[12]=attach;w.Write(tail);w.Write(0u);
+        w.Flush();return m.ToArray();
+    }
+    private static (byte[] Bytes,MovieTimelineDocument Document,CinematicMixedPreviewPlan Plan) Fixture(uint mask=0,byte body=0,byte offset=0)
+    {
+        using var m=new System.IO.MemoryStream();using var w=new System.IO.BinaryWriter(m);
+        w.Write("MOV_MISC"u8);w.Write(7u);w.Write(0u);w.Write(new byte[29]);
+        w.Write("MOV_ELEM"u8);w.Write(1u);w.Write(2u);
+        w.Write(Action(11,111,1000,3000));w.Write(Action(22,222,2000,4000,mask,body,offset));w.Flush();
+        var bytes=m.ToArray();var doc=new MovieTimelineReader().Decode(4288,bytes,0);var script=Id(1);
+        string sha=Hash(bytes),empty=Hash([]);
+        var root=new CinematicStoredNode(Id(20,"node-0"),0,0,sha);var child=new CinematicStoredNode(Id(20,"node-1"),7,7,sha);
+        var model=new CinematicStoredCatalogSource(Id(19),sha,Id(20),0,2,0,0,1,[root,child],"fixture");
+        var target=new MovieStoredObjectTarget(22,MovieStoredObjectTargetKind.Direct,202,"item",new(MovieAliasTargetContextStatus.Numeric,0,ValueOffset:2),19,2,3,4,5);
+        var link=new CinematicStoredItemLink(target,model,new(sha,2,[0u,7u],"fixture"),[child]);
+        var clocks=doc.Actions.Select(a=>
+        {
+            var row=new CinematicActionReference(script,sha,a.StartOffset,a.EndOffset,Hash(a.EncodedAction.Span),"clip",a.StoredAliasKeys!.Value,
+                a.AnimationReference!.Value,Id(200+a.Index),new(true,14,"fixture"),MovieAliasResolutionStatus.Unique,
+                new MovieAliasEntry(a.StoredAliasKeys.Value.Primary,"role",0),null,null,null,bytes.Length,empty)
+                {StoredItems=a.Index==1?[link]:[]};
+            return new CinematicCutsceneActionClock(a.Index,row.Keys.Primary,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds,
+                AuthoredCinematicSegmentSpec.FromAction(a)!=null,row){OverlapProfile=CinematicOverlapCensus.ClassifyProfile(a.AnimationPlaybackProfile)};
+        }).ToArray();
+        var entry=new CinematicCutsceneEntry(Revision,script,sha,bytes.Length,empty,0,doc.ListEnd,doc.ListSha256,"fixture",
+            2,2,true,2,clocks.Select(c=>c.ExactRow!).ToArray())
+            {Activity=new(clocks.Min(c=>c.Start!.Value),clocks.Max(c=>c.End!.Value),clocks)};
+        var actor=new CinematicOverlapCensus.Binding(101,Id(5),Id(6),Id(6,"rig"),Id(6,"node-array"),true);
+        return(bytes,doc,CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actor:null)??throw new InvalidOperationException("Synthetic mixed plan unavailable."));
+    }
+
+    internal static void Run()
+    {
+        void Check(bool ok,string label){if(!ok)throw new InvalidOperationException(label);Console.WriteLine("PASS mixed admission: "+label);}
+        var proofMethod=typeof(CinematicMixedPreviewSession).GetMethod("RevalidateStoredList",BindingFlags.NonPublic|BindingFlags.Static)!;
+        object Proof(CinematicMixedPreviewPlan plan,byte[] bytes,CancellationToken ct=default)=>Invoke(proofMethod,null,plan,bytes,ct);
+        var fixture=Fixture();var plan=fixture.Plan;
+        Check(Proof(plan,fixture.Bytes)!=null&&fixture.Document.Actions[1].AnimationPlaybackProfile is {UnknownScalarBits:0xFEED1234,RawMpaaMode:0xAABBCCDD},"fresh actual list/action/clock proof; harmless opaque fields retained");
+        static bool Refuse(Action operation)
+        {
+            try{operation();return false;}catch(InvalidDataException){return true;}catch(ArchiveException error)when(error.Code=="SourceChanged"){return true;}
+        }
+        byte[] corrupt=fixture.Bytes.ToArray();corrupt[^1]^=1;
+        Check(Refuse(()=>Proof(plan,corrupt)),"stale source digest refusal");
+        var badClock=plan.Item with{Start=plan.Item.Start!.Value+.1};
+        var wrong=plan with{Item=badClock,Entry=plan.Entry with{Activity=plan.Entry.Activity! with{Actions=[plan.Actor,badClock]}}};
+        Check(Refuse(()=>Proof(wrong,fixture.Bytes))&&Refuse(()=>Proof(plan with{Start=plan.Start+.1},fixture.Bytes)),
+            "fresh clock and exact interval boundaries refuse altered retained values");
+        foreach(var gated in new[]{Fixture(mask:2),Fixture(body:1),Fixture(offset:1)})
+            if(!Refuse(()=>Proof(gated.Plan,gated.Bytes)))throw new InvalidOperationException("Rigid-specific active profile inferred.");
+        Check(true,"fresh rigid mask, body-retarget and offset fields independently refused");
+        var profile=fixture.Document.Actions[1].AnimationPlaybackProfile!;
+        var rigidProfile=typeof(CinematicMixedPreviewSession).GetMethod("StrictRigidProfile",BindingFlags.NonPublic|BindingFlags.Static)!;
+        bool Strict(MovieAnimationPlaybackProfile p)=>(bool)Invoke(rigidProfile,null,p);
+        Check(Strict(profile)&&new[]{profile with{AttachAtStart=1},profile with{DetachAtStart=1},profile with{AttachAtEnd=1},
+            profile with{DetachAtEnd=1},profile with{Absolute=1},profile with{Mirror=1},profile with{StartBlendEnabled=1}}
+            .All(p=>!Strict(p)),"all stored attach/detach, absolute, mirror and transition requests refused");
+        try{Proof(plan,fixture.Bytes,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
+        catch(OperationCanceledException){Check(true,"fresh list proof cancellation");}
+
+        var actorSpec=AuthoredCinematicSegmentSpec.FromAction(fixture.Document.Actions[0])!;
+        var itemSpec=AuthoredCinematicSegmentSpec.FromAction(fixture.Document.Actions[1])!;
+        var timing=new AnimationVersion14Timing(121,1f/30f,4f);
+        var actorSegment=actorSpec.Bind(timing)!;var itemSegment=itemSpec.Bind(timing)!;
+        var budget=new AssetMemoryBudget(2L*1024*1024);
+        var part=new MeshPrimitive("actor",PrimitiveTopology.Triangles,[Vector3.Zero,Vector3.UnitX,Vector3.UnitY],[0u,1u,2u],
+            IndexElementFormat.UInt32,[]);
+        var frameCtor=typeof(ModelAnimationFrame).GetConstructors(Private).Single();
+        var samplerType=typeof(CinematicMixedPreviewSession).Assembly.GetType("Deviant.Browser.MixedPreviewFrameSampler")!;
+        var ctor=samplerType.GetConstructors(Private).Single();var sampleMethod=samplerType.GetMethod("SampleAt",Private)!;
+        int actorCalls=0,itemCalls=0,currentCalls=0,disposed=0;
+        bool staleBefore=false,staleAfter=false,failItem=false,wrongItem=false,nonfinite=false,nonAffine=false,foreignActor=false;
+        CancellationTokenSource? cancelAfterActor=null;
+        var fault=new InvalidDataException("synthetic item decoder failure");
+        Action ensure=()=>{
+            currentCalls++;
+            if(staleBefore||staleAfter&&currentCalls==2)throw new ArchiveException("SourceChanged","fixture stale");
+        };
+        Func<float,CancellationToken,ModelAnimationFrame> makeActor=(seconds,ct)=>{
+            ct.ThrowIfCancellationRequested();actorCalls++;
+            var result=(ModelAnimationFrame)frameCtor.Invoke([foreignActor?new SourceRevision("foreign","stamp"):Revision,
+                new Dictionary<string,MeshPrimitive>{{"actor",part}},budget.Reserve(1024,"fixture actor frame")]);
+            cancelAfterActor?.Cancel();return result;
+        };
+        Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>> makeItem=(seconds,ct)=>{
+            ct.ThrowIfCancellationRequested();itemCalls++;if(failItem)throw fault;
+            return new Dictionary<string,Matrix4x4>{{wrongItem?"wrong":"item",nonfinite?Matrix4x4.Identity with{M41=float.NaN}:nonAffine?Matrix4x4.Identity with{M14=.5f}:Matrix4x4.CreateTranslation(seconds,0,0)}};
+        };
+        var owner=new CountDispose(()=>disposed++);
+        var sampler=(IDisposable)ctor.Invoke([plan,actorSegment,itemSegment,new[]{"item"},2,budget,ensure,makeActor,makeItem,
+            new IDisposable[]{budget.Reserve(512,"fixture owner"),owner}]);
+        CinematicMixedPreviewFrame Sample(double time,CancellationToken ct=default)=>(CinematicMixedPreviewFrame)Invoke(sampleMethod,sampler,time,ct);
+        long held=budget.UsedBytes;
+        using(var frame=Sample(plan.Start))
+        {
+            Check(frame.TimelineSeconds==plan.Start&&frame.ActorSourceSeconds==actorSegment.SourceSeconds(plan.Start-actorSegment.TimelineStart)&&
+                frame.ItemSourceSeconds==itemSegment.SourceSeconds(plan.Start-itemSegment.TimelineStart)&&
+                frame.ActorClip==plan.Actor.ExactRow!.Clip&&frame.ItemClip==plan.Item.ExactRow!.Clip&&
+                frame.ItemPrimitiveTransforms["item"].M41==frame.ItemSourceSeconds&&frame.ActorPose.Primitives.Count==1,
+                "one absolute stored time with two exact independent source clocks and identities");
+            Check(currentCalls==2&&actorCalls==1&&itemCalls==1&&budget.UsedBytes>held,"both sources checked before and after atomic pair");
+        }
+        Check(budget.UsedBytes==held,"atomic frame releases actor and item memory");
+        using(var last=Sample(Math.BitDecrement(plan.End)))Check(last.TimelineSeconds==Math.BitDecrement(plan.End),"predecessor remains exact absolute frame");
+        try{using var invalid=Sample(plan.End);throw new InvalidOperationException("exclusive end admitted");}
+        catch(ArgumentOutOfRangeException){Check(true,"exclusive end never publishes either tile");}
+
+        void NoLeak(string label){Check(budget.UsedBytes==held,label);}
+        currentCalls=0;int beforeActor=actorCalls;staleBefore=true;
+        Check(Refuse(()=>Sample(plan.Start))&&actorCalls==beforeActor,"stale source before preparation publishes nothing");
+        staleBefore=false;NoLeak("stale preflight leaves ledger unchanged");
+        currentCalls=0;staleAfter=true;
+        Check(Refuse(()=>Sample(plan.Start)),"stale source after both preparations refuses pair");
+        staleAfter=false;NoLeak("late stale refusal disposes actor and item frame reservations");
+        failItem=true;
+        try{using var invalid=Sample(plan.Start);throw new InvalidOperationException("item fault hidden");}
+        catch(InvalidDataException error)when(ReferenceEquals(error,fault)){Check(true,"exact item error propagates; no partial actor receipt");}
+        failItem=false;NoLeak("item fault releases previously prepared actor");
+        wrongItem=true;Check(Refuse(()=>Sample(plan.Start)),"wrong rigid primitive key refused");wrongItem=false;
+        nonfinite=true;Check(Refuse(()=>Sample(plan.Start)),"nonfinite rigid matrix refused");nonfinite=false;
+        nonAffine=true;Check(Refuse(()=>Sample(plan.Start)),"non-affine rigid matrix refused");nonAffine=false;
+        foreignActor=true;Check(Refuse(()=>Sample(plan.Start)),"foreign actor revision refused");foreignActor=false;NoLeak("invalid pair receipts release all frame memory");
+        try{using var invalid=Sample(plan.Start,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
+        catch(OperationCanceledException){Check(true,"pre-cancel publishes nothing");}
+        using(var cancellation=new CancellationTokenSource())
+        {
+            cancelAfterActor=cancellation;int beforeItem=itemCalls;
+            try{using var invalid=Sample(plan.Start,cancellation.Token);throw new InvalidOperationException("late cancel ignored");}
+            catch(OperationCanceledException){Check(itemCalls==beforeItem,"cancel after actor preparation never samples item");}
+            finally{cancelAfterActor=null;}
+        }
+        NoLeak("cancellation releases prepared actor and reserved item");
+        var retained=Sample(plan.Start);retained.Dispose();retained.Dispose();
+        try{_=retained.ItemPrimitiveTransforms;throw new InvalidOperationException("disposed frame readable");}
+        catch(ObjectDisposedException){Check(true,"disposed atomic frame cannot expose item data");}
+        sampler.Dispose();sampler.Dispose();
+        Check(disposed==1&&budget.UsedBytes==0,"session source owners released once, zero ledger");
+        try{using var invalid=Sample(plan.Start);throw new InvalidOperationException("disposed sampler admitted frame");}
+        catch(ObjectDisposedException){Check(true,"disposed session refuses any new frame");}
+    }
+    private sealed class CountDispose(Action done):IDisposable{public void Dispose()=>done();}
+}

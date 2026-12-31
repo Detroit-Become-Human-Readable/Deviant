@@ -1,0 +1,123 @@
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Formats.Narrative;
+using Profile=Deviant.Browser.CinematicOverlapCensus.Profile;
+
+internal static class MixedPreviewPlannerChecks
+{
+    private static readonly string Hash=new('a',64);
+    private static readonly SourceRevision Revision=new("fixture","stamp");
+    private static readonly ResourceIdentity Script=new("fixture",1);
+    private static ResourceIdentity Id(long ordinal,string? member=null)=>new("fixture",ordinal,member);
+
+    internal static void Run()
+    {
+        void Check(bool ok,string label)
+        {
+            if(!ok)throw new InvalidOperationException(label);
+            Console.WriteLine("PASS mixed preview: "+label);
+        }
+        var root=new CinematicStoredNode(Id(20,"dc-object/0/2002/1"),0,0,Hash);
+        var child=new CinematicStoredNode(Id(20,"dc-object/1/2002/2"),7,7,Hash);
+        var model=new CinematicStoredCatalogSource(Id(19),Hash,Id(20),0,2,0,0,1,[root,child],"fixture");
+        var target=new MovieStoredObjectTarget(22,MovieStoredObjectTargetKind.Direct,202,"Item",
+            new(MovieAliasTargetContextStatus.Text,0,"",100),19,101,102,103,104);
+        var item=new CinematicStoredItemLink(target,model,new(Hash,2,[0u,7u],"fixture"),[child]);
+        var actorBinding=new CinematicOverlapCensus.Binding(101,Id(5),Id(6),Id(6,"dc-object/0/2013/1"),Id(6,"dc-object/1/2138/1"),true);
+        CinematicOverlapCensus.Binding? Bind(CinematicActionReference row)=>row.Keys.Primary==11?actorBinding:null;
+        CinematicCutsceneActionClock Clock(int index,ulong role,double? begin,double? end,CinematicStoredItemLink? link=null)
+        {
+            var row=new CinematicActionReference(Script,Hash,100+index*20,110+index*20,Hash,"action",new(role,0),
+                new(2033,(uint)(1000+index)),Id(200+index),new(true,14,"fixture"),MovieAliasResolutionStatus.Unique,
+                new MovieAliasEntry(role,"role",0),null,null,null,100000,Hash)
+                {StoredItems=link is null?[]:[link]};
+            return new(index,role,begin,end,true,row){OverlapProfile=Profile.Candidate};
+        }
+        CinematicCutsceneEntry Entry(params CinematicCutsceneActionClock[] rows)=>
+            new(Revision,Script,Hash,100000,Hash,90,99999,Hash,"fixture",rows.Length,rows.Length,true,rows.Length,
+                rows.Select(r=>r.ExactRow!).ToArray()){Activity=new(0,10,rows)};
+        CinematicMixedPreviewPlan? Find(CinematicCutsceneEntry entry)=>CinematicMixedPreviewPlanner.TryPlan(entry,Bind);
+        var actor=Clock(0,11,1,4);
+        var rigid=Clock(1,22,2,5,item);
+        var entry=Entry(actor,rigid);
+        var plan=Find(entry);
+        Check(plan is {Start:2,End:4}&&ReferenceEquals(plan.Entry,entry)&&ReferenceEquals(plan.Actor.ExactRow,actor.ExactRow)&&
+            ReferenceEquals(plan.Item.ExactRow,rigid.ExactRow)&&ReferenceEquals(plan.ItemLink,item)&&plan.ActorBinding==actorBinding,
+            "exact one actor and one direct rigid occurrence, common half-open interval");
+        Check(plan!.Contains(2)&&plan.Contains(Math.BitDecrement(4d))&&!plan.Contains(4)&&!plan.Contains(Math.BitDecrement(2d))&&!plan.Contains(double.NaN),
+            "half-open bounds and nonfinite refusal");
+        double Native(int n)=>MoviePhysicalTiming.FromRaw(n*MoviePhysicalTiming.GridMilliseconds,0,n*MoviePhysicalTiming.GridMilliseconds).StartSeconds!.Value;
+        var native=Find(Entry(actor with{Start=Native(1),End=Native(3)},rigid with{Start=Native(2),End=Native(4)}));
+        Check(native is not null&&native.Start==Native(2)&&native.End==Native(3)&&native.Contains(Math.BitDecrement(Native(3)))&&!native.Contains(Native(3)),
+            "native 30Hz predecessor retained without elapsed reconstruction");
+
+        Check(Find(Entry(actor,rigid with{Start=4,End=5})) is null&&Find(Entry(actor,rigid with{Start=5,End=6})) is null,
+            "touching or separated roles never overlap");
+        var unrelated=Clock(2,33,2.5,3.5) with{DirectSegmentCandidate=false};
+        Check(Find(Entry(actor,rigid,unrelated)) is {Start:2,End:4},"unrelated boundaries merge only identical exact pair");
+        var conflict=Clock(2,11,2,4);
+        Check(Find(Entry(actor,rigid,conflict)) is null,"ambiguous overlapping same actor role refused");
+        Check(Find(Entry(actor,rigid,conflict with{Start=3,End=3.5})) is {Start:2,End:3},"first contiguous qualified interval never bridges ambiguity");
+        var itemConflict=Clock(2,22,2,6,item);
+        Check(Find(Entry(actor,rigid,itemConflict)) is null,"overlapping same item role refused");
+        var laterActor=Clock(2,11,5,8);var laterItem=Clock(3,22,6,9,item);
+        Check(Find(Entry(laterItem,actor,laterActor,rigid)) is {Start:2,End:4},"earliest exact pair deterministic across later occurrences");
+        Check(Find(Entry(actor,rigid,unrelated with{Start=null})) is null&&Find(Entry(actor,rigid,unrelated with{RoleKey=0})) is null,
+            "unknown role or timing never silently dropped");
+
+        CinematicCutsceneActionClock WithItem(CinematicStoredItemLink value)=>rigid with{ExactRow=rigid.ExactRow! with{StoredItems=[value]}};
+        CinematicCutsceneEntry[] refused=[
+            entry with{Complete=false},entry with{DeclaredActions=3},entry with{Activity=null},entry with{QualifiedActions=513,DeclaredActions=513},
+            entry with{ExactIndexedAnimations=[actor.ExactRow!,rigid.ExactRow! with{}]},
+            entry with{ScriptSha256=new string('z',64)},entry with{ListEnd=100001},
+            Entry(actor,rigid with{ActionIndex=0}),Entry(actor,rigid with{End=double.NaN}),Entry(actor,rigid with{End=double.PositiveInfinity}),
+            Entry(actor,rigid with{Start=6,End=5}),Entry(actor,rigid with{DirectSegmentCandidate=false}),
+            Entry(actor,rigid with{OverlapProfile=Profile.Unsupported}),Entry(actor,rigid with{OverlapProfile=Profile.Unknown}),Entry(actor,rigid with{OverlapProfile=Profile.Transition}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{ScriptSha256=new string('b',64)}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{ActionStart=105,ActionEnd=115}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{Keys=new(22,0,1)}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{AuxiliaryGraph=Id(33)}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{Clip=Id(200,"member")}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{ClipFrame=new(true,15,"fixture")}}),
+            Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{StoredItems=[item,item]}}),
+            Entry(actor,WithItem(item with{Target=target with{Kind=MovieStoredObjectTargetKind.Fallback}})),
+            Entry(actor,WithItem(item with{Target=target with{AliasKey=999}})),
+            Entry(actor,WithItem(item with{Target=target with{ObjectGuid=101}})),
+            Entry(actor,WithItem(item with{Target=target with{Context=new(MovieAliasTargetContextStatus.Text,0,"remote",100)}})),
+            Entry(actor,WithItem(item with{Model=model with{CatalogSha256=null}})),
+            Entry(actor,WithItem(item with{Tracks=item.Tracks with{ClipSha256=null}})),
+            Entry(actor,WithItem(item with{Tracks=item.Tracks with{Keys=[0,0]}})),
+            Entry(actor,WithItem(item with{MatchingTrackNodes=[child with{}]})),
+            Entry(actor,WithItem(item with{Model=model with{Nodes=[root,child with{Identity=Id(21,"foreign")} ]}})),
+            Entry(actor,WithItem(item with{Model=model with{SkeletonCount=1}}))
+        ];
+        foreach(var bad in refused)if(Find(bad) is not null)throw new InvalidOperationException("Unqualified mixed metadata admitted.");
+        Check(true,$"{refused.Length} partial, malformed, fallback, ambiguous, foreign, graph/parent/profile/source refusals");
+        Check(CinematicMixedPreviewPlanner.TryPlan(entry,_=>null) is null&&
+            CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actorBinding with{StrictAnchor=false}:null) is null&&
+            CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actorBinding with{Skeleton=Id(7,"wrong")}:null) is null,
+            "character binding must be strict and member-owned");
+        Check(CinematicMixedPreviewPlanner.TryPlan(Entry(actor,rigid,Clock(2,33,1,4)),
+            row=>row.Keys.Primary==11?actorBinding:row.Keys.Primary==33?actorBinding with{ObjectGuid=303}:null) is null,
+            "multiple qualified actor roles require explicit future selection");
+        var extraTarget=target with{AliasKey=33,ObjectGuid=303};
+        Check(Find(Entry(actor,rigid,Clock(2,33,1,4,item with{Target=extraTarget}))) is null,"multiple qualified item roles require explicit future selection");
+        Check(CinematicMixedPreviewPlanner.TryPlan(entry,_=>actorBinding) is null,"same row cannot be both a character and item source");
+        var contradicted=item with{Model=model with{CatalogSha256=new string('b',64)}};
+        Check(Find(Entry(actor,rigid,Clock(2,22,5,6,contradicted))) is null,"same item declaration cannot carry contradictory catalog digest");
+        Check(CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actorBinding with{Catalog=model.Catalog}:null) is null,
+            "one catalog cannot simultaneously certify skinned and standalone sources");
+
+        // A known secondary alias is retained as unresolved context, never used to derive placement.
+        var relative=rigid with{ExactRow=rigid.ExactRow! with{Keys=new(22,99)}};
+        Check(Find(Entry(actor,relative)) is {} relativePlan&&relativePlan.Item.ExactRow!.Keys.Secondary==99,
+            "secondary alias retained on exact row without any parent or composition claim");
+
+        var many=Enumerable.Range(0,4096).Select(i=>new CinematicStoredNode(Id(20,$"node-{i}"),i==1?7u:0u,i==1?7u:0u,Hash)).ToArray();
+        var large=item with{Model=model with{NodeCount=many.Length,Nodes=many},MatchingTrackNodes=[many[1]]};
+        var capped=Entry([actor,..Enumerable.Range(1,17).Select(i=>Clock(i,22,2,5,large))]);
+        Check(Find(capped) is null&&CinematicMixedPreviewPlanner.MaximumItemCandidateNodes==65536,"aggregate item node inspection cap");
+        try{CinematicMixedPreviewPlanner.TryPlan(entry,Bind,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
+        catch(OperationCanceledException){Check(true,"cancellation honored");}
+    }
+}

@@ -312,6 +312,7 @@
       </StackPanel>
       <WrapPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
        <Button x:Name="PreviewCutscene" Content="Preview cutscene" Margin="0" IsEnabled="False" Click="PreviewCutscene_Click"/>
+       <Button x:Name="PreviewMixedCutscene" Content="Preview actor + item" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="PreviewMixedCutscene_Click" ToolTip="Open one exact character and one direct rigid item on the same stored interval, in separate source-local tiles."/>
        <Button x:Name="CheckCombinedCompatibility" Content="Check compatibility" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="CheckCombinedCompatibility_Click" ToolTip="Sample a bounded group of potential combined animations. This does not verify rendered playback."/>
       </WrapPanel>
       <DockPanel x:Name="CutscenePaging" DockPanel.Dock="Bottom" Margin="0,9,0,0" Visibility="Collapsed">

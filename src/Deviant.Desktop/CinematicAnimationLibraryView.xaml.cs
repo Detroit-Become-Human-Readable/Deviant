@@ -262,12 +262,37 @@ public partial class CinematicAnimationLibraryView : UserControl
             PreviewCutscene.IsEnabled=!busy&&IsCutsceneFirst&&CurrentCutsceneSources()&&research?.SequenceProvider is not null&&CutsceneList.SelectedItem is CutsceneChoice selectedCutscene&&projectedRegistry is {} registry&&projectedCompatibility is {} compatibility&&CinematicSequenceRequest.CanAttempt(selectedCutscene.Entry,registry,compatibility);
             PreviewCutscene.ToolTip="Preview one to three independently qualified isolated actor models. Optional overlapping motion is validated when enabled.";
         }
+        if(PreviewMixedCutscene is not null)
+        {
+            bool candidate=false;
+            if(IsCutsceneFirst&&CurrentCutsceneSources()&&research?.MixedSequenceProvider is not null&&CutsceneList.SelectedItem is CutsceneChoice mixed&&projectedRegistry is {} mixedRegistry&&projectedCompatibility is {} mixedCompatibility)
+                candidate=HasMixedPreview(mixed.Entry,mixedRegistry,mixedCompatibility);
+            else mixedCandidate=null;
+            PreviewMixedCutscene.Visibility=candidate?Visibility.Visible:Visibility.Collapsed;
+            PreviewMixedCutscene.IsEnabled=candidate&&!busy;
+        }
         SelectionBar.Visibility = !available ? Visibility.Collapsed :
             selectedModel is not null || Animations.SelectedItem is not null ? Visibility.Visible : Visibility.Hidden;
         SelectionHeading.Text = selectedClip?.Name ?? (Animations.SelectedItem as GlobalClipChoice)?.Name
             ?? (Animations.SelectedItem as CutsceneActionChoice)?.DisplayName ?? selectedModel?.Label ?? "Animation preview";
         SelectedAnimationStatus.Text = selectedClip is not null ? selectedModel!.AssociatedDisplayLabel :
             IsCutsceneFirst || IsAnimationFirst ? "Choose an associated model." : "Choose an animation to preview or export.";
+    }
+    private (CinematicCutsceneEntry Entry,CinematicRegistryRoleIndex Registry,CinematicRigCompatibilityIndex Compatibility,bool Candidate)? mixedCandidate;
+    private bool HasMixedPreview(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
+    {
+        if(mixedCandidate is {} cached&&ReferenceEquals(cached.Entry,entry)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility))return cached.Candidate;
+        bool result=CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility) is not null;
+        mixedCandidate=(entry,registry,compatibility,result);return result;
+    }
+    private async void PreviewMixedCutscene_Click(object sender,RoutedEventArgs e)
+    {
+        if(operation is not null||!PreviewMixedCutscene.IsEnabled||!CurrentCutsceneSources()||research is not {} r||CutsceneList.SelectedItem is not CutsceneChoice row)return;
+        long current=generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();LibraryStatus.Text="Preparing exact actor and item poses.";
+        try{await r.RunLibraryMixedSequenceAsync(row.Entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)LibraryStatus.Text=r.StatusText;}
+        catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Actor + item preview cancelled.";}
+        catch(Exception error){if(current==generation)LibraryStatus.Text="Actor + item preview unavailable: "+error.Message;}
+        finally{if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
     private async void PreviewCutscene_Click(object sender,RoutedEventArgs e)
     {

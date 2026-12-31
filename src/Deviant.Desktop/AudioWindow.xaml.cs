@@ -100,7 +100,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
         DdsHost.Content=ddsView;
-        MoviesHost.Content=moviesView;FlowchartsHost.Content=flowchartView;welcomeMotion.RegisterGraphSurface(flowchartView.MotionSurface,()=>flowchartView.GlowBounds,flowchartView.ApplyAppearance);AnimationHost.Content=animationView;ShaderHost.Content=shaderView; animationView.GameplayGraph.AssignedClipProvider=OpenAssignedGameplayClipAsync; animationView.ScriptRoles.AuthoredClipProvider=OpenAuthoredCinematicClipAsync;animationView.ScriptRoles.SequenceProvider=OpenCinematicSequenceAsync;
+        MoviesHost.Content=moviesView;FlowchartsHost.Content=flowchartView;welcomeMotion.RegisterGraphSurface(flowchartView.MotionSurface,()=>flowchartView.GlowBounds,flowchartView.ApplyAppearance);AnimationHost.Content=animationView;ShaderHost.Content=shaderView; animationView.GameplayGraph.AssignedClipProvider=OpenAssignedGameplayClipAsync; animationView.ScriptRoles.AuthoredClipProvider=OpenAuthoredCinematicClipAsync;animationView.ScriptRoles.SequenceProvider=OpenCinematicSequenceAsync;animationView.ScriptRoles.MixedSequenceProvider=OpenMixedCinematicSequenceAsync;
         InitializePhysics();
         InitializeAudioDialogue();
         InitializeCharacters();

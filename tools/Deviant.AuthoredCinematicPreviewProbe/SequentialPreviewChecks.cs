@@ -47,6 +47,8 @@ internal static class SequentialPreviewChecks
         catch(OperationCanceledException){}
         Console.WriteLine("PASS sequential selection, gaps, repeats, independent ranking, refusals, bounds and cancellation.");
         StoredClockChecks.Run().GetAwaiter().GetResult();
+        MixedPreviewPlannerChecks.Run();
+        MixedPreviewAdmissionChecks.Run();
     }
 
     public static CinematicSequenceRequest[] Select(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,
