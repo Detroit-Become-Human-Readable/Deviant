@@ -66,16 +66,25 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
     public IReadOnlyList<string> Diagnostics=>diagnostics.AsReadOnly();
     public IReadOnlyList<GameObjectRegistryUnqualifiedGroup> UnqualifiedGroups=>unqualifiedGroups.AsReadOnly();
 
-    public static async Task<SceneGameObjectRegistryIndex> ReadAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,
-        CancellationToken token=default,IProgress<SceneGameObjectRegistryProgress>? progress=null)
+    public static Task<SceneGameObjectRegistryIndex> ReadAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,
+        CancellationToken token=default,IProgress<SceneGameObjectRegistryProgress>? progress=null) =>
+        OpenAsync(snapshot,budget,token,progress,true);
+
+    /// <summary>Explicit group and collection indexing only. No dependency, scene-root or script scan.</summary>
+    public static Task<SceneGameObjectRegistryIndex> ReadDeclarationsOnlyAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,
+        CancellationToken token=default,IProgress<SceneGameObjectRegistryProgress>? progress=null) =>
+        OpenAsync(snapshot,budget,token,progress,false);
+
+    private static async Task<SceneGameObjectRegistryIndex> OpenAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,
+        CancellationToken token,IProgress<SceneGameObjectRegistryProgress>? progress,bool includeSceneRoots)
     {
         ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
         var index=new SceneGameObjectRegistryIndex(snapshot,budget);
-        try{await index.BuildAsync(token,progress).ConfigureAwait(false);return index;}
+        try{await index.BuildAsync(token,progress,includeSceneRoots).ConfigureAwait(false);return index;}
         catch{index.Dispose();throw;}
     }
 
-    private async Task BuildAsync(CancellationToken token,IProgress<SceneGameObjectRegistryProgress>? progress)
+    private async Task BuildAsync(CancellationToken token,IProgress<SceneGameObjectRegistryProgress>? progress,bool includeSceneRoots)
     {
         var groupRows=snapshot.Records.Where(r=>r.Type==GameObjectRegistryReader.GroupType).ToArray();
         var collectionRows=snapshot.Records.Where(r=>r.Type==GameObjectRegistryReader.CollectionType).ToArray();
@@ -134,9 +143,12 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
         }
         graph=new(Revision,groups,collections,groupsComplete,
             negativeCoverageComplete?unqualifiedGuidCandidates:null,collectionsComplete,duplicateGroups,duplicateCollections);
-        var catalogIds=groups.SelectMany(g=>g.Objects).Select(o=>o.Catalog?.CatalogId).OfType<uint>().ToHashSet();
-        progress?.Report(new("Linking scene roots",0,0));
-        await BindSceneRootsAsync(catalogIds,resolver,token).ConfigureAwait(false);
+        if(includeSceneRoots)
+        {
+            var catalogIds=groups.SelectMany(g=>g.Objects).Select(o=>o.Catalog?.CatalogId).OfType<uint>().ToHashSet();
+            progress?.Report(new("Linking scene roots",0,0));
+            await BindSceneRootsAsync(catalogIds,resolver,token).ConfigureAwait(false);
+        }
         EnsureCurrent(snapshot);token.ThrowIfCancellationRequested();
 
         void MarkUnqualified(byte[]? raw,ResourceIdentity identity,SourceExtent? source,
@@ -235,6 +247,18 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
             }
             catch(InvalidDataException e){Note($"Catalog {row.Ordinal}: {e.Message}");}
         }
+    }
+
+    /// <summary>Reuse this registry for a bounded selection. No new registry search.</summary>
+    public async Task<MovieConditionInspection> ReadConditionsAsync(ResourceIdentity script,string scriptSha256,
+        IReadOnlyList<int> actionOffsets,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        EnsureCurrent(snapshot);
+        var result=await MovieConditionInspection.ReadAsync(snapshot,Revision,script,scriptSha256,actionOffsets,
+            budget,graph!,token).ConfigureAwait(false);
+        try { token.ThrowIfCancellationRequested();EnsureCurrent(snapshot);return result; }
+        catch { result.Dispose();throw; }
     }
 
     /// <summary>Resolve a qualified caller's stored alias target only within this exact revision, never by name.</summary>

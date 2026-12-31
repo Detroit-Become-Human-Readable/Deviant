@@ -32,6 +32,9 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly CheckBox solidActors;
     private readonly CheckBox nativeMaterials;
     private readonly Button levelView;
+    private readonly CheckBox storedShot;
+    private readonly TextBlock shotStatus;
+    private CinematicTimelinePreview.StoredFrame? publishedShotFrame;
     private CinematicPreviewFraming? framing;
     private readonly TextBlock materialStatus;
     private readonly Border materialHost;
@@ -145,6 +148,10 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         levelView=new Button{Content="Level and fit",Margin=new Thickness(8,0,0,0),Visibility=Visibility.Collapsed,
             ToolTip="Reset the preview camera and follow the whole group. Orbit or zoom to adjust the view manually."};
         actions.Children.Add(levelView);
+        storedShot=new CheckBox{Content="Stored camera (nominal)",Margin=new Thickness(10,0,0,0),
+            VerticalAlignment=VerticalAlignment.Center,IsEnabled=false,Visibility=Visibility.Collapsed,
+            ToolTip="Follow one absolute primary shot in script space. Unsupported shots return to level framing. Orbit or zoom to leave camera playback."};
+        actions.Children.Add(storedShot);
         var options=new WrapPanel();footer.Children.Add(options);
         experimental=new CheckBox{Content="Experimental joint-only overlap preview",Visibility=sequence.HasExperimentalOverlapCandidate?Visibility.Visible:Visibility.Collapsed,IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,16,4),ToolTip="Offline reference-local approximation; independent scalar values, native layer blending and world placement are not rendered."};options.Children.Add(experimental);
         storedRoot=new CheckBox{Content="Show stored root motion (isolated)",IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,0,4),
@@ -174,6 +181,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
         System.Windows.Automation.AutomationProperties.SetName(detailScroll,"Playback details");
         footer.Children.Add(detailScroll);
+        shotStatus=new TextBlock{Visibility=Visibility.Collapsed,TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold};
+        details.Children.Add(shotStatus);
         status=new TextBlock{Text="Preparing exact actor poses…",TextWrapping=TextWrapping.Wrap};details.Children.Add(status);
         details.Children.Add(materialStatus);
         coverageStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)};details.Children.Add(coverageStatus);
@@ -189,6 +198,9 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             tileShields[i]=new Border{Child=tileReasons[i],Visibility=Visibility.Visible};tileShields[i].SetResourceReference(Border.BackgroundProperty,"WindowBackground");tileGrid.Children.Add(tileShields[i]);tile.Children.Add(tileGrid);
         }
         rigCanvas=new CinematicRigCanvas(actors.Select(a=>a.Label)){Visibility=Visibility.Collapsed};
+        storedShot.Checked+=(_,_)=>ApplyCamera();
+        storedShot.Unchecked+=(_,_)=>ApplyCamera();
+        rigCanvas.ManualViewRequested+=()=>storedShot.IsChecked=false;
         levelView.Click+=(_,_)=>{
             rigCanvas.ResetView();
             if(materialView is {} view)framing?.Reset(view);
@@ -207,6 +219,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             controller.Pause();
             bool enabled=sharedRig.IsChecked==true;
             levelView.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
+            storedShot.Visibility=shotStatus.Visibility=levelView.Visibility;
+            if(!enabled)storedShot.IsChecked=false;
             materialRefusal=null;
             solidActors.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
             nativeMaterials.Visibility=enabled&&solidActors.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
@@ -342,6 +356,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
                 checkCoverage.Content="Check animation coverage";
                 nativeMaterials.IsEnabled=solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=!sourceInvalid;
                 experimental.IsEnabled=storedRoot.IsEnabled=!sourceInvalid&&sharedRig.IsChecked!=true;
+                ApplyCamera();
             }
         }
     }
@@ -392,9 +407,15 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             await view.LoadSnapshotAsync(materialScene.Snapshot,token);
             var fit=framing=new CinematicPreviewFraming();
             view.SizeChanged+=(_,_)=>fit.Fit(view);
-            view.Viewport.PreviewMouseDown+=(_,_)=>fit.TakeControl();
-            view.Viewport.PreviewMouseWheel+=(_,_)=>fit.TakeControl();
-            view.Viewport.PreviewKeyDown+=(_,_)=>fit.TakeControl();
+            void Manual()
+            {
+                if(!ReferenceEquals(materialView,view))return;
+                storedShot.IsChecked=false;
+                fit.TakeControl();
+            }
+            view.Viewport.PreviewMouseDown+=(_,_)=>Manual();
+            view.Viewport.PreviewMouseWheel+=(_,_)=>Manual();
+            view.Viewport.PreviewKeyDown+=(_,_)=>Manual();
             materialReady=true;
         }
         materialHost.Visibility=Visibility.Visible;
@@ -523,7 +544,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         PublishedRootMotionRefusals=frame.Slots.Select(s=>s?.Pose.StoredRootMotionRefusal).ToArray();
         status.Text=$"Stored cutscene {frame.TimelineSeconds:0.###} / {sequence.KnownEnd:0.###} s | "+
             (rigReason??string.Join(" | ",Enumerable.Range(0,viewports.Length).Select(i=>$"{actors[i].Label}: {ActorStatus(i)}")))+StoredStatus(frame.Stored);
-        camera.Text=frame.Stored?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
+        publishedShotFrame=frame.Stored;
+        ApplyCamera();
         if(coverageSession is not null&&shownAlternateCount!=coverageSession.VerifiedAlternateActionCount)RefreshCoverage();
         LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;
         string ActorStatus(int index)
@@ -537,8 +559,27 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         }
         async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
     }
+    private void ApplyCamera()
+    {
+        var stored=publishedShotFrame;
+        var pose=stored?.CameraPose;
+        bool shared=sharedRig.IsChecked==true && PublishedRigLayout!=null;
+        bool eligible=shared && pose is { RequiresTarget:false, ScriptView:not null } &&
+            pose.TimelineSeconds==PublishedTimelineSeconds && stored!.TimelineSeconds==pose.TimelineSeconds;
+        storedShot.IsEnabled=eligible && !sourceInvalid && !CoverageCheckActive;
+        var shot=eligible && storedShot.IsChecked==true ? new CinematicShotView(pose!) : null;
+        rigCanvas.SetShot(materialView==null ? shot : null);
+        if(materialView is {} view)framing?.SetShot(view,shot);
+        shotStatus.Text=!shared ? "Stored camera needs a shared actor pose." :
+            !eligible ? (storedShot.IsChecked==true?"Level view. ":"Stored camera unavailable. ")+(stored?.CameraIssue??"No matching shot sample.") :
+            shot!=null ? "Following the stored primary shot in script space. Runtime effects and framing are unverified." :
+            "Stored primary shot available.";
+        camera.Text=stored?.Camera?.Describe(shot!=null)??"Stored camera values unavailable for this shot/time.";
+    }
+
     private void ClearPublication()
     {
+        publishedShotFrame=null;
         PublishedRigLayout=null;
         PublishedRootMotionSources=[];PublishedRootMotionRefusals=[];
         PublishedExperimentalSources=[];PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;
@@ -560,7 +601,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             nativeMaterials.IsEnabled=solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;
         }
         LastFailure=e.Message;pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";
-        status.Text=e.Message;camera.Text="Camera values unavailable.";ClearPublication();
+        status.Text=e.Message;camera.Text="Camera values unavailable.";ClearPublication();ApplyCamera();
     }
     public async ValueTask DisposeAsync()
     {

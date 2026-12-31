@@ -9,9 +9,18 @@ namespace Deviant.Browser;
 /// <summary>A bounded, exact stored list's nominal timeline, not runtime scene placement or playback.</summary>
 public sealed class CinematicTimelinePreview : IDisposable
 {
-    public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker,StoredCameraProfile? Camera=null);
+    public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker,StoredCameraProfile? Camera=null)
+    {
+        internal MovieCameraTrack? Primary { get; init; }
+        internal bool CameraModifier { get; init; }
+    }
     public sealed record Frame(double TimelineSeconds, float SourceSeconds, int ActorOccurrence, string Shot, string Markers,StoredCameraSample? Camera);
-    public sealed record StoredFrame(double TimelineSeconds,string Shot,string Markers,StoredCameraSample? Camera);
+    public sealed record StoredFrame(double TimelineSeconds,string Shot,string Markers,StoredCameraSample? Camera)
+    {
+        public MovieCameraFrame? CameraPose { get; internal init; }
+        public string? CameraIssue { get; internal init; }
+    }
+    private bool unknownCameraClock;
     private readonly IReadOnlyList<Track> tracks;
     private IDisposable? retention;
     private IDisposable? cameraRetention;
@@ -46,8 +55,19 @@ public sealed class CinematicTimelinePreview : IDisposable
         if(!doc.Complete||doc.ListEnd!=entry.ListEnd||doc.ListSha256!=entry.ListSha256||doc.DeclaredActionCount!=entry.DeclaredActions||doc.Actions.Count!=entry.QualifiedActions)
             throw new InvalidDataException("Stored list proof changed.");
         var exact=doc.Actions.SingleOrDefault(a=>a.StartOffset==actor.ActionStart&&a.EndOffset==actor.ActionEnd&&Hash(a.EncodedAction.Span)==actor.ActionSha256)??throw new InvalidDataException("Exact actor action unavailable.");
-        var tracks=doc.Actions.Where(a=>a.PhysicalTiming is {StartSeconds:not null,EndSeconds:not null}&&a.PhysicalTiming.EndSeconds>=a.PhysicalTiming.StartSeconds)
-            .Select(a=>new Track(a.Index,Label(a),a.PhysicalTiming.StartSeconds!.Value,a.PhysicalTiming.EndSeconds!.Value,a.Shot is not null,a.InvokeFxEvent is not null||a.CameraSystemEvent is not null||a.ScriptTop is not null||a.ScriptCondition is not null||a.TimeControl is not null||a.SoundControl is not null)).ToArray();
+        return Project(doc, exact, entry.DisplayName, budget, token);
+    }
+
+    private static CinematicTimelinePreview Project(MovieTimelineDocument doc, MovieTimelineAction exact, string name,
+        AssetMemoryBudget budget, CancellationToken token)
+    {
+        if(!doc.Complete || doc.Actions.Count > 512) throw new InvalidDataException("Incomplete camera timeline.");
+        static bool Modifier(MovieTimelineAction a) => a.CameraQuake is not null || a.CameraSmoothing is not null ||
+            a.CameraSystemEvent is not null || a.TimeControl is not null;
+        static bool Timed(MovieTimelineAction a) => a.PhysicalTiming is {StartSeconds: { } start, EndSeconds: { } end} && end>=start;
+        var tracks=doc.Actions.Where(Timed)
+            .Select(a=>new Track(a.Index,Label(a),a.PhysicalTiming.StartSeconds!.Value,a.PhysicalTiming.EndSeconds!.Value,a.Shot is not null,a.InvokeFxEvent is not null||a.CameraSystemEvent is not null||a.ScriptTop is not null||a.ScriptCondition is not null||a.TimeControl is not null||a.SoundControl is not null)
+            {CameraModifier=Modifier(a)}).ToArray();
         token.ThrowIfCancellationRequested();
         var retained=budget.Reserve(checked(4096+tracks.Length*1024L),"compact shared cutscene timeline");
         IDisposable? cameraRetained=null;
@@ -60,12 +80,19 @@ public sealed class CinematicTimelinePreview : IDisposable
             foreach(var action in eligible){token.ThrowIfCancellationRequested();keys=checked(keys+StoredCameraProfile.CountKeys(action));if(keys>maximumCameraKeys)break;}
             if(keys<=maximumCameraKeys&&keys>0)
             {
-                try{cameraRetained=budget.Reserve(checked(4096L+eligible.Length*4096L+keys*64L),"optional stored camera curves");}
+                // The inspector can show partial channels. Playback independently requires a complete primary track.
+                try{cameraRetained=budget.Reserve(checked(4096L+eligible.Length*8192L+keys*128L),"optional stored camera curves");}
                 catch(ArchiveException error) when(error.Code=="AssetMemoryLimit"){ }
                 if(cameraRetained is not null)
                 {
-                    var profiles=eligible.ToDictionary(a=>a.Index,a=>StoredCameraProfile.Create(a,maximumCameraKeys,token));
-                    for(int i=0;i<tracks.Length;i++)if(profiles.TryGetValue(tracks[i].Index,out var profile))tracks[i]=tracks[i] with{Camera=profile};
+                    var actions=eligible.ToDictionary(a=>a.Index);
+                    for(int i=0;i<tracks.Length;i++)
+                        if(actions.TryGetValue(tracks[i].Index,out var action))
+                            tracks[i]=tracks[i] with
+                            {
+                                Camera=StoredCameraProfile.Create(action,maximumCameraKeys,token),
+                                Primary=MovieCameraTrack.Create(action,token)
+                            };
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -73,7 +100,10 @@ public sealed class CinematicTimelinePreview : IDisposable
             // Known finite authored extents only, not a proof of total runtime movie duration.
             var bounds=tracks.SelectMany(t=>new[]{t.Start,t.End}).ToArray();
             if(bounds.Length==0)throw new InvalidDataException("Known stored timeline extent unavailable.");
-            return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained,cameraRetained,bounds.Min(),bounds.Max(),clocks.Count(c=>c.EndSeconds is null));
+            return new(name,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained,cameraRetained,bounds.Min(),bounds.Max(),clocks.Count(c=>c.EndSeconds is null))
+            {
+                unknownCameraClock=doc.Actions.Any(a=>(a.Shot is not null || Modifier(a)) && !Timed(a))
+            };
         }
         catch{cameraRetained?.Dispose();retained.Dispose();throw;}
 
@@ -96,7 +126,17 @@ public sealed class CinematicTimelinePreview : IDisposable
         var shots=tracks.Where(a=>a.IsShot&&a.Start<=t&&t<a.End).Take(2).ToArray();
         var markers=tracks.Where(a=>a.IsMarker&&a.Index!=ActorOccurrence&&a.Start<=t&&(t<a.End||a.Start==a.End&&a.Start==t)).Take(8)
             .Select(a=>$"{a.Label} ({a.Start:0.###}-{a.End:0.###} s)");
-        return new(t,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers),shots.Length==1?shots[0].Camera?.Sample(t):null);
+        string? issue=unknownCameraClock ? "Unresolved shot or modifier timing." :
+            shots.Length==0 ? "No active shot." :
+            shots.Length!=1 ? "Overlapping shots." :
+            shots[0].Primary is null ? "No complete supported primary shot." :
+            shots[0].Primary!.RelativeTargetKey!=0 ? "Unresolved camera target." :
+            tracks.Any(a=>a.CameraModifier && a.Start<=t && (t<a.End || a.Start==a.End && t==a.Start))
+                ? "Unsupported camera or time modifier." : null;
+        var pose=issue is null ? shots[0].Primary!.Sample(t) : null;
+        if(pose is null) issue??="Invalid camera sample.";
+        return new(t,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers),shots.Length==1?shots[0].Camera?.Sample(t):null)
+            {CameraPose=pose,CameraIssue=issue};
     }
     private static string Safe(string? s,string fallback)=>string.IsNullOrWhiteSpace(s)||s.Any(char.IsControl)?fallback:s.Length>128?s[..128]:s;
     private static string Label(MovieTimelineAction a)=>a.Shot is {} shot
@@ -147,10 +187,12 @@ public sealed class StoredCameraProfile
 public sealed record StoredCameraValue(string Channel,double? Value,bool EndpointHeld);
 public sealed record StoredCameraSample(double LocalSeconds,bool RelativeTarget,IReadOnlyList<StoredCameraValue> Values)
 {
-    public string Describe()
+    public string Describe(bool applied=false)
     {
         string Value(int i)=>Values[i].Value is {} v?v.ToString("0.###",CultureInfo.InvariantCulture)+(Values[i].EndpointHeld?" (endpoint held)":""):"unavailable";
         return $"Stored camera time: {LocalSeconds:0.###} s\nPosition XYZ (raw units): {Value(0)}, {Value(1)}, {Value(2)}\nRotation XYZ (degrees): {Value(3)}, {Value(4)}, {Value(5)}\nFOV (degrees): {Value(6)}\n"+
-            (RelativeTarget?"Target-relative camera; target unresolved. ":"No stored relative target. ")+"Scene placement, runtime choices and reverse/loop are unresolved; viewport unchanged.";
+            (RelativeTarget?"Target-relative camera; target unresolved. ":"No stored relative target. ")+
+            (applied?"Nominal primary shot in script space. In-game camera and placement are unverified.":
+                "Scene placement, runtime choices and reverse/loop are unresolved; viewport unchanged.");
     }
 }

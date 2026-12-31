@@ -9,6 +9,7 @@ internal sealed class CinematicPreviewFraming
 {
     private Vector3 center, size, initialSize;
     private bool manual;
+    private CinematicShotView? shot;
 
     public void TakeControl() => manual = true;
 
@@ -40,11 +41,20 @@ internal sealed class CinematicPreviewFraming
         if (!float.IsFinite(size.LengthSquared()) || !float.IsFinite(center.LengthSquared()) || size == Vector3.Zero)
             throw new InvalidDataException("Invalid shared pose bounds.");
         if (initialSize == Vector3.Zero) initialSize = size;
+        if (shot is null) Fit(view);
+    }
+
+    public void SetShot(AssetViewport view, CinematicShotView? value)
+    {
+        if (shot is null && value is null) return;
+        shot = value;
+        manual = false;
         Fit(view);
     }
 
     public void Reset(AssetViewport view)
     {
+        shot = null;
         manual = false;
         Fit(view);
     }
@@ -54,6 +64,19 @@ internal sealed class CinematicPreviewFraming
         if (manual || initialSize == Vector3.Zero) return;
         double width = view.ActualWidth > 0 ? view.ActualWidth : 960;
         double height = view.ActualHeight > 0 ? view.ActualHeight : 540;
+        if (shot != null)
+        {
+            // HelixToolkit.SharpDX expects vertical FOV, unlike WPF's PerspectiveCamera.
+            if (view.Viewport.Camera is not PerspectiveCamera perspective)
+                view.Viewport.Camera = perspective = new PerspectiveCamera();
+            perspective.Position = shot.Position;
+            perspective.LookDirection = shot.Forward;
+            perspective.UpDirection = shot.Up;
+            perspective.FieldOfView = shot.VerticalDegrees(width / height);
+            perspective.NearPlaneDistance = CinematicShotView.Near;
+            perspective.FarPlaneDistance = CinematicShotView.Far;
+            return;
+        }
         // Reserve space for the viewport toolbar. Keep scale steady through small pose changes.
         double inset = Math.Min(height * .26, width < 680 ? 80 : 50);
         var extent = Vector3.Max(initialSize * 1.18f, size * 1.06f);

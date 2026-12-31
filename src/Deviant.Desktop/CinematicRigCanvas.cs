@@ -30,6 +30,9 @@ public sealed class CinematicRigCanvas : Grid
     private readonly Overlay overlay;
     private readonly ModelVisual3D actors=new();
     private readonly OrthographicCamera lens=new();
+    private readonly PerspectiveCamera perspective=new();
+    private CinematicShotView? shot;
+    internal event Action? ManualViewRequested;
     private readonly Viewport3D viewport=new(){IsHitTestVisible=false,Visibility=Visibility.Collapsed};
     private sealed class Overlay(CinematicRigCanvas owner):FrameworkElement
     {
@@ -76,9 +79,31 @@ public sealed class CinematicRigCanvas : Grid
             e.Handled=true;
         };
     }
-    private void Orbit(double dx,double dy){yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
-    private void Zoom(double factor){zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
-    internal void ResetView(){yaw=pitch=0;zoom=1;Refresh();}
+    private void Orbit(double dx,double dy){ManualViewRequested?.Invoke();yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
+    private void Zoom(double factor){ManualViewRequested?.Invoke();zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
+    internal void ResetView(){ManualViewRequested?.Invoke();yaw=pitch=0;zoom=1;Refresh();}
+
+    internal void SetShot(CinematicShotView? value)
+    {
+        if(shot is null && value is null)return;
+        shot=value;
+        if(value==null)
+        {
+            yaw=pitch=0;zoom=1;
+            viewport.Camera=lens;
+        }
+        else
+        {
+            perspective.Position=value.Position;
+            perspective.LookDirection=value.Forward;
+            perspective.UpDirection=value.Up;
+            perspective.FieldOfView=value.HorizontalDegrees;
+            perspective.NearPlaneDistance=CinematicShotView.Near;
+            perspective.FarPlaneDistance=CinematicShotView.Far;
+            viewport.Camera=perspective;
+        }
+        Refresh();
+    }
 
     public void Present(CinematicRigLayout? value,string? reason=null,CinematicMeshFrame? mesh=null)
     {
@@ -149,17 +174,20 @@ public sealed class CinematicRigCanvas : Grid
         var anchor=current.Address.Translation;
         var camera=CameraRotation;
         double scale=PixelsPerUnit;
-        Point Project(Vector3 position)
+        Point? Project(Vector3 position)
         {
+            if(shot!=null)return shot.Project(position,w,h);
             var view=Vector3.TransformNormal(position-center,camera);
-            return new(w*.5+view.X*scale,h*.5-view.Y*scale);
+            return new Point(w*.5+view.X*scale,h*.5-view.Y*scale);
         }
-        var origin=Project(anchor);
-        var reference=new Pen(Muted,1.5);
-        dc.DrawLine(reference,new(origin.X-8,origin.Y),new(origin.X+8,origin.Y));
-        dc.DrawLine(reference,new(origin.X,origin.Y-8),new(origin.X,origin.Y+8));
-        dc.DrawEllipse(null,reference,origin,5,5);
-        Text("Script address",Muted,origin.X+12,origin.Y+4,128);
+        if(Project(anchor) is {} origin)
+        {
+            var reference=new Pen(Muted,1.5);
+            dc.DrawLine(reference,new(origin.X-8,origin.Y),new(origin.X+8,origin.Y));
+            dc.DrawLine(reference,new(origin.X,origin.Y-8),new(origin.X,origin.Y+8));
+            dc.DrawEllipse(null,reference,origin,5,5);
+            Text("Script address",Muted,origin.X+12,origin.Y+4,128);
+        }
         for(int i=0;i<current.Poses.Count;i++)
         {
             var actor=current.Poses[i];var brush=ColorsByActor[i];
@@ -171,15 +199,17 @@ public sealed class CinematicRigCanvas : Grid
                     foreach(var joint in actor.Hierarchy)
                     {
                         if(joint.ParentOrdinal is not int parent)continue;
-                        lines.BeginFigure(Project(actor.Joints[parent]),false,false);
-                        lines.LineTo(Project(actor.Joints[joint.NodeOrdinal]),true,false);
+                        if(Project(actor.Joints[parent]) is not {} from ||
+                           Project(actor.Joints[joint.NodeOrdinal]) is not {} to)continue;
+                        lines.BeginFigure(from,false,false);
+                        lines.LineTo(to,true,false);
                     }
                 }
                 skeleton.Freeze();dc.DrawGeometry(null,new Pen(brush,1.65),skeleton);
             }
             // Nested rings keep coincident owner tracks visible without moving any actor.
-            var root=Project(actor.Owner.Translation);
-            dc.DrawEllipse(null,new Pen(brush,2),root,4+i*3,4+i*3);
+            if(Project(actor.Owner.Translation) is {} root)
+                dc.DrawEllipse(null,new Pen(brush,2),root,4+i*3,4+i*3);
             double column=w/labels.Length;
             Text($"{i+1}   {labels[i]}   ·   root {actor.Owner.Translation.X:0.###}, {actor.Owner.Translation.Y:0.###}, {actor.Owner.Translation.Z:0.###}",
                 brush,14+i*column,10,column-22,14);

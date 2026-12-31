@@ -2,6 +2,7 @@ using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Formats.Narrative;
+if(args is ["--pinned-conditions",var conditionIndex]){await PinnedConditionChecks.Run(conditionIndex);return;}
 if(args.Length>=2&&args[1]=="--rigid-broom-segment"){await RigidItemProbe.RunSegment(args[0]);return;}
 if(args.Length>=2&&args[1]=="--rigid-broom")
 {

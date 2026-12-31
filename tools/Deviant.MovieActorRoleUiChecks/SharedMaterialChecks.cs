@@ -16,7 +16,7 @@ using Model=HelixToolkit.Wpf.SharpDX.InstancingMeshGeometryModel3D;
 
 partial class Program
 {
-    sealed class MaterialFixture:ICutscenePreviewSource,ICinematicRigLayoutSource,IDisposable
+    sealed partial class MaterialFixture:ICutscenePreviewSource,ICinematicRigLayoutSource,IDisposable
     {
         public string Name=>"Stored material check";
         public List<CutscenePreviewActor> Actors {get;}=[];
@@ -44,7 +44,8 @@ partial class Program
             {
                 for(int i=0;i<slots.Length;i++)(slots[i],inputs[i])=Samplers[i](Start+elapsed,inPlace,token);
                 current=inputs;
-                return Task.FromResult<ICutscenePreviewFrame>(new DirectedFrame(Start+elapsed,slots));
+                return Task.FromResult<ICutscenePreviewFrame>(new CameraFixtureFrame(
+                    new DirectedFrame(Start+elapsed,slots),CameraTimeline?.SampleStored(Start+elapsed)));
             }
             catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
         }
@@ -263,10 +264,13 @@ partial class Program
                         !models.Select(m=>m.Material).Zip(originals).All(p=>ReferenceEquals(p.First,p.Second))||bytes()!=started)
                         throw new InvalidDataException("Backward pose, material lifetime, render target or archive I/O changed.");
                     Console.WriteLine($"PASS native preparation, {changed}/{models.Length} moving parts, {comparisons} vertex checks (max {maximumError:R}), same materials across tiles and seeks. {window.MaterialStatus} GPU tracked {service.GpuBytes}, startup reads {started-before}.");
+                    await CheckCameraPublication(window,render,Capture,original,token);
+                    if(bytes()!=started)throw new InvalidDataException("Camera playback caused archive reads.");
                 }
                 finally{host.EndD3D();}
                 await Toggle(window.NativeMaterialsCheckBox,false);
                 if(window.PublishedMeshVertices!=133786||view.HasVisibleGeometry)throw new InvalidDataException("Material switch-off did not restore colors.");
+                await CheckMeshCamera(window);
             }
             if(budget.UsedBytes!=cpu)throw new InvalidDataException($"Material view leaked {budget.UsedBytes-cpu} bytes.");
         }
@@ -307,6 +311,13 @@ partial class Program
             var bytes=await pin.Session.ReadAsync(Id(232613),0,102333,token);
             var doc=new MovieTimelineReader().DecodePrefix(4288,bytes,16919,60241,token);
             if(!doc.Complete||doc.ListSha256!="4983157d7a07eec34cedf84a10d2a209addd108df5a80c47503527d3d1a69dd6")throw new InvalidDataException("List revision changed.");
+            var second=await pin.Session.ReadAsync(Id(39431),0,44650,token);
+            if(RootHash(second)!="fdd8f5996979f20eab6c3df157e5659b86898ed84ea0d2e164ab0cd1542e67ea")
+                throw new InvalidDataException("Second camera control changed.");
+            var cameraOnly=new MovieTimelineReader().DecodePrefix(4288,bytes,60334,61075,token);
+            if(!cameraOnly.Complete||cameraOnly.ListSha256!="4446afb3ea83d183b1a321be3f4128005df6e1a8f623433abe2c1147ebbd39cc")
+                throw new InvalidDataException("Absolute camera control changed.");
+            fixture.PrepareCameraChecks(doc,cameraOnly,new MovieTimelineReader().DecodeActionFromSnapshot(4288,second,3699,token),budget,token);
             var proof=MovieAddressEvidenceReader.Read(bytes,row,Id(232613),rev,
                 new(row.VolumeName,row.Offset,row.StoredSize,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
                 [58598,59320,59679],token);

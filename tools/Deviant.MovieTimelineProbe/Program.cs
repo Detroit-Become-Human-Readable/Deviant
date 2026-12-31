@@ -486,6 +486,7 @@ try{MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,0)),new Cance
 try{linear.Sample(1,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled sample");}
 MovieAddressChecks.Synthetic(action,Check);
 MovieAddressChecks.SyntheticCamera(shotAction,Check);
+MovieAddressChecks.SyntheticConditions(reader.Decode(4288,conditionFixture,0).Actions.Single(),Check);
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 if(args is ["--pinned-cameras",var cameraDirectory])

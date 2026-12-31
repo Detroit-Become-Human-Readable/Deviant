@@ -23,15 +23,46 @@ public static class MovieAddressEvidenceReader
         SourceRevision revision, SourceExtent source, IReadOnlyList<int> animationOffsets,
         CancellationToken token = default)
     {
+        ArgumentNullException.ThrowIfNull(animationOffsets);
+        token.ThrowIfCancellationRequested();
+        if (animationOffsets.Count is < 1 or > MaximumActions)
+            throw new InvalidDataException("Selected animation count outside address inspection limit.");
+        var (body, trailer, references, resolver) = OpenScript(script, row, identity, revision, source, token);
+        uint Word(int at) => BinaryPrimitives.ReadUInt32LittleEndian(script.AsSpan(at));
+        var timeline = new MovieTimelineReader();
+        var targets = new Dictionary<ulong, MovieRelativeTarget>();
+        var actions = new List<MovieActionAddress>();
+        int previousEnd = body;
+        foreach (int start in animationOffsets.Order())
+        {
+            token.ThrowIfCancellationRequested();
+            if (start < previousEnd || start > trailer - 8 || Word(start) != 0xFBA || Word(start + 4) != 6)
+                throw new InvalidDataException("Overlapping or invalid animation action location.");
+            var action = timeline.DecodeActionFromSnapshot(row.Type, script, start, token);
+            if (action.EndOffset > trailer || action.AnimationReference is not { Type: 2033, Id: > 0 } clip ||
+                references.GetValueOrDefault(clip) != 1 || action.StoredAliasKeys is not { } keys ||
+                action.StoredAliasKeysOffset is not int at)
+                throw new InvalidDataException("Unqualified animation action or clip reference.");
+            previousEnd = action.EndOffset;
+            if (!targets.TryGetValue(keys.Secondary, out var target))
+                targets.Add(keys.Secondary, target = resolver.Resolve(keys.Secondary));
+            actions.Add(new(start, previousEnd, Hash(action.EncodedAction.Span), clip, keys, at, target));
+        }
+        token.ThrowIfCancellationRequested();
+        return new(identity, row.Id, revision, source, trailer, Hash(script.AsSpan(trailer)), actions.AsReadOnly());
+    }
+
+    // A script's alias and object namespaces are shared by multiple kinds of action.
+    internal static (int Body, int Trailer, Dictionary<MovieTypedReference,int> References, Resolver Objects)
+        OpenScript(byte[] script, ResourceRecord row, ResourceIdentity identity, SourceRevision revision,
+            SourceExtent source, CancellationToken token)
+    {
         ArgumentNullException.ThrowIfNull(script);
         ArgumentNullException.ThrowIfNull(row);
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(revision);
         ArgumentNullException.ThrowIfNull(source);
-        ArgumentNullException.ThrowIfNull(animationOffsets);
         token.ThrowIfCancellationRequested();
-        if (animationOffsets.Count is < 1 or > MaximumActions)
-            throw new InvalidDataException("Selected animation count outside address inspection limit.");
         if (row.Type != MovieTimelineReader.ScriptResourceType || row.Validity != ResourceValidity.Valid ||
             row.Offset < 0 || row.Offset > long.MaxValue - script.Length || string.IsNullOrWhiteSpace(row.VolumeName) ||
             row.Ordinal < 0 || row.Ordinal != identity.Ordinal || identity.MemberPath != null ||
@@ -76,38 +107,17 @@ public static class MovieAddressEvidenceReader
                 MaximumRetainedBytes: MaximumPropertyBytes), token);
         if (decoded.Value is not { } doc || doc.ConsumedExtent.Length != length)
             throw new InvalidDataException("Incomplete movie address property tree.");
-        var resolver = new Resolver(doc, token);
-        var timeline = new MovieTimelineReader();
-        var targets = new Dictionary<ulong, MovieRelativeTarget>();
-        var actions = new List<MovieActionAddress>();
-        int previousEnd = body;
-        foreach (int start in animationOffsets.Order())
-        {
-            token.ThrowIfCancellationRequested();
-            if (start < previousEnd || start > trailer - 8 || Word(start) != 0xFBA || Word(start + 4) != 6)
-                throw new InvalidDataException("Overlapping or invalid animation action location.");
-            var action = timeline.DecodeActionFromSnapshot(row.Type, script, start, token);
-            if (action.EndOffset > trailer || action.AnimationReference is not { Type: 2033, Id: > 0 } clip ||
-                references.GetValueOrDefault(clip) != 1 || action.StoredAliasKeys is not { } keys ||
-                action.StoredAliasKeysOffset is not int at)
-                throw new InvalidDataException("Unqualified animation action or clip reference.");
-            previousEnd = action.EndOffset;
-            if (!targets.TryGetValue(keys.Secondary, out var target))
-                targets.Add(keys.Secondary, target = resolver.Resolve(keys.Secondary));
-            actions.Add(new(start, previousEnd, Hash(action.EncodedAction.Span), clip, keys, at, target));
-        }
-        token.ThrowIfCancellationRequested();
-        return new(identity, row.Id, revision, source, trailer, Hash(script.AsSpan(trailer)), actions.AsReadOnly());
+        return (body, trailer, references, new Resolver(doc, token));
     }
 
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private sealed class Refusal(Kind kind, string reason) : Exception(reason)
+    internal sealed class Refusal(Kind kind, string reason) : Exception(reason)
     {
         internal Kind Kind { get; } = kind;
     }
 
-    private sealed class Resolver
+    internal sealed class Resolver
     {
         private const uint GuidField = 0x4EBF4, Parent = 0xC5D8374, Label = 0x5278BC, Components = 0x76023F3,
             Attributes = 0x8FD4173, Properties = 0x6CCD6A3, Marker = 0x4F8E898, TypeHash = 0x69ED58,
@@ -139,7 +149,10 @@ public static class MovieAddressEvidenceReader
             catch (Refusal error) { throw new InvalidDataException(error.Message, error); }
         }
 
-        public MovieRelativeTarget Resolve(ulong key)
+        internal Node? ObjectByGuid(ulong key) => duplicates.Contains(key)
+            ? throw Ambiguous("Repeated target GUID in root Objects.") : objects.GetValueOrDefault(key);
+
+        public MovieRelativeTarget Resolve(ulong key, bool resolveAddress = true)
         {
             if (key == 0) return new(Kind.Null, "No stored RelativeTo key.");
             long? aliasOffset = null;
@@ -169,6 +182,8 @@ public static class MovieAddressEvidenceReader
                     throw new Refusal(Kind.NonLocalContext, "Target context is not explicitly local.");
                 ulong id = target.ObjectId.Value;
                 if (duplicates.Contains(id)) throw Ambiguous("Repeated target GUID in root Objects.");
+                if (!resolveAddress)
+                    return new(direct ? Kind.DirectObject : Kind.FallbackObject, null, aliasOffset, primary, fallback, slot);
                 if (!addresses.TryGetValue(id, out var address))
                     addresses.Add(id, address = objects.TryGetValue(id, out var obj) ? Address(obj) : null);
                 if (address is null)
@@ -249,17 +264,17 @@ public static class MovieAddressEvidenceReader
             return new(value, encoding, bits, extent.Offset);
         }
 
-        private ulong GuidOf(Node obj) => Required(obj, GuidField) is
+        internal ulong GuidOf(Node obj) => Required(obj, GuidField) is
             { Kind: Tag.SignedInteger, RawValueBytes.Length: 8, NumericBits: > 0 } id
                 ? id.NumericBits.Value : throw Malformed("Missing full-width root object GUID.");
 
-        private static ulong Integer(Node node) => node is { Kind: Tag.SignedInteger, SignedIntegerValue: { } n }
+        internal static ulong Integer(Node node) => node is { Kind: Tag.SignedInteger, SignedIntegerValue: { } n }
             ? unchecked((ulong)n) : throw Malformed("Expected integer reference field.");
 
-        private Node Match(Node list, uint marker, uint? type = null) =>
+        internal Node Match(Node list, uint marker, uint? type = null) =>
             Find(list, marker, type) ?? throw Malformed($"Missing descriptor {marker:X8}.");
 
-        private Node? Find(Node list, uint marker, uint? type = null)
+        internal Node? Find(Node list, uint marker, uint? type = null)
         {
             Node? found = null;
             foreach (var obj in Members(list))
@@ -273,7 +288,7 @@ public static class MovieAddressEvidenceReader
             return found;
         }
 
-        private IEnumerable<Node> Members(Node list)
+        internal IEnumerable<Node> Members(Node list)
         {
             if (list.Kind != Tag.Array) throw Malformed("Expected typed object array.");
             foreach (var child in children[list.NodeId])
@@ -285,10 +300,10 @@ public static class MovieAddressEvidenceReader
             }
         }
 
-        private Node Required(Node parent, uint hash) =>
+        internal Node Required(Node parent, uint hash) =>
             Optional(parent, hash) ?? throw Malformed($"Missing field {hash:X8}.");
 
-        private Node? Optional(Node parent, uint hash)
+        internal Node? Optional(Node parent, uint hash)
         {
             var fields = children[parent.NodeId].Where(n => n.PropertyNameHash == hash).Take(2).ToArray();
             if (fields.Length > 1 || fields is [{ IsAliased: true }]) throw Ambiguous($"Ambiguous field {hash:X8}.");
