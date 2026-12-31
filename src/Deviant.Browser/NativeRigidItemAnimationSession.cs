@@ -54,6 +54,9 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         if(!index.Rows.Any(r=>ReferenceEquals(r,action))||!action.StoredItems.Any(i=>ReferenceEquals(i,item))||
             !action.ClipFrame.Qualified||action.Clip is null||!CanAttempt(item)||item.Model.Container is null)
             throw new InvalidDataException("No exact supported stored item and inline clip candidate selected.");
+        // Share one pinned index across script, catalog, clip and mesh reads. Each extent still
+        // requires its own digest. The container retains its verification lease on success.
+        await using var loading=ArchiveSourceSession.Acquire(source,(bytes,reason)=>budget.Reserve(bytes,reason));
         var resolver=new ArchiveResourceResolver(source);var owned=new List<IDisposable>();
         T Own<T>(T x) where T:IDisposable{owned.Add(x);return x;}
         try

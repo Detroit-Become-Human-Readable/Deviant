@@ -6,6 +6,7 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseChecks.RunAsync(rigidSource);return;}
 if(args is [var archive,"--compatibility-corpus"]){await CompatibilityCorpusChecks.RunAsync(archive);return;}
 if(args.Contains("--segment-preview")){await RunSegmentProofAsync(args[0]);return;}
 if(args.Length==3&&args[1]=="--kara-order-corrected"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels,true);return;}
