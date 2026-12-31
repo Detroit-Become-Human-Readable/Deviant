@@ -81,14 +81,15 @@ internal static class MixedPreviewAdmissionChecks
         var wrong=plan with{Item=badClock,Entry=plan.Entry with{Activity=plan.Entry.Activity! with{Actions=[plan.Actor,badClock]}}};
         Check(Refuse(()=>Proof(wrong,fixture.Bytes))&&Refuse(()=>Proof(plan with{Start=plan.Start+.1},fixture.Bytes)),
             "fresh clock and exact interval boundaries refuse altered retained values");
-        foreach(var gated in new[]{Fixture(mask:2),Fixture(body:1),Fixture(offset:1)})
-            if(!Refuse(()=>Proof(gated.Plan,gated.Bytes)))throw new InvalidOperationException("Rigid-specific active profile inferred.");
-        Check(true,"fresh rigid mask, body-retarget and offset fields independently refused");
+        var masked=Fixture(mask:2);
+        Check(Refuse(()=>Proof(masked.Plan,masked.Bytes)),"fresh rigid mask refused rather than inferred");
+        foreach(var stored in new[]{Fixture(body:1),Fixture(offset:1),Fixture(body:1,offset:1)})
+            Check(Proof(stored.Plan,stored.Bytes)!=null,"known retarget/offset flag preserves isolated source clip; no runtime transform inferred");
         var profile=fixture.Document.Actions[1].AnimationPlaybackProfile!;
         var rigidProfile=typeof(CinematicMixedPreviewSession).GetMethod("StrictRigidProfile",BindingFlags.NonPublic|BindingFlags.Static)!;
         bool Strict(MovieAnimationPlaybackProfile p)=>(bool)Invoke(rigidProfile,null,p);
         Check(Strict(profile)&&new[]{profile with{AttachAtStart=1},profile with{DetachAtStart=1},profile with{AttachAtEnd=1},
-            profile with{DetachAtEnd=1},profile with{Absolute=1},profile with{Mirror=1},profile with{StartBlendEnabled=1}}
+            profile with{DetachAtEnd=1},profile with{Absolute=1},profile with{Mirror=1},profile with{StartBlendEnabled=1},profile with{BodyRetarget=2},profile with{UseAnimOffset=2}}
             .All(p=>!Strict(p)),"all stored attach/detach, absolute, mirror and transition requests refused");
         try{Proof(plan,fixture.Bytes,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
         catch(OperationCanceledException){Check(true,"fresh list proof cancellation");}

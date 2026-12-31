@@ -59,7 +59,7 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,9)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
         head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold});
-        head.Children.Add(new TextBlock{Text=$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Isolated source-local motion only; not a shared scene, attachment, camera or full cutscene.",TextWrapping=TextWrapping.Wrap});
+        head.Children.Add(new TextBlock{Text=$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Isolated source-local motion only; runtime retargeting and animation offsets are not applied. Not a shared scene, attachment, camera or full cutscene.",TextWrapping=TextWrapping.Wrap});
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};
         foot.Children.Add(play);
@@ -71,7 +71,7 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         tiles.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         var rigidView=new Viewport3D{Camera=camera};
         AddTile(actorView,Label(plan.Actor.ExactRow?.RoleName,"Character")+" (isolated, in place)",0);
-        AddTile(rigidView,Label(plan.Item.ExactRow?.RoleName,"Rigid item")+" (isolated, geometry only)",1);
+        AddTile(rigidView,Label(plan.Item.ExactRow?.RoleName,"Rigid item")+(plan.ItemLink.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback?" (stored fallback; isolated, geometry only)":" (isolated, geometry only)"),1);
         var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));

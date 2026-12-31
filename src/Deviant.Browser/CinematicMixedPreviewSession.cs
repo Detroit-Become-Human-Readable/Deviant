@@ -28,7 +28,7 @@ public sealed class CinematicMixedPreviewSession : IDisposable
             !ReferenceEquals(provider.SharedMemoryBudget,budget)||!ReferenceEquals(models.MemoryBudget,budget)||
             provider.Revision!=revision||models.Revision!=revision||
             CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility,token) is not {} plan)
-            throw new InvalidDataException("No exact mixed character and direct item interval is retained.");
+            throw new InvalidDataException("No exact mixed character and uniquely declared stored item interval is retained.");
         index.EnsureCurrent(source);registry.EnsureCurrent(source);
         var actorRow=plan.Actor.ExactRow!;var itemRow=plan.Item.ExactRow!;var item=plan.ItemLink;
         if(!index.Rows.Any(r=>ReferenceEquals(r,actorRow))||!index.Rows.Any(r=>ReferenceEquals(r,itemRow))||
@@ -154,7 +154,8 @@ public sealed class CinematicMixedPreviewSession : IDisposable
     }
     internal static bool StrictRigidProfile(MovieAnimationPlaybackProfile? profile)=>
         CinematicOverlapCensus.ClassifyProfile(profile)==CinematicOverlapCensus.Profile.Candidate&&
-        profile is {AnimMask:0,SecondaryMaskRaw:0,BodyRetarget:0,UseAnimOffset:0};
+        // Source-local tiles use raw independently validated tracks; no runtime retarget or animation offset is applied.
+        profile is {AnimMask:0,SecondaryMaskRaw:0,BodyRetarget:0 or 1,UseAnimOffset:0 or 1};
     private static string Hash(ReadOnlySpan<byte> value)=>Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
 }
 

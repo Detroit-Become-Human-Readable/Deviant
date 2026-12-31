@@ -13,6 +13,7 @@ if(args is [var materialSource,"--material-overrides"]){await MaterialOverrideCh
 if(args is ["--multi-root-masks"]){MultiRootMaskChecks.Synthetic();return;}
 if(args is [var masksSource,"--multi-root-masks"]){await MultiRootMaskChecks.RunAsync(masksSource);return;}
 if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseChecks.RunAsync(rigidSource);return;}
+if(args is [var mixedSource,"--mixed-corpus"]){await MixedCorpusChecks.RunAsync(mixedSource);return;}
 if(args is [var archive,"--compatibility-corpus"]){await CompatibilityCorpusChecks.RunAsync(archive);return;}
 if(args.Contains("--segment-preview")){await RunSegmentProofAsync(args[0]);return;}
 if(args.Length==3&&args[1]=="--kara-order-corrected"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels,true);return;}

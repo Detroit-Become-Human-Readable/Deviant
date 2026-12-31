@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Desktop;
+using Deviant.Formats.Narrative;
 
 internal static class MixedPreviewUiChecks
 {
@@ -30,6 +31,7 @@ internal static class MixedPreviewUiChecks
         }
         finally{SynchronizationContext.SetSynchronizationContext(previous);ThemePalette.Dispose();}
     }
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root){yield return root;foreach(object child in LogicalTreeHelper.GetChildren(root))if(child is DependencyObject node)foreach(var value in Descendants(node))yield return value;}
     private static async Task RunAsync()
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));var ct=deadline.Token;
@@ -37,7 +39,8 @@ internal static class MixedPreviewUiChecks
         var budget=new AssetMemoryBudget(8L*1024*1024);
         var revision=new SourceRevision(new string('a',64),"fixture");var id=new ResourceIdentity(revision.IndexContentId,0);
         var entry=new CinematicCutsceneEntry(revision,id,"",0,"",0,0,"","Detached test",2,2,true,2,[]);
-        var plan=new CinematicMixedPreviewPlan(entry,new(0,1,.1,.3,true,null),null!,new(1,2,.1,.3,true,null),null!,.1,.3);
+        var fallback=new CinematicStoredItemLink(new MovieStoredObjectTarget(2,MovieStoredObjectTargetKind.Fallback,7,"Broom",new(MovieAliasTargetContextStatus.Text,0,"",2),5,2,3,4,5),null!,null!,[]);
+        var plan=new CinematicMixedPreviewPlan(entry,new(0,1,.1,.3,true,null),null!,new(1,2,.1,.3,true,null),fallback,.1,.3);
         var part=new MeshPrimitive("item",PrimitiveTopology.Triangles,[Vector3.Zero,Vector3.UnitX,Vector3.UnitY],[0u,1u,2u],IndexElementFormat.UInt32,[]);
         var geometry=new GeometryAsset(new("fixture","1"),[],[part],new Dictionary<string,string>());
         using var snapshot=new RenderAssetSnapshot(revision,new Dictionary<string,RenderMesh>(),[],new Dictionary<ResourceIdentity,RenderMaterial>(),
@@ -64,6 +67,7 @@ internal static class MixedPreviewUiChecks
         await using(var window=Open(ct))
         {
             Check(!window.IsVisible&&window.PublicationBlank&&window.PublishedTimelineSeconds is null,"no native window shown, initial pair blank");
+            Check(Descendants(window).OfType<TextBlock>().Any(t=>t.Text.Contains("stored fallback",StringComparison.Ordinal)),"fallback labelled as stored source, not runtime selection");
             await window.InitializeAsync();
             Check(window.HasPublished&&!window.PublicationBlank&&window.PublishedTimelineSeconds==plan.Start&&
                 window.PublishedActorSeconds==(float)(plan.Start*2)&&window.PublishedItemSeconds==(float)(plan.Start+1)&&loads==1,

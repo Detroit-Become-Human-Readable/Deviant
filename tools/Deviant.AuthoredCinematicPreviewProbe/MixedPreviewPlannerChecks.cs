@@ -84,6 +84,14 @@ internal static class MixedPreviewPlannerChecks
             "unknown role or timing never silently dropped");
 
         CinematicCutsceneActionClock WithItem(CinematicStoredItemLink value)=>rigid with{ExactRow=rigid.ExactRow! with{StoredItems=[value]}};
+        // A unique, exact same-script fallback declaration is a valid isolated source, not a live performer claim.
+        var fallback=item with{Target=target with{Kind=MovieStoredObjectTargetKind.Fallback}};
+        var fallbackEntry=Entry(actor,WithItem(fallback));
+        Check(Find(fallbackEntry) is {} fallbackPlan&&ReferenceEquals(fallbackPlan.ItemLink,fallback)&&
+            fallbackPlan.ItemLink.Target.Kind==MovieStoredObjectTargetKind.Fallback&&fallbackPlan.Start==2&&fallbackPlan.End==4,
+            "unique stored fallback preserves the exact isolated item source and clock");
+        Check(Find(Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{StoredItems=[item,fallback]}})) is null,
+            "multiple direct and fallback declarations remain ambiguous");
         CinematicCutsceneEntry[] refused=[
             entry with{Complete=false},entry with{DeclaredActions=3},entry with{Activity=null},entry with{QualifiedActions=513,DeclaredActions=513},
             entry with{ExactIndexedAnimations=[actor.ExactRow!,rigid.ExactRow! with{}]},
@@ -98,7 +106,7 @@ internal static class MixedPreviewPlannerChecks
             Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{Clip=Id(200,"member")}}),
             Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{ClipFrame=new(true,15,"fixture")}}),
             Entry(actor,rigid with{ExactRow=rigid.ExactRow! with{StoredItems=[item,item]}}),
-            Entry(actor,WithItem(item with{Target=target with{Kind=MovieStoredObjectTargetKind.Fallback}})),
+            Entry(actor,WithItem(item with{Target=target with{Kind=(MovieStoredObjectTargetKind)99}})),
             Entry(actor,WithItem(item with{Target=target with{AliasKey=999}})),
             Entry(actor,WithItem(item with{Target=target with{ObjectGuid=101}})),
             Entry(actor,WithItem(item with{Target=target with{Context=new(MovieAliasTargetContextStatus.Text,0,"remote",100)}})),
@@ -110,7 +118,7 @@ internal static class MixedPreviewPlannerChecks
             Entry(actor,WithItem(item with{Model=model with{SkeletonCount=1}}))
         ];
         foreach(var bad in refused)if(Find(bad) is not null)throw new InvalidOperationException("Unqualified mixed metadata admitted.");
-        Check(true,$"{refused.Length} partial, malformed, fallback, ambiguous, foreign, graph/parent/profile/source refusals");
+        Check(true,$"{refused.Length} partial, malformed, unknown-kind, ambiguous, foreign, graph/parent/profile/source refusals");
         Check(CinematicMixedPreviewPlanner.TryPlan(entry,_=>null) is null&&
             CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actorBinding with{StrictAnchor=false}:null) is null&&
             CinematicMixedPreviewPlanner.TryPlan(entry,row=>row.Keys.Primary==11?actorBinding with{Skeleton=Id(7,"wrong")}:null) is null,

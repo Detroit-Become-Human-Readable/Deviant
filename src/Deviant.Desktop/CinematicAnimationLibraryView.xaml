@@ -301,7 +301,7 @@
         <CheckBox x:Name="ActorPreviewCandidates" Content="Actor previews" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Rank overlapping character actions. Models and motion are checked on opening."/>
         <CheckBox x:Name="SequentialActorCandidates" Content="Single actor sequences" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find consecutive actions for one actor. Each clip is checked when sampled."/>
         <CheckBox x:Name="PotentialCombinedAnimations" Content="Potential combined animations" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find overlapping animations for one role. Playback is not yet verified."/>
-        <CheckBox x:Name="MixedActorItemCandidates" Content="Actor + item candidates" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find exact retained character and direct rigid item intervals. Source and playback are checked on opening; broad searches have a bounded coverage count."/>
+        <CheckBox x:Name="MixedActorItemCandidates" Content="Actor + item candidates" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find exact retained character and rigid item intervals, including explicitly declared stored fallback objects. These are isolated source previews, not runtime performer choices. Source and playback are checked on opening; broad searches have a bounded coverage count."/>
         <CheckBox x:Name="StoredCameraTracks" Content="Stored camera tracks" Margin="0,5,0,0" Checked="StoredCameraTracks_Changed" Unchecked="StoredCameraTracks_Changed" ToolTip="Show cutscenes with decoded primary camera channels. Stored curves are not proof of camera playback."/>
        </WrapPanel>
        <Expander Header="Search coverage" Margin="0,6,0,0">
@@ -313,7 +313,7 @@
       </StackPanel>
       <WrapPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
        <Button x:Name="PreviewCutscene" Content="Preview cutscene" Margin="0" IsEnabled="False" Click="PreviewCutscene_Click"/>
-       <Button x:Name="PreviewMixedCutscene" Content="Preview actor + item" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="PreviewMixedCutscene_Click" ToolTip="Open one exact character and one direct rigid item on the same stored interval, in separate source-local tiles."/>
+       <Button x:Name="PreviewMixedCutscene" Content="Preview actor + item" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="PreviewMixedCutscene_Click" ToolTip="Open one exact character and one uniquely declared rigid item on the same stored interval, in separate source-local tiles. Stored fallback items are explicitly labelled."/>
        <Button x:Name="CheckCombinedCompatibility" Content="Check compatibility" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="CheckCombinedCompatibility_Click" ToolTip="Sample a bounded group of potential combined animations. This does not verify rendered playback."/>
       </WrapPanel>
       <DockPanel x:Name="CutscenePaging" DockPanel.Dock="Bottom" Margin="0,9,0,0" Visibility="Collapsed">

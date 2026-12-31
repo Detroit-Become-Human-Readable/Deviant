@@ -3,7 +3,7 @@ using Deviant.Formats.Narrative;
 
 namespace Deviant.Browser;
 
-/// <summary>One exact retained character occurrence and one direct stored object occurrence
+/// <summary>One exact retained character occurrence and one uniquely declared stored object occurrence
 /// on a common half-open clock. Not an opened model, pose, attachment or runtime placement.</summary>
 public sealed record CinematicMixedPreviewPlan(CinematicCutsceneEntry Entry,CinematicCutsceneActionClock Actor,
     CinematicOverlapCensus.Binding ActorBinding,CinematicCutsceneActionClock Item,CinematicStoredItemLink ItemLink,
@@ -133,7 +133,7 @@ public static class CinematicMixedPreviewPlanner
     private static bool ValidItem(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision,CancellationToken token)
     {
         var target=link.Target;var model=link.Model;var tracks=link.Tracks;
-        if(target.Kind!=MovieStoredObjectTargetKind.Direct||target.AliasKey!=row.Keys.Primary||target.ObjectGuid==0||
+        if(target.Kind is not (MovieStoredObjectTargetKind.Direct or MovieStoredObjectTargetKind.Fallback)||target.AliasKey!=row.Keys.Primary||target.ObjectGuid==0||
             target.CatalogId==0||target.ObjectGuidOffset<0||target.AliasTargetOffset<0||target.CatalogTypeOffset<0||target.CatalogIdOffset<0||
             target.Context.ValueOffset is not >=0||
             !(target.Context is {Status:MovieAliasTargetContextStatus.Numeric,Identifier:0}||

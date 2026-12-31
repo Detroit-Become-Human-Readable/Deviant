@@ -1,0 +1,144 @@
+using Deviant.Core;
+using Deviant.Archives;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Formats.Narrative;
+using System.Diagnostics;
+using System.Text.Json;
+
+internal static class MixedCorpusChecks
+{
+    private const long MaximumBytes=2L*1024*1024*1024;
+    public static async Task RunAsync(string input)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token=timeout.Token;
+        var watch=Stopwatch.StartNew();
+        long admitted=0;object gate=new();
+        void Admit(string stage,long bytes){lock(gate){if(bytes<0||bytes>MaximumBytes-admitted)throw new InvalidDataException("Mixed corpus read admission cap.");admitted+=bytes;}}
+        using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+        string path=ArchiveReader.ResolveIndex(input);
+        using var pin=SourceIdentity.OpenPinned(path);using var dep=SourceIdentity.OpenPinned(Path.ChangeExtension(path,".dep"));
+        long idxBytes=RandomAccess.GetLength(pin),depBytes=RandomAccess.GetLength(dep);
+        if(idxBytes<=0||depBytes<=0||depBytes>64L*1024*1024)throw new InvalidDataException("Unqualified archive extents.");
+        Admit("IndexOpen",checked(2*idxBytes));Admit("DependencyUpperBound",128L*1024*1024);
+        var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+        var budget=new AssetMemoryBudget(1024L*1024*1024);
+        var counts=new Dictionary<string,int>(StringComparer.Ordinal);
+        void Count(string key)=>counts[key]=counts.GetValueOrDefault(key)+1;
+        using(var cinema=await MovieCinematicBulkIndex.ReadAsync(source,budget,token:token))
+        using(var registry=await CinematicRegistryRoleIndex.ReadAsync(source,cinema,budget,token))
+        using(var compatibility=await CinematicRigCompatibilityIndex.ReadAsync(source,cinema,registry,budget,token))
+        {
+            Console.WriteLine($"CORPUS lists={cinema.Cutscenes.Count}, rows={cinema.Rows.Count}, scripts={cinema.VisitedScripts}/{cinema.Scope.Candidates.Count}, complete={cinema.CompleteCandidateScope}, optional={cinema.CutsceneCoverageDiagnostic??"none"}, bytes={admitted}");
+            var rows=cinema.Cutscenes;
+            int listed=0;
+            foreach(var entry in rows)
+            {
+                token.ThrowIfCancellationRequested();
+                Count("Lists");
+                var items=entry.ExactIndexedAnimations.Where(r=>r.StoredItems.Any(NativeRigidItemAnimationSession.CanAttempt)).ToArray();
+                if(items.Length==0)continue;
+                Count("ListsWithRigidItem");
+                foreach(var r in items)foreach(var i in r.StoredItems.Where(NativeRigidItemAnimationSession.CanAttempt))
+                {
+                    Count("ItemRows");
+                    Count($"ItemTarget:{i.Target.Kind}/{i.Target.Context.Status}/{i.Target.Context.Identifier}/{(i.Target.Context.StoredText is null?"null":i.Target.Context.StoredText.Length==0?"empty":"text")}");
+                }
+                if(!entry.Complete){Count("Incomplete");continue;}
+                if(entry.ExactIndexedAnimations.Count!=entry.QualifiedAnimationActions){Count("Unmatched");continue;}
+                if(entry.Activity is not {} activity){Count("NoMultiActivity");continue;}
+                Count("CompleteMultiActivityItemLists");
+                var strictActors=activity.Actions.Where(a=>a.ExactRow is {} r && CinematicOverlapCensus.FromRetained(r,registry,compatibility) is {StrictAnchor:true}).ToArray();
+                var itemClocks=activity.Actions.Where(a=>a.ExactRow is {} r&&items.Any(i=>ReferenceEquals(r,i))).ToArray();
+                foreach(var clock in itemClocks)
+                {
+                    var r=clock.ExactRow!;
+                    Count($"RigidClock:{clock.DirectSegmentCandidate}/{clock.OverlapProfile}/parent{(r.Keys.ParentEntity==0?"0":"nonzero")}/graph{(r.AuxiliaryGraph is null?"0":"nonzero")}");
+                }
+                if(strictActors.Length==0){Count("NoStrictActor");continue;}
+                Count("StrictActorAndItem");
+                bool overlap=strictActors.Any(a=>itemClocks.Any(i=>a.RoleKey!=i.RoleKey&&a.Start is double sa&&a.End is double ea&&i.Start is double si&&i.End is double ei&&Math.Max(sa,si)<Math.Min(ea,ei)));
+                if(overlap)Count("RawDistinctOverlap");
+                var plan=CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility,token);
+                if(plan is not null)Count("ExactPositivePlan");
+                if((overlap||plan is not null)&&listed++<24)
+                    Console.WriteLine(JsonSerializer.Serialize(new {entry.DisplayName,Script=entry.Script.Ordinal,entry.ListStart,ActorRoles=strictActors.Select(a=>a.ExactRow!.RoleName).Distinct(),ItemRoles=itemClocks.Select(a=>a.ExactRow!.RoleName).Distinct(),Actors=strictActors.Select(a=>new {a.ActionIndex,a.Start,a.End,a.DirectSegmentCandidate,a.OverlapProfile}),Items=itemClocks.Select(a=>new {a.ActionIndex,a.Start,a.End,a.DirectSegmentCandidate,a.OverlapProfile,Parent=a.ExactRow!.Keys.ParentEntity,Graph=a.ExactRow.AuxiliaryGraph is not null}),Exact=plan is not null}));
+            }
+            int visited=0,hits=0;var positives=new List<CinematicCutsceneEntry>();
+            foreach(var batch in rows.Chunk(CinematicMixedPreviewCensus.MaximumLists))
+            {
+                var result=CinematicMixedPreviewCensus.Scan(batch,registry,compatibility,budget,token);
+                if(!result.Complete)throw new InvalidDataException($"Bounded census missed {result.Matches-result.Visited} rows.");
+                visited+=result.Visited;hits+=result.Candidates.Count;positives.AddRange(result.Candidates);
+            }
+            Console.WriteLine($"Exact production census {hits} positives / {visited} lists; independent plan count {counts.GetValueOrDefault("ExactPositivePlan")}");
+            if(visited!=rows.Count||hits!=counts.GetValueOrDefault("ExactPositivePlan"))throw new InvalidDataException("Mixed census and planner disagree.");
+            int opened=0;
+            foreach(var entry in positives.Take(3))
+            {
+                long before=budget.UsedBytes;
+                using var bound=CancellationTokenSource.CreateLinkedTokenSource(token);bound.CancelAfter(TimeSpan.FromSeconds(45));
+                var ct=bound.Token;
+                try
+                {
+                    var script=source.FindRecord(entry.Script.Ordinal)!;
+                    if(script.StoredSize<=0||script.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new InvalidDataException("Mixed script extent.");
+                    using(var scratch=budget.Reserve(checked(script.StoredSize*4L+16L*1024*1024),"mixed profile diagnostic"))
+                    {
+                        var raw=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,(int)script.StoredSize,ct);
+                        if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raw)).ToLowerInvariant()!=entry.ScriptSha256)throw new InvalidDataException("Mixed script changed.");
+                        var doc=new MovieTimelineReader().DecodePrefix(4288,raw,entry.ListStart,entry.ListEnd,ct);
+                        var storedPlan=CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility,ct)!;
+                        var actorAction=doc.Actions.Single(a=>a.Index==storedPlan.Actor.ActionIndex);var itemAction=doc.Actions.Single(a=>a.Index==storedPlan.Item.ActionIndex);
+                        Console.WriteLine(JsonSerializer.Serialize(new{entry.DisplayName,Actor=actorAction.AnimationPlaybackProfile,Item=itemAction.AnimationPlaybackProfile}));
+                    }
+                    await using var refs=new CatalogReferenceProvider(source,budget);
+                    await using var catalog=new TextureCatalogSession(source,entry.Revision,referenceProvider:refs);
+                    using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
+                    var models=new NativeModelSession(texture,budget);
+                    using var mixed=await CinematicMixedPreviewSession.OpenAsync(source,cinema,registry,compatibility,entry,refs,models,budget,ct);
+                    var plan=mixed.Plan;
+                    using var first=mixed.SampleAt(plan.Start,ct);
+                    using var latter=mixed.SampleAt(plan.Start+(plan.End-plan.Start)*.65,ct);
+                    if(first.TimelineSeconds!=plan.Start||first.ActorClip!=plan.Actor.ExactRow!.Clip||first.ItemClip!=plan.Item.ExactRow!.Clip||
+                        first.ActorPose.Revision!=entry.Revision||latter.ActorPose.Revision!=entry.Revision||
+                        first.ItemPrimitiveTransforms.Count!=mixed.ItemGeometry.Primitives.Count||latter.ItemPrimitiveTransforms.Count!=first.ItemPrimitiveTransforms.Count||
+                        first.ActorPose.Primitives.Count==0||latter.ActorPose.Primitives.Count!=first.ActorPose.Primitives.Count)
+                        throw new InvalidDataException("Mixed pose receipt source or extent changed.");
+                    int changed=0,total=0,itemChanged=0;
+                    foreach(var (key,part) in first.ActorPose.Primitives)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var next=latter.ActorPose.Primitives[key];if(part.Positions.Count!=next.Positions.Count)throw new InvalidDataException("Actor primitive extent changed.");
+                        foreach(var pair in part.Positions.Zip(next.Positions))
+                        {
+                            if(!float.IsFinite(pair.First.X)||!float.IsFinite(pair.First.Y)||!float.IsFinite(pair.First.Z)||!float.IsFinite(pair.Second.X)||!float.IsFinite(pair.Second.Y)||!float.IsFinite(pair.Second.Z))
+                                throw new InvalidDataException("Mixed actor nonfinite vertex.");
+                            total++;if(System.Numerics.Vector3.DistanceSquared(pair.First,pair.Second)>1e-10)changed++;
+                        }
+                    }
+                    foreach(var (key,matrix) in first.ItemPrimitiveTransforms)if(matrix!=latter.ItemPrimitiveTransforms[key])itemChanged++;
+                    using var reverse=mixed.SampleAt(plan.Start,ct);
+                    if(reverse.ActorSourceSeconds!=first.ActorSourceSeconds||reverse.ItemSourceSeconds!=first.ItemSourceSeconds||
+                        reverse.ItemPrimitiveTransforms.Any(p=>p.Value!=first.ItemPrimitiveTransforms[p.Key])||
+                        reverse.ActorPose.Primitives.Any(p=>!p.Value.Positions.SequenceEqual(first.ActorPose.Primitives[p.Key].Positions)))
+                        throw new InvalidDataException("Reverse exact seek differs.");
+                    using var predecessor=mixed.SampleAt(Math.BitDecrement(plan.End),ct);
+                    bool refused=false;try{using var end=mixed.SampleAt(plan.End,ct);}catch(ArgumentOutOfRangeException){refused=true;}
+                    if(!refused||predecessor.TimelineSeconds!=Math.BitDecrement(plan.End))throw new InvalidDataException("Mixed exclusive end gate failed.");
+                    Console.WriteLine($"ACTUAL MIXED {entry.DisplayName} script={entry.Script.Ordinal} list={entry.ListStart} actor={plan.Actor.ExactRow.RoleName} item={plan.ItemLink.Target.StoredObjectLabel} kind={plan.ItemLink.Target.Kind} interval=[{plan.Start},{plan.End}) actorVerticesChanged={changed}/{total} itemTransformsChanged={itemChanged}/{first.ItemPrimitiveTransforms.Count} reverseExact=True endRefused=True");
+                    opened++;
+                }
+                catch(Exception e) when(e is InvalidDataException or IOException or InvalidOperationException or OperationCanceledException)
+                {Console.WriteLine($"MIXED OPEN NOT QUALIFIED {entry.Script.Ordinal}/{entry.ListStart}: {e.GetType().Name}: {e.Message}");}
+                finally{if(budget.UsedBytes!=before)throw new InvalidDataException("Mixed actual session ledger leaked.");}
+            }
+            Console.WriteLine($"ACTUAL MIXED opened={opened}/{Math.Min(3,positives.Count)}");
+            if(opened==0)throw new InvalidDataException("No real mixed actor/item source pair qualified.");
+        }
+        foreach(var item in counts.OrderBy(x=>x.Key))Console.WriteLine($"{item.Key} = {item.Value}");
+        Console.WriteLine($"Budget final {budget.UsedBytes}; peak {budget.PeakBytes}; admitted {admitted}; elapsed {watch.Elapsed.TotalSeconds:F2}s");
+        if(budget.UsedBytes!=0)throw new InvalidDataException("Mixed corpus memory ledger leaked.");
+    }
+}
