@@ -213,7 +213,12 @@ public static class MovieConditionReader
             catch (Refusal) { name = null; }
             var declaration = new MovieExpressionDeclaration(resource,source,id,ownerGuid,component.HeaderExtent.Offset,
                 array.HeaderExtent.Offset,edge.Keys.RawConditionKey2,objects.Required(selected,guid).ValueExtent!,name,
-                extent,Hash(expression.RawValueBytes.Span),membership);
+                extent,Hash(expression.RawValueBytes.Span),membership)
+            {
+                OwnerLabel = objects.Optional(owner,0x5278BC) is
+                    { StringIsValidUtf8:true, StringDisplay:{Length:>0 and <=256} ownerName } &&
+                    !ownerName.Any(char.IsControl) ? ownerName : null
+            };
             return edge with { Status = membership == null ? Status.ScriptExpression : Status.RegistryExpression,
                 Reason = null, Declaration = declaration };
         }

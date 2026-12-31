@@ -11,7 +11,7 @@ using Deviant.Desktop;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Scenes;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -25,6 +25,12 @@ internal static class Program
             try
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));var token=timeout.Token;
+                if(args is ["--pinned-conditions",var conditionIndex])
+                {
+                    await CheckConditions(conditionIndex,token);
+                    exit=0;
+                    return;
+                }
                 if(args is ["--pinned-placement",var directory])
                 {
                     await PinnedPlacementChecks.Run(directory,token);

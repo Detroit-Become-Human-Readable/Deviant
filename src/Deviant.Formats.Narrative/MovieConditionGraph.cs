@@ -16,7 +16,11 @@ public sealed record MovieConditionMembership(uint GroupId, ResourceIdentity Col
 public sealed record MovieExpressionDeclaration(ResourceIdentity Resource, SourceExtent Source,
     ulong OwnerId, DecodedExtent OwnerGuid, long ComponentOffset, long ArrayOffset,
     ulong EntryId, DecodedExtent EntryGuid, string? Name, DecodedExtent Expression, string ExpressionSha256,
-    MovieConditionMembership? Membership);
+    MovieConditionMembership? Membership)
+{
+    /// <summary>Optional stored label for display only. Never used to resolve an owner.</summary>
+    public string? OwnerLabel { get; init; }
+}
 
 /// <summary>One independently framed SCPTCOND v2 reference. The two keys have separate namespaces.</summary>
 public sealed record MovieConditionReference(int StartOffset, int EndOffset, string ActionSha256,

@@ -1,0 +1,32 @@
+<UserControl x:Class="Deviant.Desktop.SceneConditionPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Visibility="Collapsed" Background="{DynamicResource SurfaceBackground}" Foreground="{DynamicResource WindowForeground}">
+ <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="4,3,6,6" TextElement.Foreground="{DynamicResource WindowForeground}">
+   <TextBlock x:Name="Heading" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+   <TextBlock x:Name="Status" Margin="0,3,0,6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+   <ComboBox x:Name="Entries" DisplayMemberPath="Label" AutomationProperties.Name="Stored condition" Margin="0,0,0,6"/>
+   <StackPanel x:Name="Selection">
+    <TextBlock x:Name="Title" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <TextBlock x:Name="Timing" TextWrapping="Wrap" Margin="0,2,0,5"/>
+    <TextBlock x:Name="Owner" TextWrapping="Wrap"/>
+    <TextBlock x:Name="Notice" TextWrapping="Wrap" Margin="0,3,0,6"/>
+    <WrapPanel>
+     <Button x:Name="Jump" Margin="0,0,5,5" Content="Go to action" ToolTip="Select this exact action in the cutscene timeline."/>
+     <Button x:Name="ViewOwner" Margin="0,0,0,5" Content="View owner" ToolTip="Inspect the referenced object's declaration."/>
+    </WrapPanel>
+    <StackPanel x:Name="Declaration" Visibility="Collapsed" Margin="0,3,0,5">
+     <TextBlock Text="Expression owner" FontWeight="SemiBold"/>
+     <TextBlock x:Name="OwnerDetails" Margin="0,2,0,5" TextWrapping="Wrap"/>
+     <Button x:Name="OpenRecord" HorizontalAlignment="Left" Content="Open owner record"
+             ToolTip="Open the containing archive record for this stored object."/>
+    </StackPanel>
+    <Expander x:Name="Source" Header="Source details" Margin="0,4,0,0" Foreground="{DynamicResource WindowForeground}">
+     <TextBox x:Name="SourceText" Margin="0,4,0,0" IsReadOnly="True" TextWrapping="Wrap"
+              MaxHeight="196" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Condition source details"/>
+    </Expander>
+   </StackPanel>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

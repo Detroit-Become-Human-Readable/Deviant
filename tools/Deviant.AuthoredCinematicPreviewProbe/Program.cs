@@ -6,6 +6,8 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args is ["--material-overrides"]){MaterialOverrideChecks.Synthetic();return;}
+if(args is [var materialSource,"--material-overrides"]){await MaterialOverrideChecks.RunAsync(materialSource);return;}
 if(args is ["--multi-root-masks"]){MultiRootMaskChecks.Synthetic();return;}
 if(args is [var masksSource,"--multi-root-masks"]){await MultiRootMaskChecks.RunAsync(masksSource);return;}
 if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseChecks.RunAsync(rigidSource);return;}

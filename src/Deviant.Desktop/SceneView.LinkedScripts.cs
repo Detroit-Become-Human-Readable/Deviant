@@ -79,6 +79,7 @@ public partial class SceneView
     }
     private async Task CancelLinkedScriptsAsync(bool releaseIndex=false)
     {
+        await RetireLinkedConditionsAsync();
         timelineCancel?.Cancel();try{await timelineTask;}catch(OperationCanceledException){}
         linkedCancel?.Cancel();try{await linkedTask;}catch(OperationCanceledException){}
         await CancelStoredTargetCensusAsync();
@@ -206,7 +207,7 @@ public partial class SceneView
             timelineResult is {} result&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow script&&ReferenceEquals(result.Link,script.Link)&&LinkedTimelineList.SelectedItem is LinkedTimelineRow timeline&&result.Timelines.Any(t=>ReferenceEquals(t,timeline.Timeline));
     }
     private async void IndexLinkedScripts_Click(object sender,RoutedEventArgs e)=>await IndexSceneLinkedScriptsAsync();
-    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){linkedCancel?.Cancel();timelineCancel?.Cancel();storedTargetCensusCancel?.Cancel();}
+    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){CloseLinkedConditions();linkedCancel?.Cancel();timelineCancel?.Cancel();storedTargetCensusCancel?.Cancel();}
     private void LinkedScriptSearch_Changed(object sender,TextChangedEventArgs e)=>FilterLinkedScripts();
     private void LinkedScriptPrevious_Click(object sender,RoutedEventArgs e){if(linkedPage>0){linkedPage--;ShowLinkedPage();}}
     private void LinkedScriptNext_Click(object sender,RoutedEventArgs e){if((linkedPage+1)*LinkedPageSize<linkedFiltered.Length){linkedPage++;ShowLinkedPage();}}
@@ -253,6 +254,7 @@ public partial class SceneView
     }
     private void ClearLinkedTimelines()
     {
+        CloseLinkedConditions(clearSelection:true);
         timelineCancel?.Cancel();
         timelineResult?.Dispose();timelineResult=null;timelinePage=0;
         if(LinkedTimelineList is null)return;
@@ -312,7 +314,13 @@ public partial class SceneView
         finally{candidate?.Dispose();linkedScriptsActive=false;linkedProgress=null;UpdateLinkedButtons();UpdateLoadingProgress();}
     }
     private async void FindLinkedTimelines_Click(object sender,RoutedEventArgs e)=>await FindSceneLinkedTimelinesAsync();
-    private void LinkedTimelineSelection_Changed(object sender,SelectionChangedEventArgs e){timelinePage=0;RenderTimelineActions();UpdateLinkedButtons();}
+    private void LinkedTimelineSelection_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        timelinePage=0;
+        RenderTimelineActions();
+        UpdateLinkedButtons();
+        SelectLinkedConditions();
+    }
     private async void FindLinkedAnimations_Click(object sender,RoutedEventArgs e)=>await OpenSelectedLinkedCutsceneAsync();
     public async Task OpenSelectedLinkedCutsceneAsync(CancellationToken token=default)
     {
@@ -349,7 +357,7 @@ public partial class SceneView
     private void LinkedTimelinePrevious_Click(object sender,RoutedEventArgs e){if(timelinePage>0){timelinePage--;RenderTimelineActions();}}
     private void LinkedTimelineNext_Click(object sender,RoutedEventArgs e)
     {if(LinkedTimelineList.SelectedItem is LinkedTimelineRow row&&(timelinePage+1)*TimelineActionPageSize<row.Timeline.Actions.Count){timelinePage++;RenderTimelineActions();}}
-    private void RenderTimelineActions()
+    private void RenderTimelineActions(int? highlight=null)
     {
         if(LinkedTimelineActions is null)return;
         if(LinkedTimelineList.SelectedItem is not LinkedTimelineRow row)
@@ -364,10 +372,20 @@ public partial class SceneView
             if(t.LocalOffsetSeconds is {} offset&&offset!=0)range+=$"; local clock offset {Seconds(offset)}";
             var trim=a.AnimationTiming is {Qualified:true} p?$"; speed {p.Speed:G7}×, trim frames {p.StartFrame:G7}–{(p.EndFrame==-1?"clip end":p.EndFrame.ToString("G7"))}, loops {p.Loops}":"";
             return $"{range}  {a.Kind}{(string.IsNullOrWhiteSpace(a.Name)?"":": "+a.Name)}{trim}";
-        });
-        LinkedTimelineActions.Text="Stored timeline intervals (seconds; native 30 Hz grid). Local clock offset is separate from timeline start; no synchronized playback.\n"+string.Join("\n",lines)+
+        }).ToArray();
+        const string heading="Stored timeline intervals (seconds; native 30 Hz grid). Local clock offset is separate from timeline start; no synchronized playback.\n";
+        LinkedTimelineActions.Text=heading+string.Join("\n",lines)+
             (timeline.Complete?"":"\nRemaining actions unavailable: stopped at first unqualified record.");
         LinkedTimelineRange.Text=$"{(end==0?0:start+1)}–{end} / {timeline.Actions.Count}";
         LinkedTimelinePrevious.IsEnabled=timelinePage>0;LinkedTimelineNext.IsEnabled=end<timeline.Actions.Count;
+        if(highlight is int index&&index>=start&&index<end)
+        {
+            int position=heading.Length+lines.Take(index-start).Sum(line=>line.Length+1);
+            if(LinkedTimelineActions.IsVisible)LinkedTimelineActions.Focus();
+            LinkedTimelineActions.Select(position,lines[index-start].Length);
+            LinkedTimelineActions.UpdateLayout();
+            int lineIndex=LinkedTimelineActions.GetLineIndexFromCharacterIndex(position);
+            if(lineIndex>=0)LinkedTimelineActions.ScrollToLine(lineIndex);
+        }
     }
 }
