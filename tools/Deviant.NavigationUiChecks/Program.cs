@@ -29,8 +29,72 @@ class Program
         }
         File.WriteAllBytes(index,bytes);File.WriteAllBytes(Path.ChangeExtension(index,".dat"),new byte[count*8]);
     }
+    // Exercise the real controls and scroll viewport without creating a native window.
+    static void CheckInlineActivity(bool light)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            { Source = new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml") });
+        ThemePalette.Initialize(app, light);
+        try
+        {
+            var view = new AnimationRecordView();
+            var library = view.CinematicLibrary;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var operation = library.GetType().GetField("operation", flags)!;
+            var update = library.GetType().GetMethod("UpdateButtons", flags)!;
+            void SetWork(CancellationTokenSource? work)
+            {
+                operation.SetValue(library, work);
+                update.Invoke(library, null);
+            }
+            bool Inline(bool foreground = false) => AudioWindow.HasInlineAnimationProgress(view, foreground);
+            void Layout(int width = 980, int height = 570)
+            {
+                view.Measure(new Size(width, height));
+                view.Arrange(new Rect(0, 0, width, height));
+                view.UpdateLayout();
+            }
+            Layout();
+            Check(!Inline(), "idle library does not own progress");
+            using var first = new CancellationTokenSource();
+            SetWork(first);
+            library.LibraryStatus.Text = "Finding animations";
+            Layout();
+            Check(Inline() && view.ActivityProgress is { IsActive:true, Stage:"Finding animations" },
+                "visible inline controls own presentation while the workspace stays active");
+            Check(!Inline(true), "foreground operation keeps the footer");
+            library.CancelOperation.IsEnabled = false;
+            Check(!Inline(), "unavailable inline Cancel keeps the footer");
+            library.CancelOperation.IsEnabled = true;
+            Layout(420, 210);
+            Check(!Inline(), "horizontally clipped controls keep the footer");
+            Layout(980, 210);
+            library.PageScroll.ScrollToBottom();
+            view.UpdateLayout();
+            Check(library.PageScroll.VerticalOffset > 0 && !Inline(), "scrolling away restores footer progress");
+            library.PageScroll.ScrollToTop();
+            Layout();
+            Check(Inline(), "scrolling back restores inline ownership");
+            library.CancelOperation.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(first.IsCancellationRequested && view.ActivityProgress.IsActive, "inline cancellation keeps tracking until completion");
+            SetWork(null);
+            Check(!Inline() && !view.ActivityProgress.IsActive, "completion releases progress");
+            using var second = new CancellationTokenSource();
+            SetWork(second);
+            Layout();
+            view.WorkspaceTabs.SelectedItem = view.NamedGameplayTab;
+            Layout();
+            Check(second.IsCancellationRequested && !Inline() && view.ActivityProgress.IsActive,
+                "tab switch preserves cancellation and footer tracking while work drains");
+            SetWork(null);
+            Check(!view.ActivityProgress.IsActive && app.Windows.Count == 0, "unshown fixture settled");
+        }
+        finally { ThemePalette.Dispose(); }
+    }
     [STAThread] static void Main(string[] args)
     {
+        if(args is ["--inline-activity", "light" or "dark"]) { CheckInlineActivity(args[1]=="light");return; }
         if(args is ["--menu-ui"]) { Environment.ExitCode=MenuMusicChecks.RunWindow();return; }
         if(args is ["--menu-music"] or ["--verify-menu-music",_,_])
         {

@@ -54,6 +54,22 @@ public partial class AudioWindow
         RefreshActivity();
     }
 
+    internal static bool HasInlineAnimationProgress(AnimationRecordView view, bool foregroundBusy)
+    {
+        var library = view.CinematicLibrary;
+        if (foregroundBusy || !view.CinematicTab.IsSelected || !library.IsProcessing ||
+            !library.CancelOperation.IsEnabled) return false;
+
+        // IsVisible stays true for controls scrolled out of the library viewport.
+        var scroll = library.PageScroll;
+        var viewport = new Rect(0, 0, scroll.ViewportWidth, scroll.ViewportHeight);
+        bool InView(FrameworkElement element) =>
+            element.Visibility == Visibility.Visible && element.IsArrangeValid &&
+            element.ActualWidth > 0 && element.ActualHeight > 0 && element.IsDescendantOf(scroll) &&
+            viewport.Contains(element.TransformToAncestor(scroll).TransformBounds(new Rect(element.RenderSize)));
+        return InView(library.LibraryStatus) && InView(library.LibraryProgress) && InView(library.CancelOperation);
+    }
+
     private void RefreshActivity()
     {
         if (closingInProgress) return;
@@ -107,13 +123,18 @@ public partial class AudioWindow
             completed = queueProgress?.Completed ?? 0;
             total = queueProgress?.Total ?? 0;
         }
+        // Only change footer presentation. Diagnostics and sidebar motion still track the actual operation.
+        bool inline = currentView == "animation" && animationView.CinematicLibrary.IsVisible &&
+            HasInlineAnimationProgress(animationView, foregroundBusy);
+        bool showProgress = active && !inline;
+        StatusText.Visibility = inline ? Visibility.Collapsed : Visibility.Visible;
         WorkspaceCancelButton.Content = displayingQueueProgress ? "Pause queue" : "Cancel";
-        WindowProcessing.IsActive = active;
-        ProgressBar.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        ProgressBar.IsIndeterminate = active && total <= 0;
+        WindowProcessing.IsActive = showProgress;
+        ProgressBar.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
+        ProgressBar.IsIndeterminate = showProgress && total <= 0;
         ProgressBar.Maximum = Math.Max(1, total);
         ProgressBar.Value = Math.Clamp(completed, 0, Math.Max(1, total));
-        WorkspaceCancelButton.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceCancelButton.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceCancelButton.IsEnabled = !workspaceCancellationActive && !(displayingQueueProgress && queueStop!.IsCancellationRequested);
         if (active)
         {
