@@ -306,6 +306,7 @@ partial class Program
             await using var textures=new NativeTextureSession(catalog);
             var loader=new NativeModelSession(textures,budget);
             using var fixture=new MaterialFixture();
+            var boundActors=new Dictionary<uint,(CharacterModelBindingResult Binding,CutscenePreviewActor Actor)>();
             var row=source.Records[232613];
             if(row is not {Type:4288,Id:16453,StoredSize:102333})throw new InvalidDataException("Wrong script.");
             var bytes=await pin.Session.ReadAsync(Id(232613),0,102333,token);
@@ -408,6 +409,7 @@ partial class Program
                 var makePose=typeof(CompatibleArchiveClipSession).GetMethod("CreateIsolatedFrame",BindingFlags.Instance|BindingFlags.NonPublic)!
                     .CreateDelegate<Func<float,CancellationToken,bool,ModelAnimationFrame>>(clip);
                 fixture.Actors.Add(new(label,model));
+                boundActors.Add(rigId,(binding,fixture.Actors[^1]));
                 fixture.Samplers.Add((time,inPlace,ct)=>{
                     float seconds=segment.SourceSeconds(time-segment.TimelineStart);
                     return (new Slot(actionIndex,seconds,makePose(seconds,ct,inPlace),clip.Descriptor.Identity),
@@ -415,6 +417,7 @@ partial class Program
                 });
             }
             await fixture.VerifyAsync(budget,()=>total,token);
+            await CheckAbsolutePlacementAsync(source,pin.Session,boundActors,budget,token);
         }
         finally
         {

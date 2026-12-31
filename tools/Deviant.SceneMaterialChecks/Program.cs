@@ -62,6 +62,11 @@ internal static class Program
     }
     static async Task Run(string[] args)
     {
+        if (args is ["--project-visual", var indexPath, var projectDirectory])
+        {
+            await ProjectMaterialChecks.RunAsync(indexPath, projectDirectory);
+            return;
+        }
         var identity = new ResourceIdentity(new string('a', 64), 1, "fixture");
         var revision = new SourceRevision(identity.IndexContentId, "fixture");
         var scope = new DecodedExtent(identity, 0, 64);

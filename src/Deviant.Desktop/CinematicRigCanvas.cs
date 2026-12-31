@@ -180,7 +180,7 @@ public sealed class CinematicRigCanvas : Grid
             var view=Vector3.TransformNormal(position-center,camera);
             return new Point(w*.5+view.X*scale,h*.5-view.Y*scale);
         }
-        if(Project(anchor) is {} origin)
+        if(!current.UsesAbsoluteOwners&&Project(anchor) is {} origin)
         {
             var reference=new Pen(Muted,1.5);
             dc.DrawLine(reference,new(origin.X-8,origin.Y),new(origin.X+8,origin.Y));
@@ -214,7 +214,8 @@ public sealed class CinematicRigCanvas : Grid
             Text($"{i+1}   {labels[i]}   ·   root {actor.Owner.Translation.X:0.###}, {actor.Owner.Translation.Y:0.###}, {actor.Owner.Translation.Z:0.###}",
                 brush,14+i*column,10,column-22,14);
         }
-        Text($"Address {anchor.X:0.###}, {anchor.Y:0.###}, {anchor.Z:0.###}    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",
+        var placement=current.UsesAbsoluteOwners?"Stored absolute roots":$"Address {anchor.X:0.###}, {anchor.Y:0.###}, {anchor.Z:0.###}";
+        Text(placement+"    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",
             Muted,14,h-28,w-28);
     }
 }

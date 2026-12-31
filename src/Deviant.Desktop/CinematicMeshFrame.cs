@@ -57,7 +57,10 @@ public sealed class CinematicMeshFrame : IDisposable
                 slot.Pose.Primitives.Count is <1 or >8192)
                 throw new InvalidDataException("Every mesh needs the exact displayed action, skin and stored owner.");
             var m=placement.FromOwnerSpace;
-            // The only permitted change after skinning is the shared rotation and a translation.
+            if(layout.UsesAbsoluteOwners&&(layout.AddressId!=0||!layout.Address.IsIdentity||
+                layout.Poses[i].AbsoluteFallback==null||!m.IsIdentity))
+                throw new InvalidDataException("An absolute actor cannot receive another transform after skinning.");
+            // The only permitted change for relative actors is the shared rotation and a translation.
             if(!float.IsFinite(m.Translation.LengthSquared())||m.M14!=0||m.M24!=0||m.M34!=0||m.M44!=1||
                 m with{Translation=layout.Address.Translation}!=layout.Address||
                 !(MathF.Abs(m.GetDeterminant()-1)<.00001f))

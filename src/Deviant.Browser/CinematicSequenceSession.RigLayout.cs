@@ -17,6 +17,8 @@ public sealed record CinematicRigPose(Matrix4x4 Owner,IReadOnlyList<Vector3> Joi
     IReadOnlyList<NativeAnimationJointBinding> Hierarchy)
 {
     public CinematicMeshPlacement? Placement {get;init;}
+    // Provenance only. Absolute tracks already carry the owner's script-space transform.
+    public MovieStoredAddress? AbsoluteFallback {get;internal init;}
 }
 
 /// <summary>Remaining transform for a frame whose skinned vertices already include the sampled owner.</summary>
@@ -25,6 +27,8 @@ public sealed record CinematicMeshPlacement(SourceRevision Revision,ResourceIden
 
 public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadOnlyList<CinematicRigPose> Poses)
 {
+    // Zero is never a shared address. Only Project can issue an absolute layout.
+    public bool UsesAbsoluteOwners {get;private init;}
     public sealed record Input(MovieActionAddress Action,MovieAnimationPlaybackProfile Profile,
         AuthoredCinematicSegmentSpec Segment,NativeAnimationRigBinding Binding,float Seconds,int ActionIndex=-1);
 
@@ -46,46 +50,84 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
         return Matrix4x4.CreateFromQuaternion(q)*Matrix4x4.CreateTranslation(position);
     }
 
+    private static MovieStoredAddress AbsoluteFallback(MovieActionAddress action)
+    {
+        if(action.Keys.Secondary==0||action.RelativeTo is not {Kind:MovieRelativeTargetKind.AddressCandidate,
+            SelectedSlot:MovieAddressSlot.Fallback,Address:{ObjectGuid:>0,Position.W.Value:1} address,
+            Primary:{ObjectId:null or 0},Fallback:{ObjectId:{} id,Context:{Identifier:0,ValueOffset:not null} context}}||
+            id!=address.ObjectGuid||context is not ({Status:MovieAliasTargetContextStatus.Numeric} or
+                {Status:MovieAliasTargetContextStatus.Text,StoredText:""}))
+            throw new InvalidDataException("Each actor needs a resolved local literal fallback address. Moving references are unsupported.");
+        _=StandaloneAddress(address);
+        return address;
+    }
+
+    // Single, unblended actions only. Absolute remains unsupported in the overlap census.
+    private static bool PlainAbsolute(Input input)=>input.Profile is
+        {MetadataQualified:true,Absolute:1,UseAnimOffset:0,HasStoredTransition:false,HasGraphReference:false,
+         HasAdditiveReference:false,SecondaryMaskRaw:0,EnableBlendMask:0,BlendToMotionGraph:0,Mirror:0,
+         ResetToStartAtEnd:0,DisableEyes:0,AttachAtStart:0,DetachAtStart:0,AttachAtEnd:0,DetachAtEnd:0,
+         LayerName.ByteLength:0,LayerPriority:-1,BlendMaskName.ByteLength:0,UnknownScalarBits:0x3f800000,
+         RefPoseFractionBits:0}&&input.Segment.Clock.LocalOffsetSeconds==0;
+
     public static CinematicRigLayout Project(IReadOnlyList<Input> actors,double time,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
         if(actors.Count is not (2 or 3)||!double.IsFinite(time)||actors.Select(a=>a.Action.Keys.Primary).Distinct().Count()!=actors.Count)
             throw new InvalidDataException("Two or three distinct actors are required.");
         var first=actors[0];
-        if(first.Action.RelativeTo is not {Kind:MovieRelativeTargetKind.AddressCandidate,
-            SelectedSlot:MovieAddressSlot.Fallback,Address:{ObjectGuid:>0} address}||first.Action.Keys.Secondary==0)
-            throw new InvalidDataException("No common literal fallback address. Moving object references cannot be placed here.");
-        var anchor=StandaloneAddress(address);
+        bool absolute=first.Profile.Absolute==1;
+        ulong addressId=0;
+        var anchor=Matrix4x4.Identity;
+        if(!absolute)
+        {
+            if(first.Action.RelativeTo is not {Kind:MovieRelativeTargetKind.AddressCandidate,
+                SelectedSlot:MovieAddressSlot.Fallback,Address:{ObjectGuid:>0} address}||first.Action.Keys.Secondary==0)
+                throw new InvalidDataException("No common literal fallback address. Moving object references cannot be placed here.");
+            addressId=address.ObjectGuid;anchor=StandaloneAddress(address);
+        }
         var poses=new List<CinematicRigPose>(actors.Count);
         foreach(var input in actors)
         {
             token.ThrowIfCancellationRequested();
             var action=input.Action;var binding=input.Binding;
-            if(action.Keys is not {Primary:>0,ParentEntity:0}||action.Keys.Secondary!=first.Action.Keys.Secondary||
-                action.RelativeTo!=first.Action.RelativeTo||binding.Revision!=first.Binding.Revision||
+            if(action.Keys is not {Primary:>0,ParentEntity:0}||binding.Revision!=first.Binding.Revision||
                 action.Clip.Type!=2033||binding.Joints.Count is <1 or >2048)
-                throw new InvalidDataException("Actors do not share one supported address and source.");
-            if(input.Profile is not {Absolute:0,UseAnimOffset:1,BodyRetarget:1,AnimMask:0,RawMpaaFlag1:1,RawMpaaFlag2:1}||
-                CinematicOverlapCensus.ClassifyProfile(input.Profile)!=CinematicOverlapCensus.Profile.Candidate||
+                throw new InvalidDataException("Unsupported actor attachment, rig or source.");
+            MovieStoredAddress? fallback=null;
+            if(absolute)
+            {
+                if(!PlainAbsolute(input))throw new InvalidDataException("Absolute roots require unmodified absolute actions without animation offsets.");
+                fallback=AbsoluteFallback(action);
+                // Only nominal, same-height owners (allow one binary32 rounding step).
+                if(!(binding.TranslationScale>=MathF.BitDecrement(1)&&binding.TranslationScale<=MathF.BitIncrement(1)))
+                    throw new InvalidDataException("Absolute owner height retargeting is unsupported.");
+            }
+            else if(action.Keys.Secondary!=first.Action.Keys.Secondary||action.RelativeTo!=first.Action.RelativeTo||
+                input.Profile.UseAnimOffset!=1||CinematicOverlapCensus.ClassifyProfile(input.Profile)!=CinematicOverlapCensus.Profile.Candidate)
+                throw new InvalidDataException("Relative actors require a shared literal address and an unmodified animation offset.");
+            if(input.Profile is not {BodyRetarget:1,AnimMask:0,RawMpaaFlag1:1,RawMpaaFlag2:1}||
                 input.Segment.Animation is not {StartFrame:0,Speed:1,Loops:1}||
                 input.Segment.Bind(binding.Timing) is not {} segment||time<segment.TimelineStart||time>=segment.TimelineEnd||
                 segment.SourceSeconds(time-segment.TimelineStart)!=input.Seconds||
                 !binding.HasRigidOwnerSample(0)||!binding.HasRigidOwnerSample(input.Seconds))
                 throw new InvalidDataException("This interval needs unsupported timing, masking, blending or retargeting.");
 
-            // 0x140acd986 initializes owner(start) * address. 0x1403e0b98..0x1403e0efd
+            // PC ecf52321: Absolute (+58) returns the sampled owner at 0x140acd515..589
+            // before address composition. Keep the raw track and already-skinned mesh.
+            // Relative: 0x140acd986 initializes owner(start) * address. 0x1403e0b98..0x1403e0efd
             // applies current * inverse(previous) to that placement. 0x1403e0d91..0x1403e0dab
             // scales only the translation delta by target height / source height. For rigid
             // roots with no wrap, these deltas telescope from trim start, never from the
             // first visible action sample (which can have a nonzero local timing offset).
             var local=binding.RootLocalAt(input.Seconds);
             var unadjusted=local.Translation;
-            if(binding.TranslationScale!=1)
+            if(!absolute&&binding.TranslationScale!=1)
             {
                 var origin=binding.RootLocalAt(0).Translation;
                 local.Translation=origin+(local.Translation-origin)*binding.TranslationScale;
             }
-            var owner=local*anchor;
+            var owner=absolute?local:local*anchor;
             var joints=binding.GlobalPose(input.Seconds,true,token);
             var points=new Vector3[joints.Length];
             for(int i=0;i<points.Length;i++)
@@ -95,11 +137,12 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
             }
             poses.Add(new(owner,Array.AsReadOnly(points),binding.Joints)
             {
+                AbsoluteFallback=fallback,
                 Placement=input.ActionIndex<0?null:new(binding.Revision,binding.ClipIdentity,input.ActionIndex,
-                    input.Seconds,Matrix4x4.CreateTranslation(local.Translation-unadjusted)*anchor)
+                    input.Seconds,absolute?Matrix4x4.Identity:Matrix4x4.CreateTranslation(local.Translation-unadjusted)*anchor)
             });
         }
-        return new(address.ObjectGuid,anchor,poses.AsReadOnly());
+        return new(addressId,anchor,poses.AsReadOnly()){UsesAbsoluteOwners=absolute};
     }
 }
 

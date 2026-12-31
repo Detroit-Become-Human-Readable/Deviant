@@ -768,6 +768,7 @@ public sealed partial class AssetViewportService : IDisposable
         internal int ReducedTextures => entry.ReducedTextures;
         internal int ResizedTextures => entry.ResizedTextures;
         public bool SurfaceMapped => entry.GraphTechnique?.IsSurfaceGraph == true;
+        internal bool SamplesSlot(int slot) => entry.GraphTechnique?.TextureSlots.Contains(slot) == true;
         public bool IsTransparent => entry.GraphTechnique?.IsTransparent ?? false;
         public bool RequiresSceneDepth => entry.GraphTechnique?.RequiresSceneDepth == true;
         public bool RequiresSceneColor => entry.GraphTechnique?.RequiresSceneColor == true;

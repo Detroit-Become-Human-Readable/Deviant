@@ -157,12 +157,12 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         storedRoot=new CheckBox{Content="Show stored root motion (isolated)",IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,0,4),
             ToolTip="Apply each clip’s stored root transform within its own tile. Actors without a verified root track or complete skinning stay in place. Scene placement is unavailable."};
         options.Children.Add(storedRoot);
-        sharedRig=new CheckBox{Content="Shared rig view (stored address)",IsEnabled=false,Margin=new Thickness(16,4,0,4),
+        sharedRig=new CheckBox{Content="Shared rig view",IsEnabled=false,Margin=new Thickness(16,4,0,4),
             Visibility=rigSource!=null&&actors.Count>1&&sequence.HasStoredClock?Visibility.Visible:Visibility.Collapsed,
-            ToolTip="Compare strict skeletons and stored root motion around one script address. Requires matching action profiles and a shared literal address."};
+            ToolTip="Compare stored absolute roots or relative motion around one literal script address. Runtime attachments are unsupported."};
         options.Children.Add(sharedRig);
         solidActors=new CheckBox{Content="Show actor meshes",Visibility=Visibility.Collapsed,Margin=new Thickness(12,4,0,4),
-            ToolTip="Show the loaded skinned meshes in actor colors using the same estimated address. No scene or game camera is loaded."};
+            ToolTip="Show the loaded skinned meshes in actor colors at the estimated script positions."};
         options.Children.Add(solidActors);
         nativeMaterials=new CheckBox{Content="Preview materials",Visibility=Visibility.Collapsed,Margin=new Thickness(12,4,0,4),
             ToolTip="Reuse native material graphs and preview textures from the loaded actors. Unsupported parts may appear neutral or use a diagnostic color."};
@@ -228,9 +228,9 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             materialStatus.Visibility=textured?Visibility.Visible:Visibility.Collapsed;
             materialStatus.Text=textured?"Checking loaded material bindings…":"";
             descriptionText.Text=enabled
-                ?textured?"Stored mesh estimate · Fixed script address with preview textures. In-game lighting, placement and camera are unverified."
+                ?textured?"Stored mesh estimate · Preview textures. In-game lighting, placement and camera are unverified."
                 :(solidActors.IsChecked==true?"Stored mesh estimate":"Stored rig estimate")+
-                 " · Assumes a fixed, unattached script address. The rings mark actor roots. In-game placement and camera are unverified."
+                 " · The rings mark actor roots. In-game placement and camera are unverified."
                 :isolatedDescription;
             experimental.IsEnabled=storedRoot.IsEnabled=!enabled;
             try{await SeekAsync(controller.Position);}
@@ -427,7 +427,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         token.ThrowIfCancellationRequested();
         framing!.Present(viewport,pose);
         var issues=viewport.RendererIssues;
-        materialStatus.Text=$"Native material inputs {scene.PreparedParts}/{scene.TotalParts} parts · {scene.ColorTextureParts} with color textures · {scene.TextureCount} preview maps"+
+        materialStatus.Text=(layout.UsesAbsoluteOwners?"Stored absolute roots · ":"")+
+            $"Native material inputs {scene.PreparedParts}/{scene.TotalParts} parts · {scene.ColorTextureParts} with color textures · {scene.TextureCount} preview maps"+
             (scene.PreparedParts<scene.TotalParts?$" · {scene.TotalParts-scene.PreparedParts} neutral fallback parts":"")+
             (issues.Count>0?$" · {issues.Count} renderer warnings. {issues[0].Message}":"");
     }

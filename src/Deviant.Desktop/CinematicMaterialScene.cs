@@ -29,7 +29,8 @@ public sealed class CinematicMaterialScene : IDisposable
         CinematicRigLayout layout,IReadOnlyList<Slot?> slots,CancellationToken token)
     {
         CinematicMeshFrame.Validate(layout,slots,token);
-        if(actors.Count!=slots.Count||layout.AddressId==0)throw new InvalidDataException("Missing shared actor address.");
+        if(actors.Count!=slots.Count||(!layout.UsesAbsoluteOwners&&layout.AddressId==0))
+            throw new InvalidDataException("Missing shared actor placement.");
         var revision=actors[0].Model.Revision;
         var budget=actors[0].Model.MemoryBudget;
         int count=slots.Sum(s=>s!.Pose.Primitives.Count);
@@ -45,7 +46,8 @@ public sealed class CinematicMaterialScene : IDisposable
             var keys=new HashSet<string>(StringComparer.Ordinal);
             var textures=new HashSet<ResourceIdentity>();
             int ready=0,textured=0;
-            var minimum=layout.Address.Translation;var maximum=minimum;
+            var minimum=layout.UsesAbsoluteOwners?new Vector3(float.PositiveInfinity):layout.Address.Translation;
+            var maximum=layout.UsesAbsoluteOwners?new Vector3(float.NegativeInfinity):minimum;
             for(int i=0;i<actors.Count;i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -123,7 +125,8 @@ public sealed class CinematicMaterialScene : IDisposable
     {
         var revision=Snapshot.Revision;
         CinematicMeshFrame.Validate(layout,slots,token);
-        if(layout.AddressId!=AddressId||slots.Count!=meshes.Length)throw new InvalidDataException("Shared address or roster changed.");
+        if(layout.AddressId!=AddressId||layout.UsesAbsoluteOwners!=(AddressId==0)||slots.Count!=meshes.Length)
+            throw new InvalidDataException("Shared placement mode, address or roster changed.");
         var parts=new Dictionary<string,MeshPrimitive>(TotalParts,StringComparer.Ordinal);
         var transforms=new Dictionary<string,Matrix4x4>(TotalParts,StringComparer.Ordinal);
         for(int i=0;i<meshes.Length;i++)
