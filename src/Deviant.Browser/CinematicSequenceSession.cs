@@ -527,5 +527,5 @@ public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePrev
             catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
     }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{DisposeExperimental();timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}
+    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{ReleaseRigLayout();DisposeExperimental();timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}
 }

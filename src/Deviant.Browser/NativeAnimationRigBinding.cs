@@ -617,6 +617,12 @@ public sealed class NativeAnimationRigBinding
     }
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;
+    internal bool HasRigidOwnerSample(float seconds)
+    {
+        if(rootTrack!=0||referencePose is not {HasHeight:true,Height:>0}||clip.SourceHeight<=0)return false;
+        var owner=clip.Sample(seconds,rootTrack);
+        return owner.Scale is {X:1,Y:1,Z:1} && MathF.Abs(owner.Rotation.LengthSquared()-1)<.00001f;
+    }
 
     /// <summary>
     /// Proves an owner-only clip from its complete, already decoded native samples.

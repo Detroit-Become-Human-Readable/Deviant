@@ -28,6 +28,14 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     public ComboBox SharedMotionPicker=>sharedMotion;
     public Button PlaybackButton=>play;
     private readonly CheckBox experimental,storedRoot;
+    private readonly CheckBox sharedRig;
+    private readonly CinematicRigCanvas rigCanvas;
+    private readonly ICinematicRigLayoutSource? rigSource;
+    private readonly TextBlock descriptionText;
+    private readonly string isolatedDescription;
+    private bool rigRequested;
+    public CheckBox SharedRigCheckBox=>sharedRig;
+    public CinematicRigLayout? PublishedRigLayout {get;private set;}
     private bool experimentalEnabled;
     private readonly TextBlock coverageStatus;
     private CancellationTokenSource? coverageCancellation;
@@ -89,6 +97,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     {
         this.sequence=sequence??throw new ArgumentNullException(nameof(sequence));
         coverageSession=sequence as CinematicSequenceSession;
+        rigSource=sequence as ICinematicRigLayoutSource;
         actors=sequence.PreviewActors;
         if(actors.Count is <1 or >3)throw new ArgumentException("One to three qualified source actor sessions required.",nameof(sequence));
         viewports=Enumerable.Range(0,actors.Count).Select(_=>new AssetViewport()).ToArray();tileShields=new Border[viewports.Length];tileReasons=new TextBlock[viewports.Length];
@@ -104,7 +113,9 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             :"One isolated actor. "+(sequence.OmittedStoredRoles>0?$"{sequence.OmittedStoredRoles} other animation {(sequence.OmittedStoredRoles==1?"role":"roles")} omitted. ":"")+
              (sequence.HasExperimentalOverlapCandidate?"Overlapping stored actions remain blank in strict preview; enable the optional joint-only preview to check them."
                 :"Clips follow the stored action times. Gaps and unverified poses stay blank. Scene placement is unavailable.");
-        head.Children.Add(new TextBlock{Text=description,TextWrapping=TextWrapping.Wrap});
+        isolatedDescription=description;
+        descriptionText=new TextBlock{Text=description,TextWrapping=TextWrapping.Wrap};
+        head.Children.Add(descriptionText);
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var actions=new WrapPanel();footer.Children.Add(actions);
         play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,8,0)};actions.Children.Add(play);
@@ -119,6 +130,10 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         storedRoot=new CheckBox{Content="Show stored root motion (isolated)",IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,0,4),
             ToolTip="Apply each clip’s stored root transform within its own tile. Actors without a verified root track or complete skinning stay in place. Scene placement is unavailable."};
         options.Children.Add(storedRoot);
+        sharedRig=new CheckBox{Content="Shared rig view (stored address)",IsEnabled=false,Margin=new Thickness(16,4,0,4),
+            Visibility=rigSource!=null&&actors.Count>1&&sequence.HasStoredClock?Visibility.Visible:Visibility.Collapsed,
+            ToolTip="Compare strict skeletons and stored root motion around one script address. Requires matching action profiles and a shared literal address."};
+        options.Children.Add(sharedRig);
         experimental.Checked+=ExperimentalChanged;experimental.Unchecked+=ExperimentalChanged;
         async void ExperimentalChanged(object sender,RoutedEventArgs e){if(experimentalEnabled==(experimental.IsChecked==true))return;try{await SetExperimentalOverlapAsync(experimental.IsChecked==true);}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}}
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
@@ -138,9 +153,25 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             tileReasons[i]=new TextBlock{TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(24)};
             tileShields[i]=new Border{Child=tileReasons[i],Visibility=Visibility.Visible};tileShields[i].SetResourceReference(Border.BackgroundProperty,"WindowBackground");tileGrid.Children.Add(tileShields[i]);tile.Children.Add(tileGrid);
         }
+        rigCanvas=new CinematicRigCanvas(actors.Select(a=>a.Label)){Visibility=Visibility.Collapsed};
+        Grid.SetColumnSpan(rigCanvas,viewports.Length);grid.Children.Add(rigCanvas);
         shieldText=new TextBlock{Text="Preparing actor frames…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
         shield=new Border{Child=shieldText,Visibility=Visibility.Visible};shield.SetResourceReference(Border.BackgroundProperty,"WindowBackground");Grid.SetColumnSpan(shield,viewports.Length);grid.Children.Add(shield);
         controller=new AnimationPlaybackController(Dispatcher,sequence.KnownDuration,UpdateFrameAsync){Loop=false};
+        sharedRig.Checked+=RigChanged;sharedRig.Unchecked+=RigChanged;
+        async void RigChanged(object sender,RoutedEventArgs e)
+        {
+            if(disposed||sourceInvalid||CoverageCheckActive||rigSource is null)return;
+            controller.Pause();
+            bool enabled=sharedRig.IsChecked==true;
+            descriptionText.Text=enabled
+                ?"Stored rig estimate · Assumes a fixed, unattached script address. The rings mark actor roots. In-game placement and camera are unverified."
+                :isolatedDescription;
+            experimental.IsEnabled=storedRoot.IsEnabled=!enabled;
+            try{await SeekAsync(controller.Position);}
+            catch(OperationCanceledException){}
+            catch(Exception error){ShowFailure(error);}
+        }
         SetMotionChoices(sequence.InitialSharedMotion is {} initial?[initial]:[]);
         sharedMotion.SelectionChanged+=async(_,_)=>{
             if(changingMotion||!sharedMotion.IsEnabled||disposed||sourceInvalid||CoverageCheckActive)return;
@@ -220,7 +251,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         double restore=controller.Position;
         controller.Pause();SetMotionChoices(sequence.InitialSharedMotion is {} initial?[initial]:[]);sharedMotion.IsEnabled=false;
         using var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);coverageCancellation=own;
-        play.IsEnabled=slider.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;checkCoverage.Content="Cancel coverage check";
+        sharedRig.IsEnabled=play.IsEnabled=slider.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;checkCoverage.Content="Cancel coverage check";
         LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageStatus.Text="Preparing selected actor coverage check.";RefreshCoverage();
         CinematicSequenceSession.CoverageCheckResult? pendingResult=null;
         try
@@ -256,7 +287,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             pendingResult?.Dispose();
             if(ReferenceEquals(coverageCancellation,own))coverageCancellation=null;
             if(!disposed&&!lifetime.IsCancellationRequested)
-            {checkCoverage.Content="Check animation coverage";sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=!sourceInvalid;}
+            {
+                checkCoverage.Content="Check animation coverage";
+                sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=!sourceInvalid;
+                experimental.IsEnabled=storedRoot.IsEnabled=!sourceInvalid&&sharedRig.IsChecked!=true;
+            }
         }
     }
     private static string DescribeCoverage(CinematicSequenceSession.CoverageCheckResult value)
@@ -270,7 +305,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private async Task InitializeCoreAsync()
     {
         initializing=true;
-        try{for(int i=0;i<viewports.Length;i++)await load(i,actors[i].Model,lifetime.Token);await controller.SeekAsync(sequence.Start-sequence.KnownStart);lifetime.Token.ThrowIfCancellationRequested();sharedMotion.IsEnabled=slider.IsEnabled=play.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=true;checkCoverage.IsEnabled=coverageSession is not null;}
+        try{for(int i=0;i<viewports.Length;i++)await load(i,actors[i].Model,lifetime.Token);await controller.SeekAsync(sequence.Start-sequence.KnownStart);lifetime.Token.ThrowIfCancellationRequested();sharedRig.IsEnabled=sharedMotion.IsEnabled=slider.IsEnabled=play.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=true;checkCoverage.IsEnabled=coverageSession is not null;}
         finally{initializing=false;}
     }
     public async Task SeekAsync(double elapsed)
@@ -286,7 +321,14 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);token=linked.Token;
         pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preparing actor frames…";status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
         ClearPublication();
-        bool useExperimental=experimentalEnabled;
+        bool showRig=sharedRig.IsChecked==true&&rigSource!=null;
+        bool useExperimental=experimentalEnabled&&!showRig;
+        if(showRig){inPlace=false;rigRequested=true;}
+        else if(rigRequested)
+        {
+            rigCanvas.Present(null);rigCanvas.Visibility=Visibility.Collapsed;
+            rigSource?.ReleaseRigLayout();rigRequested=false;
+        }
         using var frame=await Task.Run(()=>sequence.SamplePreviewAsync(elapsed,useExperimental,inPlace,token),token);
         token.ThrowIfCancellationRequested();
         if(frame.Slots.Count!=actors.Count||frame.UnavailableReasons.Count!=actors.Count)
@@ -299,19 +341,32 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         }
         ulong current=++serial;
         // Qualify only available slots; blank covers and all upload receipts are published as one state.
-        var uploads=Enumerable.Range(0,viewports.Length).Where(i=>frame.Slots[i] is not null).Select(UploadAsync).ToArray();
-        var accepted=await Task.WhenAll(uploads);token.ThrowIfCancellationRequested();
-        if(accepted.Any(a=>!a)||current!=serial)throw new InvalidOperationException("Not all actor tiles accepted the shared frame.");
+        string? rigReason=null;
+        if(showRig)
+        {
+            CinematicRigLayout? layout=null;
+            try{layout=await Task.Run(()=>rigSource!.GetRigLayoutAsync(frame,token),token);}
+            catch(ArchiveException error)when(error.Code=="AssetMemoryLimit"){rigReason="Insufficient memory for the shared rig view.";}
+            catch(System.IO.InvalidDataException error){rigReason=error.Message;}
+            token.ThrowIfCancellationRequested();
+            rigCanvas.Present(layout,rigReason);rigCanvas.Visibility=Visibility.Visible;PublishedRigLayout=layout;
+        }
+        else
+        {
+            var uploads=Enumerable.Range(0,viewports.Length).Where(i=>frame.Slots[i] is not null).Select(UploadAsync).ToArray();
+            var accepted=await Task.WhenAll(uploads);token.ThrowIfCancellationRequested();
+            if(accepted.Any(a=>!a)||current!=serial)throw new InvalidOperationException("Not all actor tiles accepted the shared frame.");
+        }
         for(int i=0;i<viewports.Length;i++)
         {
             tileReasons[i].Text=frame.UnavailableReasons[i]??"Actor pose unavailable.";
-            tileShields[i].Visibility=frame.Slots[i] is null?Visibility.Visible:Visibility.Collapsed;
+            tileShields[i].Visibility=showRig||frame.Slots[i] is null?Visibility.Visible:Visibility.Collapsed;
         }
         PublishedExperimentalSources=frame.Slots.Select(s=>s?.ExperimentalSources).ToArray();PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=frame.SourceSeconds.ToArray();PublishedActorSlots=frame.Slots.Select(s=>(float?)s?.SourceSeconds).ToArray();PublishedActorClips=frame.Slots.Select(s=>s?.Clip).ToArray();PublishedActorActions=frame.Slots.Select(s=>(int?)s?.ActionIndex).ToArray();PublishedUnavailableReasons=frame.UnavailableReasons.ToArray();PublishedShot=frame.Stored?.Shot;PublishedSequence=current;
         PublishedRootMotionSources=frame.Slots.Select(s=>s?.Pose.StoredRootMotionSource).ToArray();
         PublishedRootMotionRefusals=frame.Slots.Select(s=>s?.Pose.StoredRootMotionRefusal).ToArray();
         status.Text=$"Stored cutscene {frame.TimelineSeconds:0.###} / {sequence.KnownEnd:0.###} s | "+
-            string.Join(" | ",Enumerable.Range(0,viewports.Length).Select(i=>$"{actors[i].Label}: {ActorStatus(i)}"))+StoredStatus(frame.Stored);
+            (rigReason??string.Join(" | ",Enumerable.Range(0,viewports.Length).Select(i=>$"{actors[i].Label}: {ActorStatus(i)}")))+StoredStatus(frame.Stored);
         camera.Text=frame.Stored?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
         if(coverageSession is not null&&shownAlternateCount!=coverageSession.VerifiedAlternateActionCount)RefreshCoverage();
         LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;
@@ -321,13 +376,14 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             var times=slot.ExperimentalSources is {} sources
                 ?string.Join(" + ",sources.Select(source=>$"{source.SourceSeconds:0.###} s"))+" (experimental joints only; scalars/world not rendered)"
                 :$"{slot.SourceSeconds:0.###} s";
-            if(inPlace)return times;
+            if(inPlace||showRig)return times;
             return slot.Pose.StoredRootMotionRefusal is {} reason?$"{times} · In place. {reason}":times+" · Stored root (isolated)";
         }
         async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
     }
     private void ClearPublication()
     {
+        PublishedRigLayout=null;
         PublishedRootMotionSources=[];PublishedRootMotionRefusals=[];
         PublishedExperimentalSources=[];PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;
     }
@@ -338,9 +394,10 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         controller.Pause();ClearMotionLoop();
         if(e is ArchiveException {Code:"SourceChanged"})
         {
+            rigCanvas.Present(null);rigSource?.ReleaseRigLayout();rigRequested=false;
             sourceInvalid=true;LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageCancellation?.Cancel();
             coverageStatus.Text="Coverage source changed. Reopen the cutscene to check again.";RefreshCoverage();
-            sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;
+            sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;
         }
         LastFailure=e.Message;pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";
         status.Text=e.Message;camera.Text="Camera values unavailable.";ClearPublication();
@@ -349,6 +406,6 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed)return;disposed=true;lifetime.Cancel();
         try{try{coverageCancellation?.Cancel();if(coverageTask is {} checking)await checking;if(initializing&&initialization is {} init)await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}finally{await controller.DisposeAsync();}}
-        finally{try{LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
+        finally{try{rigCanvas.Present(null);PublishedRigLayout=null;if(rigRequested)rigSource?.ReleaseRigLayout();LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
     }
 }

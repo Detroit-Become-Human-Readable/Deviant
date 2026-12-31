@@ -854,6 +854,7 @@ partial class Program
     Console.WriteLine("PASS isolated strict and experimental owner transforms, two roots, child, reverse seek, switch-off, missing/invalid owner, partial skin, cancellation and release.");
  }
  [STAThread] static void Main(string[] args){
+  if(args is [var rigPath,"--shared-rig"]){CheckRigDrawing(CheckPinnedRigAsync(rigPath).GetAwaiter().GetResult());return;}
   if(args is [var indexPath,"--shared-clock-metadata"]){CheckSharedClockMetadataAsync(indexPath).GetAwaiter().GetResult();return;}
   if(args is ["--stored-root-motion"]){CheckStoredRootMotionAsync().GetAwaiter().GetResult();return;}
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;

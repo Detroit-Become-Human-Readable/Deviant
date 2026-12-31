@@ -156,7 +156,7 @@ partial class Program
         }
     }
 
-    sealed class TimedActors(int count,RenderAssetSnapshot snapshot,Func<int,double,bool,CancellationToken,Slot> prepare):ICutscenePreviewSource
+    sealed class TimedActors(int count,RenderAssetSnapshot snapshot,Func<int,double,bool,CancellationToken,Slot> prepare):ICutscenePreviewSource,ICinematicRigLayoutSource
     {
         public string Name=>"Shared interval";
         public IReadOnlyList<CutscenePreviewActor> PreviewActors {get;}=Enumerable.Range(1,count).Select(i=>new CutscenePreviewActor($"Actor {i}",snapshot)).ToArray();
@@ -170,6 +170,18 @@ partial class Program
         public int OmittedStoredRoles=>0;
         public SpanReceipt InitialSharedMotion=>new(Start,End,1,2,count==3?3:null);
         public bool WrongAction;
+        public int RigReads,RigReleases;
+        public Func<CancellationToken,Task>? DelayRig;
+        public void ReleaseRigLayout()=>RigReleases++;
+        public async Task<CinematicRigLayout> GetRigLayoutAsync(ICutscenePreviewFrame frame,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();RigReads++;
+            if(Interlocked.Exchange(ref DelayRig,null) is {} delay)await delay(token);
+            if(frame.Slots.Any(x=>x?.Pose.StoredRootMotionSource==null))throw new InvalidDataException("No common pose.");
+            var rigs=frame.Slots.Select((x,i)=>new CinematicRigPose(System.Numerics.Matrix4x4.Identity,
+                [new(i,0,0),new(i,x!.SourceSeconds,0)],[new(1,0,null),new(2,1,0)])).ToArray();
+            return new CinematicRigLayout(1,System.Numerics.Matrix4x4.Identity,rigs);
+        }
         public Task<ICutscenePreviewFrame> SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token)
         {
             var slots=new Slot?[count];
@@ -213,6 +225,36 @@ partial class Program
             if(window.PublishedRootMotionSources.Any(x=>x?.Ordinal!=3))throw new Exception("Owner identity changed.");
             await window.SetStoredRootMotionAsync(false);
             if(window.PublishedRootMotionSources.Any(x=>x!=null)||picker.SelectedIndex!=1)throw new Exception("Loop reset or owner survived.");
+            if(source.RigReads!=0||window.SharedRigCheckBox.IsChecked==true)throw new Exception("Shared rig was not opt-in.");
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool cancelled=false;
+            source.DelayRig=async ct=>{
+                entered.SetResult();
+                try{await Task.Delay(TimeSpan.FromSeconds(3),ct);}
+                catch(OperationCanceledException)when(ct.IsCancellationRequested){cancelled=true;}
+            };
+            window.SharedRigCheckBox.IsChecked=true;
+            await entered.Task.WaitAsync(deadline.Token);
+            window.SharedRigCheckBox.IsChecked=false;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(!cancelled||window.PublishedRigLayout!=null||source.RigReleases!=1||window.ActorTilesBlank)
+                throw new Exception("Cancelled first layout leaked a stale frame or session.");
+            var startUploads=uploads.Count;
+            window.SharedRigCheckBox.IsChecked=true;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.PublishedRigLayout?.Poses.Count!=count||window.StoredRootMotionCheckBox.IsEnabled||
+                window.ExperimentalOverlapCheckBox.IsEnabled||uploads.Count!=startUploads)throw new Exception("Shared rig was mixed with isolated pose uploads.");
+            await window.SeekAsync(.4);
+            await window.SeekAsync(.25);
+            if(window.PublishedRigLayout?.Poses[0].Joints[1].Y!=.25f)throw new Exception("Stale layout after backwards seek.");
+            await window.SeekAsync(.55);
+            if(window.PublishedRigLayout!=null||!window.ActorTilesBlank)throw new Exception("Shared rig leaked into gap.");
+            window.SharedRigCheckBox.IsChecked=false;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.PublishedRigLayout!=null||source.RigReleases!=2||!window.StoredRootMotionCheckBox.IsEnabled)
+                throw new Exception("Shared rig toggle retained its inputs.");
+            picker.SelectedIndex=1;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
             window.PlaybackButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             double previous=4.25;int wraps=0;
             while(wraps<2)
@@ -236,5 +278,7 @@ partial class Program
             if(!window.ActorTilesBlank||picker.SelectedIndex!=0||uploads.Count!=before)throw new Exception("Wrong action published.");
         }
         Console.WriteLine("PASS unshown 2/3 actor loop selection, independent clocks, owner reset, half-open gaps and action mismatch.");
+        CheckRigTransform();
+        Console.WriteLine("PASS shared rig opt-in, backward seek, release, unavailable gap, address convention and noncommuting placement controls.");
     }
 }

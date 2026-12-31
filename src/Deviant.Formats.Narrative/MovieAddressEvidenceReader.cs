@@ -211,8 +211,20 @@ public static class MovieAddressEvidenceReader
                 transform.HeaderExtent.Offset, Vector(position, true),
                 new(Number(Required(rotation, 0x4EB74)), Number(Required(rotation, 0x570A98)),
                     Number(Required(rotation, 0x5962C)), rotation.HeaderExtent.Offset),
-                scale is null ? null : Vector(scale, false));
+                scale is null ? null : Vector(scale, false))
+            {
+                LiteralTransformOnly = scale != null && components!.ChildCount == 1 &&
+                    Required(address, Properties).ChildCount == 1 && attrs.ChildCount == 3 &&
+                    Only(obj, Parent, GuidField, Label, Components) &&
+                    Only(address, Marker, GuidField, Properties) && Only(transform, TypeHash, Marker, GuidField, Attributes) &&
+                    Only(position, TypeHash, Marker, GuidField, 'X', 'Y', 'Z', 'W') &&
+                    Only(rotation, TypeHash, Marker, GuidField, 0x4EB74, 0x570A98, 0x5962C) &&
+                    Only(scale, TypeHash, Marker, GuidField, 'X', 'Y', 'Z', 'W')
+            };
         }
+
+        private bool Only(Node parent, params uint[] allowed) =>
+            children[parent.NodeId].All(child => !child.IsAliased && allowed.Contains(child.PropertyNameHash));
 
         private MovieAddressVector Vector(Node attribute, bool requireXyz)
         {

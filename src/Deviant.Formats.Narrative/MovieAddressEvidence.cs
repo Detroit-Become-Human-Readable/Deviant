@@ -17,9 +17,13 @@ public sealed record MovieAddressVector(MovieAddressNumber? X, MovieAddressNumbe
 public sealed record MovieAddressAngles(MovieAddressNumber Head, MovieAddressNumber Pitch,
     MovieAddressNumber Roll, long AttributeOffset);
 
-/// <summary>Authored fields only. Euler convention, scale defaults and runtime composition are unknown.</summary>
+/// <summary>Authored fields only. This value never claims runtime attachment or placement.</summary>
 public sealed record MovieStoredAddress(ulong ObjectGuid, long GuidOffset, long ComponentOffset,
-    long TransformOffset, MovieAddressVector Position, MovieAddressAngles Rotation, MovieAddressVector? Scale);
+    long TransformOffset, MovieAddressVector Position, MovieAddressAngles Rotation, MovieAddressVector? Scale)
+{
+    // Deliberately narrower than inspection. Do not evaluate extensions or variable-backed attributes.
+    public bool LiteralTransformOnly { get; init; }
+}
 
 /// <summary>A missing ObjectId and an explicitly stored zero remain distinct.</summary>
 public sealed record MovieAddressReference(long AttributeOffset, ulong? ObjectId, long? ObjectIdOffset,

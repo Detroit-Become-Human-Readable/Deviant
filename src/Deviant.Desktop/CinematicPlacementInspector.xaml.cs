@@ -130,7 +130,9 @@ public partial class CinematicPlacementInspector : UserControl
             };
             Values.Text = $"Position   {Axes(address.Position)}\nRotation   Head {Number(rotation.Head)}   " +
                 $"Pitch {Number(rotation.Pitch)}   Roll {Number(rotation.Roll)}\nScale   {scale}";
-            Caution.Text = "Raw script values. Rotation order and in-game placement are unverified.";
+            Caution.Text = address.LiteralTransformOnly
+                ? "Angles are in degrees. Runtime attachments and in-game placement are unverified."
+                : "Additional fields may affect this transform. In-game placement is unverified.";
         }
         else if (target.Kind is MovieRelativeTargetKind.DirectObject or MovieRelativeTargetKind.FallbackObject)
         {

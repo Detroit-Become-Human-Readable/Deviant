@@ -96,6 +96,18 @@ internal static partial class MovieAddressChecks
             a.RelativeTo is { Kind: Kind.AddressCandidate, SelectedSlot: MovieAddressSlot.Fallback,
                 Primary.ObjectId: null, Fallback.ObjectId: Target, Address.ObjectGuid: Target }, "exact fallback with extra fields");
         var transform = a.RelativeTo.Address!;
+        check(!transform.LiteralTransformOnly, "inspect extended addresses without using them for shared rigs");
+        byte[] Literal(params byte[][] extraScaleFields)
+        {
+            var position = Descriptor(0x6A0AB2E,0xAD40314,Number('X',1),Number('Y',2),Number('Z',3));
+            var rotation = Descriptor(0x6A8ABCE,0x10C1DB3,Number(0x4EB74,1),Number(0x570A98,0),Number(0x5962C,0));
+            var attrs = List(0x8FD4173,position,rotation,Descriptor(0x599825,0xAD40314,extraScaleFields));
+            return Record(Target,0,"address",Obj(Id(0x4F8E898,0x58DD3B3),List(0x6CCD6A3,Descriptor(0x859AD0D,0xFB1FD4D,attrs))));
+        }
+        check(Read(Fixture(address:Literal())).Actions.Single().RelativeTo.Address?.LiteralTransformOnly==true,
+            "plain stored address can be considered for a shared rig");
+        check(Read(Fixture(address:Literal(Text(0x0F7EE174,"scale")))).Actions.Single().RelativeTo.Address?.LiteralTransformOnly==false,
+            "VariableId scale override stays inspectable but excluded from shared rigs");
         check(transform.Position is { X.Value: 1.5, Y.Value: -3.45, Z.Value: 1.000000001, W.Value: 1 } &&
             transform.Rotation is { Head.Value: -5, Pitch.Value: 2, Roll.Value: 3 } &&
             transform.Scale is { X: null, Y: null, Z: null, W: null }, "four numeric encodings, raw HPR and absent scale");
