@@ -36,9 +36,19 @@ public partial class App : Application
             var audioWindow = AudioWindowFactory?.Invoke() ?? new AudioWindow();
             audioWindow.InitializeBackgroundMusic();
             if (AudioWindowFactory is null)
-                audioWindow.SourceInitialized += (_, _) => WindowPlacement.ApplyInitial(audioWindow);
+            {
+                if (StartupPresentationDiagnostic.IsRequested(e.Args) && WorkflowDiagnostics.Current is { } log)
+                    audioWindow.EnableStartupPresentationDiagnostic(log);
+                audioWindow.SourceInitialized += (_, _) =>
+                {
+                    audioWindow.RecordStartupPresentation(StartupPresentationPhase.SourceInitialized);
+                    var placement = WindowPlacement.ApplyInitial(audioWindow);
+                    audioWindow.RecordStartupPresentation(StartupPresentationPhase.Placement, placement);
+                };
+            }
             MainWindow = audioWindow;
             audioWindow.Show();
+            audioWindow.RecordStartupPresentation(StartupPresentationPhase.ShowReturned);
         }
         else
         {

@@ -80,6 +80,9 @@ public static class MaterialExportPlanReader
                     r.CatalogReferenceIndices.ToImmutableArray(), r.FollowingUInt32)).ToImmutableArray(),
                 evidence.Payloads.Select(p => Stored(p.Identity.Ordinal, p.Extent)).ToImmutableArray(),
                 decoded.SupportedMips.ToImmutableArray(), profile,
+                new(metadata.FirstByte, metadata.PostSelectorBoolean || decoded.Conversion != null,
+                    metadata.SizeGroupSelector, metadata.DescriptorCount, metadata.MipSizeCount,
+                    metadata.Mip0Width, metadata.Mip0Height, NativeTextureDecoder.IsSrgb(source)),
                 others.Count(s => (s.Key with { Slot = key.Slot }) == key),
                 others.Count(s => s.TextureResource == binding.Receipt.TextureResource));
 

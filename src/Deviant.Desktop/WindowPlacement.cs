@@ -24,18 +24,21 @@ internal static class WindowPlacement
         return fitted != requested || minWidth > workArea.Width || minHeight > workArea.Height;
     }
 
-    internal static void ApplyInitial(Window window)
+    internal enum InitialResult { Applied, AlreadyFits, NativeBoundsUnavailable, CompositionTargetUnavailable, WorkAreaUnavailable }
+
+    internal static InitialResult ApplyInitial(Window window)
     {
         var handle = new WindowInteropHelper(window).Handle;
         var monitor = MonitorFromWindow(handle, 2);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (handle == IntPtr.Zero || !GetMonitorInfo(monitor, ref info) || !GetWindowRect(handle, out var bounds)) return;
+        if (handle == IntPtr.Zero || !GetMonitorInfo(monitor, ref info) || !GetWindowRect(handle, out var bounds)) return InitialResult.NativeBoundsUnavailable;
         var source = HwndSource.FromHwnd(handle);
-        if (source?.CompositionTarget is not { } target) return;
+        if (source?.CompositionTarget is not { } target) return InitialResult.CompositionTargetUnavailable;
         var transform = new System.Windows.Media.MatrixTransform(target.TransformFromDevice);
         var requested = transform.TransformBounds(bounds.ToRect());
         var workArea = transform.TransformBounds(info.Work.ToRect());
-        if (!TryGetInitialFit(requested, workArea, window.MinWidth, window.MinHeight, out var fitted)) return;
+        if (workArea.IsEmpty || workArea.Width <= 0 || workArea.Height <= 0) return InitialResult.WorkAreaUnavailable;
+        if (!TryGetInitialFit(requested, workArea, window.MinWidth, window.MinHeight, out var fitted)) return InitialResult.AlreadyFits;
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.MinWidth = Math.Min(window.MinWidth, workArea.Width);
         window.MinHeight = Math.Min(window.MinHeight, workArea.Height);
@@ -43,6 +46,7 @@ internal static class WindowPlacement
         window.Height = fitted.Height;
         window.Left = fitted.Left;
         window.Top = fitted.Top;
+        return InitialResult.Applied;
     }
 
     [StructLayout(LayoutKind.Sequential)]

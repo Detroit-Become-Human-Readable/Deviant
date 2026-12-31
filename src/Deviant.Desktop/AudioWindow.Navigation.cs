@@ -210,6 +210,7 @@ public partial class AudioWindow
     }
     public async Task ShowMoviesAsync(CancellationToken token=default){if(session is null)return;ShowBrowse("movies");await moviesView.LoadAsync(session.Snapshot,token);RefreshActivity();} private void Home_Click(object sender,RoutedEventArgs e)
     {
+        var sampleStartupHome = RecordStartupPresentation(StartupPresentationPhase.HomeBefore);
         SelectLibraryTab();
         SuspendPhysics();
         BeginNavigation();
@@ -221,6 +222,7 @@ public partial class AudioWindow
         BookmarkButton.IsEnabled=SaveFilterButton.IsEnabled=false;UpdatePlaybackPresentation();
         UpdateExplorerStatus();
         UpdateWorkspaceStatus();
+        if (sampleStartupHome) RecordStartupPresentation(StartupPresentationPhase.HomeAfter);
     }
     private void UpdateWorkspaceStatus()
     {

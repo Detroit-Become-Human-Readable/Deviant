@@ -44,6 +44,7 @@ public sealed record MaterialExportPlan(MaterialExportSelection Selection,
     string FileTextRoundTripSha256,
     ImmutableArray<MaterialTextureReference> References, ImmutableArray<MaterialStoredSource> Payloads,
     ImmutableArray<NativeTextureMipSource> Mips, MaterialReplacementProfile Dds,
+    MaterialNativeTextureLayout NativeLayout,
     int OtherActiveEditsOnPrimitive, int OtherActiveEditsWithSameBaseResource)
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -59,5 +60,6 @@ public sealed record MaterialExportPlan(MaterialExportSelection Selection,
     public string SharedUseOutsideProject => "Unresolved";
     public string ShaderRole => "Unresolved";
     public string NativeWrite => "Unsupported";
+    public MaterialDetachedCandidateEligibility DetachedCandidate => MaterialDetachedCandidateEligibility.Evaluate(this);
     public byte[] ToUtf8() => JsonSerializer.SerializeToUtf8Bytes(this, Json);
 }

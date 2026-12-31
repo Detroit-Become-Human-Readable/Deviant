@@ -411,6 +411,15 @@ public partial class MaterialProjectPanel : UserControl
             lines.Add(Physical(payload));
         foreach (var mip in plan.Mips)
             lines.Add($"Mip {mip.MipIndex}: {mip.Width} × {mip.Height} · resource {mip.Identity.Ordinal}");
+        var eligibility = plan.DetachedCandidate;
+        lines.Add("");
+        lines.Add("DETACHED PAYLOAD ELIGIBILITY");
+        lines.Add(eligibility.ByteLayoutQualified
+            ? "Original single-mip BGRA8 byte layout qualifies for channel-order conversion."
+            : "Replacement cannot use the currently qualified BGRA8 byte layout.");
+        lines.AddRange(eligibility.LayoutIssues.Select(issue => issue.Message));
+        lines.AddRange(eligibility.RemainingProofs.Select(issue => issue.Message));
+        lines.Add("A detached material payload cannot be constructed yet.");
         lines.AddRange([
             "",
             "LIMITATIONS",

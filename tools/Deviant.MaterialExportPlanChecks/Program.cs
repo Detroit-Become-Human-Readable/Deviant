@@ -92,6 +92,7 @@ static async Task Synthetic()
 await Synthetic();
 FileTextRoundtripChecks.Run();
 DetachedTextureBufferChecks.Run();
+MaterialDetachedEligibilityChecks.Run();
 if (args.Length == 0) return;
 if (args is not ["--pinned", var input]) throw new ArgumentException("Supply --pinned and a local PC index.");
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
