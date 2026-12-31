@@ -23,7 +23,7 @@ internal static class ProjectPanelChecks
     }
 
     public static async Task ExerciseAsync(AssetModelView editor,string root,MaterialSlotReceipt source,
-        byte[] lightImage,byte[] darkImage,byte[] original,Func<byte[]> capture,CancellationToken token)
+        byte[] lightImage,byte[] darkImage,byte[] original,Func<byte[]> capture,CancellationToken token,bool usePng)
     {
         var key=source.Key;
         var tabs=(TabControl)editor.FindName("ModelTabs");
@@ -34,7 +34,8 @@ internal static class ProjectPanelChecks
         var palette=typeof(AssetModelView).Assembly.GetType("Deviant.Desktop.ThemePalette")!;
         var folderName="Materials-"+source.Catalog;
         var folder=Path.Combine(root,folderName);
-        var good=Path.Combine(root,folderName+".dds");
+        string extension=usePng?".png":".dds";
+        var good=Path.Combine(root,folderName+extension);
         var bad=Path.Combine(root,folderName+"-bad.dds");
         var image=good;
         void WriteImage(string file,byte[] bytes)
@@ -42,10 +43,19 @@ internal static class ProjectPanelChecks
             using var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None);
             output.Write(bytes);
         }
-        WriteImage(good,lightImage);
+        var firstFile=usePng?ProjectPngChecks.FromDds(lightImage):lightImage;
+        var secondFile=usePng?ProjectPngChecks.FromDds(darkImage):darkImage;
+        WriteImage(good,firstFile);
         WriteImage(bad,[0,1,2,3]);
-        var alternate=Path.Combine(root,folderName+"-alternate.dds");
-        WriteImage(alternate,darkImage);
+        var alternate=Path.Combine(root,folderName+"-alternate"+extension);
+        WriteImage(alternate,secondFile);
+        var mismatch=Path.Combine(root,folderName+"-wrong-space.png");
+        if(usePng)
+        {
+            var wrong=lightImage.ToArray();
+            wrong[128]=wrong[128]==29?(byte)28:(byte)29;
+            WriteImage(mismatch,ProjectPngChecks.FromDds(wrong));
+        }
         T Get<T>(string name) where T:FrameworkElement => (T)panel.FindName(name);
         Task Work()=> (Task)panel.GetType().GetProperty("Running",Hidden)!.GetValue(panel)!;
         void Click(string name)
@@ -123,6 +133,14 @@ internal static class ProjectPanelChecks
                 await Run("PreviewFile");
                 Require(!Get<Button>("ApplyFile").IsEnabled && Get<TextBlock>("Status").Text.Contains("DDS"),"Invalid DDS staged.");
                 Same(original,"Invalid image changed pixels");
+                if(usePng)
+                {
+                    image=mismatch;
+                    await Run("PreviewFile");
+                    Require(!Get<Button>("ApplyFile").IsEnabled && Get<TextBlock>("Status").Text.Contains("color profile"),
+                        "A conflicting PNG profile was staged.");
+                    Same(original,"Conflicting PNG profile changed pixels");
+                }
                 image=light?alternate:good;
                 Click("PreviewFile");
                 Click("Restore");
@@ -152,10 +170,13 @@ internal static class ProjectPanelChecks
                 tabs.SelectedItem=editor.FindName("ProjectTab");
                 await Run("PreviewFile");
                 Same(changed,"Restage");
+                Require(!usePng || Get<TextBlock>("Status").Text.Contains("RGBA8 DDS"),"Missing conversion notice.");
                 await Run("ApplyFile");
                 var applied=MaterialOverrideProject.Open(folder,token);
-                Require(applied.Revision==prior.Revision+1 && applied.Read(source,token).SequenceEqual(File.ReadAllBytes(image)),
+                Require(applied.Revision==prior.Revision+1 && applied.Read(source,token).SequenceEqual(image==good?lightImage:darkImage),
                     "Saved wrong project bytes.");
+                Require(File.ReadAllBytes(good).SequenceEqual(firstFile) && File.ReadAllBytes(alternate).SequenceEqual(secondFile),
+                    "The input image changed.");
                 await Run("Restore");
                 Same(original,"Original");
                 await Run("Reopen");

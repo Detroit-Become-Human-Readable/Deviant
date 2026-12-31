@@ -75,7 +75,7 @@ public static class PngTextureWriter
         stream.Write(number);
     }
 
-    private static uint Crc32(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    internal static uint Crc32(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
     {
         var crc = 0xFFFF_FFFFu;
         foreach (var value in type) crc = UpdateCrc(crc, value);

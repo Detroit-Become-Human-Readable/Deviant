@@ -28,7 +28,7 @@
    </Expander>
    <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
               Background="{DynamicResource SurfaceAlternateBackground}" Padding="7" Margin="0,0,0,7"/>
-   <Button x:Name="PreviewFile" Content="Preview DDS…" Click="Command" Margin="0,0,0,5"/>
+   <Button x:Name="PreviewFile" Content="Preview PNG or DDS…" Click="Command" Margin="0,0,0,5"/>
    <Button x:Name="ApplyFile" Content="Apply to project" Click="Command" Margin="0,0,0,5"/>
    <Button x:Name="PreviewSaved" Content="Preview saved change" Click="Command" Margin="0,0,0,5"/>
    <WrapPanel>

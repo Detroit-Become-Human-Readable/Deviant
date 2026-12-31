@@ -28,9 +28,17 @@ public static class NativeMaterialSlotReader
         token.ThrowIfCancellationRequested();
     }
 
-    public static async Task<MaterialSlotReceipt> CaptureAsync(NativeTextureSession textures,
+    public static Task<MaterialSlotReceipt> CaptureAsync(NativeTextureSession textures,
         NativeContainerLease container, ResourceIdentity catalog, MaterialSlotKey key,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        CaptureAsync(textures, container, catalog, key, static binding => Task.FromResult(binding.Receipt), token);
+
+    // Borrowed only during projection. No payload or frame may escape the source reservations.
+    internal sealed record Binding(MaterialSlotReceipt Receipt, NativeObjectFrame Mesh, NativeMeshPart Part,
+        NativeObjectFrame Shader, TextureShaderSlot Slot, NativeObjectFrame Texture, NativeTextureSource Source);
+
+    internal static async Task<T> CaptureAsync<T>(NativeTextureSession textures, NativeContainerLease container,
+        ResourceIdentity catalog, MaterialSlotKey key, Func<Binding, Task<T>> project, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(key);
@@ -94,9 +102,11 @@ public static class NativeMaterialSlotReader
         var receipt = new MaterialSlotReceipt(revision, key, catalog.Ordinal, shader.Identity.MemberPath!,
             texture.Identity.MemberPath!, source.SelectedIdentity.Ordinal, digest);
         receipt.Check();
+        token.ThrowIfCancellationRequested();
+        var result = await project(new(receipt, mesh, part, shader, slot, texture, source)).ConfigureAwait(false);
         container.EnsureUnchanged();
         token.ThrowIfCancellationRequested();
-        return receipt;
+        return result;
 
         NativeObjectFrame Frame(ResourceIdentity identity, uint type)
         {

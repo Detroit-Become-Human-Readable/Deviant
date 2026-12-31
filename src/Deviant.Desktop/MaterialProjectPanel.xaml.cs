@@ -3,13 +3,14 @@ using System.Windows;
 using System.Windows.Controls;
 using Deviant.Browser;
 using Deviant.Assets;
+using Deviant.Formats.Textures;
 using Microsoft.Win32;
 
 namespace Deviant.Desktop;
 
 public partial class MaterialProjectPanel : UserControl
 {
-    private sealed record Choice(MaterialSlotKey Key, string Label, string Hint, string Details, bool Supported);
+    private sealed record Choice(MaterialSlotKey Key, string Label, string Hint, string Details, bool Supported, bool IsSrgb=false);
     private sealed record Draft(MaterialSlotReceipt Source, byte[] Content, IDisposable Memory) : IDisposable
     {
         public void Dispose() => Memory.Dispose();
@@ -37,7 +38,8 @@ public partial class MaterialProjectPanel : UserControl
         };
         PickImage = () =>
         {
-            var dialog = new OpenFileDialog { Title = "Preview a replacement texture", Filter = "DDS texture (*.dds)|*.dds" };
+            var dialog = new OpenFileDialog { Title = "Preview a replacement texture",
+                Filter = "Texture images (*.png, *.dds)|*.png;*.dds|PNG (*.png)|*.png|DDS (*.dds)|*.dds" };
             return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
         };
     }
@@ -100,7 +102,7 @@ public partial class MaterialProjectPanel : UserControl
                         var role = viewport.DescribeMaterialSlot(model, key);
                         var label = role == MaterialTextureRole.Opacity ? "Blended opacity" : "Base color";
                         var space = texture!.Surface.IsSrgb ? "sRGB" : "linear";
-                        choices.Add(new(key, $"Slot {index+1} · {label}", $"Original · {space}\nUse a single-mip {space} RGBA8 DDS up to 2048 px and 16 MiB.", details, true));
+                        choices.Add(new(key, $"Slot {index+1} · {label}", $"Original · {space}\nUse an 8-bit PNG or single-mip {space} RGBA8 DDS. Up to 2048 px and 16 MiB after conversion.", details, true, texture.Surface.IsSrgb));
                     }
                     catch (InvalidDataException ex)
                     {
@@ -272,9 +274,9 @@ public partial class MaterialProjectPanel : UserControl
             var current = selectedProject!;
             if (button == PreviewFile)
             {
-                Status.Text = "Checking DDS and original slot…";
+                Status.Text = "Checking the image and original slot…";
                 await RestoreAsync();
-                var input = await Task.Run(() => ReadDraftAsync(model!, picked!, token), token);
+                var input = await Task.Run(() => ReadDraftAsync(model!, picked!, target.IsSrgb, token), token);
                 try
                 {
                     var receipt = await viewport!.PreviewDraftAsync(session, key, input.Bytes, token);
@@ -282,7 +284,9 @@ public partial class MaterialProjectPanel : UserControl
                 }
                 catch { input.Memory.Dispose(); throw; }
                 shown = key;
-                Status.Text = $"Previewing {Path.GetFileName(picked)}. Apply to save.";
+                Status.Text = input.Converted
+                    ? $"Previewing {Path.GetFileName(picked)}. Apply saves an RGBA8 DDS in the project."
+                    : $"Previewing {Path.GetFileName(picked)}. Apply to save.";
             }
             else if (button == ApplyFile)
             {
@@ -326,20 +330,29 @@ public partial class MaterialProjectPanel : UserControl
             throw new IOException("Choose a material project outside the game folder.");
     }
 
-    private static async Task<(byte[] Bytes, IDisposable Memory)> ReadDraftAsync(RenderAssetSnapshot source,
-        string file, CancellationToken token)
+    private static async Task<(byte[] Bytes, IDisposable Memory, bool Converted)> ReadDraftAsync(RenderAssetSnapshot source,
+        string file, bool slotIsSrgb, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read,
             65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (input.Length is <= 0 or > MaterialOverrideManifest.MaximumReplacementBytes)
-            throw new InvalidDataException("Select a DDS file up to 16 MiB.");
-        var memory = source.MemoryBudget.Reserve(input.Length, "unsaved project DDS");
+            throw new InvalidDataException("Select a PNG or DDS file up to 16 MiB.");
+        var memory = source.MemoryBudget.Reserve(input.Length, "unsaved project texture");
         try
         {
             var bytes = new byte[(int)input.Length];
             await input.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-            return (bytes, memory);
+            bool converted = !DdsTextureReader.IsDds(bytes);
+            if (converted)
+            {
+                using var scratch = source.MemoryBudget.Reserve(input.Length + (256L << 10), "PNG stream and rows");
+                using var original = memory;
+                memory = source.MemoryBudget.Reserve(MaterialOverrideManifest.MaximumReplacementBytes, "converted project DDS");
+                bytes = ProjectPngTexture.ToDds(bytes, slotIsSrgb, token);
+                memory.ReduceTo(bytes.Length);
+            }
+            return (bytes, memory, converted);
         }
         catch { memory.Dispose(); throw; }
     }

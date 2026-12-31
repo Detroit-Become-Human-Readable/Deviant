@@ -29,7 +29,7 @@ internal static class ProjectMaterialChecks
         return dds;
     }
 
-    public static async Task RunAsync(string indexPath,string projectDirectory,bool ui)
+    public static async Task RunAsync(string indexPath,string projectDirectory,bool ui,bool png)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var token=timeout.Token;
@@ -154,7 +154,7 @@ internal static class ProjectMaterialChecks
                     if(editor!=null)
                     {
                         await ProjectPanelChecks.ExerciseAsync(editor,projectDirectory,proof,Image(255,color),
-                            Image(0,color),original,Capture,token);
+                            Image(0,color),original,Capture,token,png);
                         for(int i=0;i<originalNodes.Length;i++)if(i!=chosen)originalNodes[i].Visibility=visibility[i];
                         Require(full.SequenceEqual(Capture()),"Complete model changed after UI test.");
                         Console.WriteLine($"PASS restored full model {cat} {Convert.ToHexStringLower(SHA256.HashData(full))}.");
