@@ -99,6 +99,7 @@ class Program
         if(args is ["--window-placement"]) return;
         if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); return; }
         if(args is ["--playback-close"]) { PlaybackCloseChecks.Run(); return; }
+        if(args is ["--camera-tracks"]) { CameraTrackFilterChecks.Run(); return; }
         if(args is ["--native-translation"]) { Environment.ExitCode=NativeTranslationUiChecks.Run();return; }
         if(args is ["--inline-activity", "light" or "dark"]) { CheckInlineActivity(args[1]=="light");return; }
         if(args is ["--menu-ui"]) { Environment.ExitCode=MenuMusicChecks.RunWindow();return; }

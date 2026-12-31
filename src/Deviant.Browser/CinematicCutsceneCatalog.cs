@@ -15,6 +15,7 @@ public sealed record CinematicCutsceneEntry(SourceRevision Revision,ResourceIden
 {
     public string DisplayName=>string.IsNullOrWhiteSpace(StoredName)||StoredName.Any(char.IsControl)?"Unnamed cutscene":StoredName.Length<=512?StoredName:StoredName[..512]+"…";
     public int UnmatchedAnimationActions=>QualifiedAnimationActions-ExactIndexedAnimations.Count;
+    public CinematicCameraTrackSummary? CameraTracks {get;init;}
     public CinematicCutsceneActivity? Activity {get;init;}
     // Separate optional single-role census; does not displace the existing multi-role ranking.
     public CinematicCutsceneActivity? SingleRoleOverlapActivity {get;init;}
@@ -102,7 +103,7 @@ public sealed class CinematicCutsceneCatalog:IDisposable
                     if(clocks is not null)clocks.Add(new(action.Index,action.StoredAliasKeys?.Primary??0,action.PhysicalTiming.StartSeconds,action.PhysicalTiming.EndSeconds,AuthoredCinematicSegmentSpec.FromAction(action) is not null,row){OverlapProfile=CinematicOverlapCensus.ClassifyProfile(action.AnimationPlaybackProfile)});
                 }
                 // Charge conservative record/string/reference/list overhead; the action rows themselves are shared.
-                long charge=checked(512L+2L*(document.StoredMovieName?.Length??0)+16L*matched.Count);
+                long charge=checked(528L+2L*(document.StoredMovieName?.Length??0)+16L*matched.Count);
                 retained=checked(retained+charge);
                 if(rows.Count+pending.Count>=MaximumLists||retained>retainedLimit-(RetainedBytes-ActivityBytes-SingleRoleActivityBytes))throw new CutsceneLimitException();
                 CinematicCutsceneActivity? activity=null,singleActivity=null;
@@ -120,7 +121,8 @@ public sealed class CinematicCutsceneCatalog:IDisposable
                     }
                 }
                 pending.Add(new CinematicCutsceneEntry(revision,script,scriptHash,trailer,trailerHash,document.MovieOffset,document.ListEnd,document.ListSha256,
-                    document.StoredMovieName,document.DeclaredActionCount,document.Actions.Count,document.Complete,count,matched.AsReadOnly()){Activity=activity,SingleRoleOverlapActivity=singleActivity});
+                    document.StoredMovieName,document.DeclaredActionCount,document.Actions.Count,document.Complete,count,matched.AsReadOnly())
+                {Activity=activity,SingleRoleOverlapActivity=singleActivity,CameraTracks=CinematicCameraTrackSummary.Inspect(document,own.Token)});
             },own.Token);
             own.Token.ThrowIfCancellationRequested();
             if(retained>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom){Omit("Insufficient spare memory to retain optional cutscenes.");return;}

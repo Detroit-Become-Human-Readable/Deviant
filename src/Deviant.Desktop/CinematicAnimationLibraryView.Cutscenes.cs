@@ -14,7 +14,9 @@ public partial class CinematicAnimationLibraryView
     public const int CutscenePageSize=128;
     public sealed record CutsceneChoice(CinematicCutsceneEntry Entry,int Version,int Versions,CinematicSequenceOpportunity? Opportunity=null,CinematicOverlapCensus.ListCandidate? Combined=null,CheckedOverlap? Checked=null)
     {
-        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"");
+        public bool ShowCameraTracks {get;init;}
+        public string CameraLabel=>ShowCameraTracks&&Entry.CameraTracks is {ObservedActions:>0} c?$" | {c.ObservedActions:N0} camera {(c.ObservedActions==1?"action":"actions")}{(c.Complete?"":" (partial census)") }":"";
+        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
     }
     public sealed record CutsceneActionChoice(CinematicActionReference Action,int Occurrence)
     {
@@ -33,7 +35,7 @@ public partial class CinematicAnimationLibraryView
     private CutsceneModelChoice[] cutsceneCandidates=[];
     private AssetMemoryBudget.Reservation? cutscenePageLease,cutsceneActionLease,cutsceneCandidateLease;
     private sealed record CombinedRankCache(MovieCinematicBulkIndex Cinematic,CinematicRegistryRoleIndex Registry,CinematicRigCompatibilityIndex Compatibility,
-        AssetMemoryBudget Budget,string Query,CinematicCutsceneEntry[] Alphabetic,CinematicOverlapCensus.Result Result,AssetMemoryBudget.Reservation Reservation);
+        AssetMemoryBudget Budget,string Query,CinematicCutsceneEntry[] Alphabetic,CinematicOverlapCensus.Result Result,AssetMemoryBudget.Reservation Reservation){public bool CameraOnly{get;init;}}
     private CombinedRankCache? combinedRankCache;
     private void ClearCombinedRankCache()
     {
@@ -41,7 +43,7 @@ public partial class CinematicAnimationLibraryView
     }
     public sealed record CheckedOverlap(int Sampled,int Refused,int Retryable=0);
     private sealed record CombinedCheckResults(MovieCinematicBulkIndex Cinematic,CinematicRegistryRoleIndex Registry,CinematicRigCompatibilityIndex Compatibility,
-        string Query,IReadOnlyDictionary<CompatibilityKey,CompatibilityOutcome> Receipts,int CandidateSpans,IReadOnlyDictionary<(ResourceIdentity Script,int Start,int End,string Sha),CheckedOverlap> Lists,AssetMemoryBudget.Reservation Reservation);
+        string Query,IReadOnlyDictionary<CompatibilityKey,CompatibilityOutcome> Receipts,int CandidateSpans,IReadOnlyDictionary<(ResourceIdentity Script,int Start,int End,string Sha),CheckedOverlap> Lists,AssetMemoryBudget.Reservation Reservation){public bool CameraOnly{get;init;}}
     private CombinedCheckResults? combinedChecks;
     private CancellationTokenSource? combinedCheckOperation;
     private void ClearCombinedChecks()
@@ -54,7 +56,7 @@ public partial class CinematicAnimationLibraryView
     {
         if(combinedChecks is not {} checkedRows||research?.LibrarySnapshot is not {} source||!CurrentCutsceneSources()||
             !ReferenceEquals(checkedRows.Cinematic,projectedCinematic)||!ReferenceEquals(checkedRows.Registry,projectedRegistry)||!ReferenceEquals(checkedRows.Compatibility,projectedCompatibility)||
-            !StringComparer.OrdinalIgnoreCase.Equals(checkedRows.Query,term))return false;
+            checkedRows.CameraOnly!=CameraOnly||!StringComparer.OrdinalIgnoreCase.Equals(checkedRows.Query,term))return false;
         try{checkedRows.Cinematic.EnsureCurrent(source);checkedRows.Registry.EnsureCurrent(source);return true;}
         catch(ArchiveException ex)when(ex.Code=="SourceChanged"){return false;}
         catch(ObjectDisposedException){return false;}
@@ -74,7 +76,7 @@ public partial class CinematicAnimationLibraryView
     {
         if(operation is not null||CheckCombinedCompatibility?.IsEnabled!=true||!CurrentCutsceneSources()||research is not {} owner||owner.LibrarySnapshot is not {} source||
             projectedCinematic is not {} cinematic||projectedRegistry is not {} registry||projectedCompatibility is not {} compatibility||budget is not {} memory)return;
-        string term=CutsceneSearch.Text.Trim();var cached=combinedRankCache;long current=generation;
+        string term=CutsceneSearch.Text.Trim();bool cameraOnly=CameraOnly;var cached=combinedRankCache;long current=generation;
         var prior=CurrentCombinedChecks(term)?combinedChecks:null;
         if(prior is null&&combinedChecks is not null){ClearCombinedChecks();RefreshCutsceneList((CutsceneList.SelectedItem as CutsceneChoice)?.Entry);}
         IReadOnlyDictionary<CompatibilityKey,CompatibilityOutcome> receipts=prior?.Receipts??new Dictionary<CompatibilityKey,CompatibilityOutcome>();
@@ -82,7 +84,7 @@ public partial class CinematicAnimationLibraryView
         LibraryStatus.Text="Preparing a bounded compatibility check for the current search.";
         bool Current()=>current==generation&&ReferenceEquals(operation,own)&&ReferenceEquals(combinedCheckOperation,own)&&ReferenceEquals(research,owner)&&ReferenceEquals(owner.LibrarySnapshot,source)&&
             CurrentCutsceneSources()&&ReferenceEquals(cinematic,projectedCinematic)&&ReferenceEquals(registry,projectedRegistry)&&ReferenceEquals(compatibility,projectedCompatibility)&&IsCutsceneFirst&&PotentialCombinedAnimations.IsChecked==true&&
-            StringComparer.OrdinalIgnoreCase.Equals(CutsceneSearch.Text.Trim(),term);
+            CameraOnly==cameraOnly&&StringComparer.OrdinalIgnoreCase.Equals(CutsceneSearch.Text.Trim(),term);
         try
         {
             cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
@@ -90,9 +92,9 @@ public partial class CinematicAnimationLibraryView
             var result=await Task.Run(async()=>
             {
                 own.Token.ThrowIfCancellationRequested();
-                var reused=cached is not null&&ReferenceEquals(cached.Cinematic,cinematic)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility)&&StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term);
+                var reused=cached is not null&&ReferenceEquals(cached.Cinematic,cinematic)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility)&&cached.CameraOnly==cameraOnly&&StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term);
                 using var scratch=reused?null:memory.Reserve(checked(4096L+cinematic.Cutscenes.Count*160L),"compatibility query scratch");
-                var matched=reused?cached!.Alphabetic:cinematic.Cutscenes.Where(e=>term.Length==0||e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+                var matched=reused?cached!.Alphabetic:cinematic.Cutscenes.Where(e=>MatchesCutsceneFilter(e,term,cameraOnly)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
                 // First batch retains existing cached ranking; subsequent batches rank the complete
                 // retained metadata, excluding exact prior attempts and retrying deferred outcomes only
                 // once fresh eligibility is exhausted.
@@ -138,7 +140,7 @@ public partial class CinematicAnimationLibraryView
                 " Three reference-local samples per compatible occurrence; other candidates, rendering and complete playback are not verified."+ (batch.Cancelled?" Check cancelled.":"")+
                 (merged.Count>=CinematicOverlapQualification.MaximumRetainedOccurrences&&remaining>0?" Retained receipt limit reached; narrow the search.":"");
             var held=prior?.Reservation??memory.Reserve(CinematicOverlapQualification.ContinuationReceiptBytes,"cutscene compatibility receipts");
-            combinedChecks=new(cinematic,registry,compatibility,term,merged,result.CandidateSpans,checkedLists,held);
+            combinedChecks=new(cinematic,registry,compatibility,term,merged,result.CandidateSpans,checkedLists,held){CameraOnly=cameraOnly};
             LibraryStatus.Text=summary;
             var selected=(CutsceneList.SelectedItem as CutsceneChoice)?.Entry;RefreshCutsceneList(selected);
         }
@@ -159,6 +161,10 @@ public partial class CinematicAnimationLibraryView
     }
     private int cutscenePageIndex,cutsceneResultCount,cutsceneActionPageIndex,cutsceneActionCount;
     public bool IsCutsceneFirst=>BrowseByCutscene?.IsChecked==true;
+    private bool CameraOnly=>StoredCameraTracks?.IsChecked==true;
+    internal static bool MatchesCutsceneFilter(CinematicCutsceneEntry entry,string term,bool cameraOnly)=>
+        (!cameraOnly||entry.CameraTracks is {ObservedActions:>0})&&
+        (term.Length==0||entry.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||entry.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase));
     private void InitializeCutsceneBrowse()
     {
         cutsceneSearchDebounce=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(200)};
@@ -224,7 +230,7 @@ public partial class CinematicAnimationLibraryView
         try
         {
             ClearGlobalResults(true);ClearCutsceneResults(true);BrowseByCutscene.IsChecked=true;cutsceneModeActive=true;
-            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";ActorPreviewCandidates.IsChecked=false;PotentialCombinedAnimations.IsChecked=false;SequentialActorCandidates.IsChecked=false;AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
+            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";ActorPreviewCandidates.IsChecked=false;PotentialCombinedAnimations.IsChecked=false;SequentialActorCandidates.IsChecked=false;StoredCameraTracks.IsChecked=false;AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
         }
         finally{updating=old;}
         UpdateBrowseHeadings();RefreshCutsceneList(entry);UpdateButtons();
@@ -265,17 +271,17 @@ public partial class CinematicAnimationLibraryView
         if(all.Count==0){ClearCombinedRankCache();ClearCombinedChecks();CutsceneCount.Text="Cutscene names unavailable in this library. Reopen the archive and explicitly Find animations with spare memory; no automatic rebuild.";UpdateButtons();return;}
         try
         {
-            string term=CutsceneSearch.Text.Trim();
+            string term=CutsceneSearch.Text.Trim();bool cameraOnly=CameraOnly;
             bool sequential=SequentialActorCandidates.IsChecked==true;
             bool wantsCombined=!sequential&&PotentialCombinedAnimations.IsChecked==true&&ActorPreviewCandidates.IsChecked!=true;
             if(combinedChecks is not null&&(!wantsCombined||!CurrentCombinedChecks(term)))ClearCombinedChecks();
             var cached=combinedRankCache;
-            if(cached is not null&&(!wantsCombined||!ReferenceEquals(cached.Cinematic,index)||!ReferenceEquals(cached.Registry,projectedRegistry)||!ReferenceEquals(cached.Compatibility,projectedCompatibility)||!ReferenceEquals(cached.Budget,memory)||!StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term)))
+            if(cached is not null&&(!wantsCombined||!ReferenceEquals(cached.Cinematic,index)||!ReferenceEquals(cached.Registry,projectedRegistry)||!ReferenceEquals(cached.Compatibility,projectedCompatibility)||!ReferenceEquals(cached.Budget,memory)||cached.CameraOnly!=cameraOnly||!StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term)))
             {ClearCombinedRankCache();cached=null;}
             using var scratch=memory.Reserve(cached is not null?checked(4096L+all.Count*16L):checked(4096L+all.Count*160L+all.Sum(e=>8L*Math.Min(512,e.StoredName?.Length??0))),"cutscene search scratch");
             // Exact source identity stays on each entry; the cache holds only one budgeted query
             // result and its version-name ordering. A page turn never reruns the overlap sweep.
-            var alphabetic=cached?.Alphabetic??all.Where(e=>term.Length==0||(e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase))).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+            var alphabetic=cached?.Alphabetic??all.Where(e=>MatchesCutsceneFilter(e,term,cameraOnly)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
             var sorted=alphabetic;
             CinematicSequenceDiscoveryResult? ranked=null;CinematicOverlapCensus.Result? combined=null;
             if(sequential)
@@ -303,13 +309,13 @@ public partial class CinematicAnimationLibraryView
                 for(int at=start;at<end;at++)
                 {
                     var entry=sorted[at];var same=alphabetic.Where(e=>StringComparer.OrdinalIgnoreCase.Equals(e.DisplayName,entry.DisplayName)).ToArray();
-                    page.Add(new(entry,Array.FindIndex(same,e=>ReferenceEquals(e,entry))+1,same.Length,ranked?.Ranked[at],combined?.RankedLists[at],combined is null?null:CheckedFor(entry)));
+                    page.Add(new(entry,Array.FindIndex(same,e=>ReferenceEquals(e,entry))+1,same.Length,ranked?.Ranked[at],combined?.RankedLists[at],combined is null?null:CheckedFor(entry)){ShowCameraTracks=cameraOnly});
                 }
             }
             else for(int i=0;i<sorted.Length;)
             {
                 int j=i+1;while(j<sorted.Length&&StringComparer.OrdinalIgnoreCase.Equals(sorted[i].DisplayName,sorted[j].DisplayName))j++;
-                for(int at=Math.Max(i,start);at<Math.Min(j,end);at++)page.Add(new(sorted[at],at-i+1,j-i));
+                for(int at=Math.Max(i,start);at<Math.Min(j,end);at++)page.Add(new(sorted[at],at-i+1,j-i){ShowCameraTracks=cameraOnly});
                 if(j>=end)break;i=j;
             }
             long pageBytes=checked(4096L+page.Count*(combined is null?512L:2048L));
@@ -324,7 +330,7 @@ public partial class CinematicAnimationLibraryView
                 {
                     long bytes=checked(4096L+term.Length*2L+alphabetic.Length*16L+combined.Ranked.Count*2048L+combined.RankedLists.Count*2048L);
                     var held=memory.Reserve(bytes,"cutscene combined ranking");
-                    combinedRankCache=new(index,cacheRegistry,cacheCompatibility,memory,term,alphabetic,combined,held);
+                    combinedRankCache=new(index,cacheRegistry,cacheCompatibility,memory,term,alphabetic,combined,held){CameraOnly=cameraOnly};
                 }
                 catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){}
             }
@@ -333,6 +339,7 @@ public partial class CinematicAnimationLibraryView
             if(sequential)CutsceneCount.Text=sorted.Length==0?"No single actor sequences match the retained timing and rig data."
                 :$"{sorted.Length:N0} single actor {(sorted.Length==1?"candidate":"candidates")}. Preview checks each clip on demand.";
             else CutsceneCount.Text=combined is not null?(sorted.Length==0?"No retained metadata candidates for combined animations match your search.":$"{(sorted.Length<combined.CandidateLists?$"Showing {sorted.Length:N0} of ":"")}{combined.CandidateLists:N0} cutscenes with potential combined animations (metadata only). Preview availability and motion are checked separately.")+(combined.MissingActivityLists>0||combined.BoundedOmissions>0?" Some lists have incomplete or unavailable timing.":""):ranked is not null?(sorted.Length==0?"No actor preview candidates with retained timing match your search.":$"Showing {sorted.Length:N0} of {ranked.Qualified:N0} stored overlap candidates; model and motion validated when opened.")+(ranked.WithActivity<ranked.Visited?" Timing is not retained for every cutscene.":""):sorted.Length==0?"No cutscenes match your search.":$"{sorted.Length:N0} stored {(sorted.Length==1?"cutscene":"cutscenes")}.";
+            if(cameraOnly)CutsceneCount.Text+=" Stored camera curves only; "+$"{sorted.Count(e=>e.CameraTracks is {Complete:false}):N0} partial camera censuses. Camera playback is not verified.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneResults(true);CutsceneCount.Text="Cutscene search exceeds spare memory. Existing animation library is unchanged.";}
         UpdateCutscenePaging();UpdateButtons();
@@ -419,6 +426,8 @@ public partial class CinematicAnimationLibraryView
         finally{updating=old;}
         ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();
     }
+    private void StoredCameraTracks_Changed(object sender,RoutedEventArgs e)
+    {if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
     private void CutsceneSearch_Changed(object sender,TextChangedEventArgs e)
     {if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
     private void CutsceneChanged(object sender,SelectionChangedEventArgs e){if(!updating&&IsCutsceneFirst){ClearLinkedSceneContext();RefreshCutsceneActions(true);}}

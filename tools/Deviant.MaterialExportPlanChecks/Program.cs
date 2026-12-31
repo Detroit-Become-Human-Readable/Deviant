@@ -95,7 +95,10 @@ DetachedTextureBufferChecks.Run();
 MaterialDetachedEligibilityChecks.Run();
 NativeMaterialBindingCensusChecks.Run();
 if (args.Length == 0) return;
-if (args is not ["--pinned", var input]) throw new ArgumentException("Supply --pinned and a local PC index.");
+if (args.Length != 2 || args[0] is not ("--pinned" or "--pinned-local"))
+    throw new ArgumentException("Supply --pinned or --pinned-local and a local PC index.");
+bool localOnly = args[0] == "--pinned-local";
+var input = args[1];
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var token = deadline.Token;
 var path = ArchiveReader.ResolveIndex(input);
@@ -124,6 +127,7 @@ var cases = new (int Catalog, int Container, string Mesh, int Slot, string Shade
     (110970,111071,"245/2130/209577",1,"2/2133/86872","1/2137/247479",40202,"878fcddfb73e51380a97e3a267cb767eae317989843de6aa997348ed596c52a5")
 };
 
+if (localOnly) cases = cases.Where(c => c.Catalog == 229453).ToArray();
 var budget = new AssetMemoryBudget(512L << 20);
 var temp = Directory.CreateTempSubdirectory("deviant-material-plan-");
 var location = Path.Combine(temp.FullName, "synthetic");
@@ -193,7 +197,7 @@ try
             plan.Mips.Length == plan.Dds.Original.Mips && plan.Mips.All(m => m.MipExtent?.Container == m.Identity &&
                 m.OriginalSha256 == plan.Payloads.Single(p => p.Row.Ordinal == m.Identity.Ordinal).Verified.PayloadSha256),
             "Incomplete physical or decoded mip evidence.");
-        Require(plan.OtherActiveEditsOnPrimitive == 0 && plan.OtherActiveEditsWithSameBaseResource == (c.Source == 6760 ? 2 : 0) &&
+        Require(plan.OtherActiveEditsOnPrimitive == 0 && plan.OtherActiveEditsWithSameBaseResource == (!localOnly && c.Source == 6760 ? 2 : 0) &&
             plan.SharedUseOutsideProject == "Unresolved" && plan.ShaderRole == "Unresolved" &&
             plan.TransitiveDependencies == "Unresolved" && plan.NativeWrite == "Unsupported", "Scope widened.");
         if (c.Source == 6760) shared.Add(selection.Original.EvidenceSha256);
@@ -204,7 +208,31 @@ try
             json.Length < 128 * 1024 &&
             !Encoding.UTF8.GetString(json).Contains("originalBytes", StringComparison.OrdinalIgnoreCase) &&
             !Encoding.UTF8.GetString(json).Contains("synthetic", StringComparison.OrdinalIgnoreCase), "Unexpected plan content.");
-        if (c.Catalog == 229453)
+        if (localOnly)
+        {
+            long prior = charged;
+            var local = await MaterialExportPlanReader.InspectAsync(location,selection,textures,lease,Id(c.Catalog),key,token,includeLocalUses:true);
+            Console.WriteLine($"Local scan diagnostic: {local.LocalUseDiagnostic ?? "(none)"}; extra complete inspection charge {charged-prior} B");
+            Require(local.LocalUses != null && local.LocalUseDiagnostic == null,"Opt-in local scan unavailable.");
+            var report = local.LocalUses!;
+            Require(plan.LocalUses == null && plan.LocalUseDiagnostic == null &&
+                (local with { LocalUses=null, LocalUseDiagnostic=null }).ToUtf8().SequenceEqual(json),
+                "Optional scan changed verified selected material plan.");
+            Require(report.Container == c.Container && report.Catalog == c.Catalog && report.OtherConsumers == "Unresolved" &&
+                local.SharedUseOutsideProject == "Unresolved" && local.NativeWrite == "Unsupported",
+                "Scan widened scope.");
+            Require(report.KnownCatalogRows >= 1 && report.KnownFileTextReferences >= 1 && report.KnownPrimitiveSlots >= 1 &&
+                report.KnownPrimitiveSlots > report.OtherKnownPrimitiveSlots &&
+                report.Rows.All(r => local.Payloads.Any(p => r.PayloadOrdinal == p.Row.Ordinal && r.PayloadType == p.Row.Type && r.PayloadId == p.Row.Id)),
+                "Selected typed payload use was not rediscovered.");
+            Console.WriteLine($"LOCAL container={report.Container}, catalog={report.Catalog}, frames={lease.Directory.Objects.Count}, metadata={lease.Directory.RawDirectory.Length+lease.Directory.RawBody.Length} B, physical={lease.SourceExtents.Sum(e=>e.Length)} B, table={local.CatalogTable.Verified.Length} B, payloads={local.Payloads.Length}");
+            Console.WriteLine($"LOCAL confirmed catalog={report.KnownCatalogRows}, FILETEXT={report.KnownFileTextReferences}, primitive-slot links={report.KnownPrimitiveSlots}, other links={report.OtherKnownPrimitiveSlots}, possible={report.PossibleMatches}, gaps={report.UnresolvedGaps}, unknown frames={report.UnknownFrameCount}, opaque suffixes={report.OpaqueShaderSuffixes}, mesh complete={report.MeshCoverageComplete}, payload complete={report.PayloadCoverageComplete}, limit={report.LimitReached}, omitted display={report.OmittedDisplayRows}");
+            Console.WriteLine("LOCAL gaps="+string.Join(",",report.GapCodes));
+            foreach (var row in report.Rows)
+                Console.WriteLine($"LOCAL row {row.PayloadOrdinal}/{row.PayloadType}/{row.PayloadId} {row.Kind} {row.Source.Split(':',3).Last()} seq={row.Sequence} group={row.Group} primitive={row.Primitive} slot={row.Slot} unique={row.Unique} selected={row.SelectedPrimitive}");
+            Require(before.SequenceEqual(Inventory()),"Opt-in inspection changed project inventory.");
+        }
+        if (!localOnly && c.Catalog == 229453)
         {
             var repeated = await Read(selection, token);
             Require(json.SequenceEqual(repeated.ToUtf8()), "Unstable repeat inspection.");
@@ -214,8 +242,8 @@ try
         }
         Console.WriteLine($"PASS catalog {c.Catalog}, source {c.Source}, {plan.Payloads.Length} payloads, {plan.Mips.Length} mips, {json.Length} B, {Hash(json)}; FILETEXT {fileTextLength} B {plan.FileTextRoundTripSha256}");
     }
-    Require(shared.Count == 3 && before.SequenceEqual(Inventory()), "Shared uses collapsed or history changed.");
-    Console.WriteLine("PASS six pinned uses, three independent shared-source receipts, unchanged project inventory.");
+    Require(shared.Count == (localOnly ? 1 : 3) && before.SequenceEqual(Inventory()), "Shared uses collapsed or history changed.");
+    Console.WriteLine(localOnly ? "PASS one pinned local material usage inspection; unchanged project inventory." : "PASS six pinned uses, three independent shared-source receipts, unchanged project inventory.");
 }
 finally
 {
