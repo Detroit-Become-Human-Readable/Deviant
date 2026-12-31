@@ -84,6 +84,12 @@ public sealed partial class NodeTranslationRecipeValidator
             var parsed=new SegsContainerReader().Parse(resource.Span,identity,revision,resourceExtent,row.AlternativeSize,Limits,token);
             if(parsed.Value is not { } document||parsed.Diagnostics.Count!=0||!TryReadChunkPin(document,resource.Span,out var chunk))
                 return Refuse("Unsupported SEGS v1 first-chunk allocation or nonzero/unknown slack.");
+            // Check the fixed DC_INFO v3 count before the generic directory loader
+            // allocates its much larger, independently supported object table.
+            var decodedHeader=document.DecodedPrefix.AsSpan();
+            if(decodedHeader.Length<24||!decodedHeader[..8].SequenceEqual("DC_INFO "u8)||Word(decodedHeader,8)!=3)
+                return Refuse("Complete native directory header unavailable.");
+            if(Word(decodedHeader,20)>4096)return Refuse("Native directory object count exceeds 4096 before allocation.");
             // Build from the actual detached source, not a caller-supplied graph.
             var directory=new NativeObjectDirectoryLoader().Read(parsed,token).Value;
             if(directory is null||directory.Revision!=revision||directory.IsMetadataOnly||directory.Objects.Count>4096)return Refuse("Complete native directory unavailable.");

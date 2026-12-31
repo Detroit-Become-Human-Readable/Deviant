@@ -88,6 +88,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.WelcomeMotionChecks -c Release -p:GenerateDesktopArtifacts=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --native-translation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.NavigationUiChecks -c Release -p:GenerateDesktopArtifacts=false -- --menu-music
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

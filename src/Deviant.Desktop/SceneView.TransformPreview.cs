@@ -33,6 +33,7 @@ public partial class SceneView
     private void RefreshTransformPreview()
     {
         if (TransformPreviewPanel is null) return;
+        RefreshNativeTranslationPanel();
         var selected = PreviewSelection();
         var group = PreviewGroupSelection();
         var active = SceneViewport.PreviewOccurrence;
