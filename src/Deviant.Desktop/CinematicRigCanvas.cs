@@ -22,10 +22,11 @@ public sealed class CinematicRigCanvas : Grid
     private readonly string[] labels;
     private CinematicRigLayout? layout;
     private string? unavailable;
-    private double yaw=.58,pitch=.24,zoom=1;
+    private double yaw,pitch,zoom=1;
     private Point? drag;
     private ulong lastAddress;
-    private double radius;
+    private Vector3 center;
+    private double radius,initialRadius;
     private readonly Overlay overlay;
     private readonly ModelVisual3D actors=new();
     private readonly OrthographicCamera lens=new();
@@ -69,7 +70,7 @@ public sealed class CinematicRigCanvas : Grid
                 case Key.Down:Orbit(0,-.12);break;
                 case Key.Add:case Key.OemPlus:Zoom(1.15);break;
                 case Key.Subtract:case Key.OemMinus:Zoom(1/1.15);break;
-                case Key.Home:yaw=.58;pitch=.24;zoom=1;Refresh();break;
+                case Key.Home:ResetView();break;
                 default:return;
             }
             e.Handled=true;
@@ -77,6 +78,7 @@ public sealed class CinematicRigCanvas : Grid
     }
     private void Orbit(double dx,double dy){yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
     private void Zoom(double factor){zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
+    internal void ResetView(){yaw=pitch=0;zoom=1;Refresh();}
 
     public void Present(CinematicRigLayout? value,string? reason=null,CinematicMeshFrame? mesh=null)
     {
@@ -87,13 +89,26 @@ public sealed class CinematicRigCanvas : Grid
         layout=value;unavailable=reason;
         if(value!=null)
         {
-            if(value.AddressId!=lastAddress){radius=0;zoom=1;lastAddress=value.AddressId;}
+            if(value.AddressId!=lastAddress){initialRadius=0;zoom=1;lastAddress=value.AddressId;}
+            var min=new Vector3(float.PositiveInfinity);
+            var max=new Vector3(float.NegativeInfinity);
+            void Include(Vector3 point){min=Vector3.Min(min,point);max=Vector3.Max(max,point);}
             foreach(var actor in value.Poses)
             {
-                foreach(var point in actor.Joints)
-                    radius=Math.Max(radius,Vector3.Distance(point,value.Address.Translation));
-                radius=Math.Max(radius,Vector3.Distance(actor.Owner.Translation,value.Address.Translation));
+                if(mesh==null)foreach(var point in actor.Joints)Include(point);
+                Include(actor.Owner.Translation);
             }
+            if(mesh!=null)
+            {
+                var b=mesh.Models.Bounds;
+                Include(new((float)b.X,(float)b.Y,(float)b.Z));
+                Include(new((float)(b.X+b.SizeX),(float)(b.Y+b.SizeY),(float)(b.Z+b.SizeZ)));
+            }
+            // A sphere around the moving group fits every orbit. The address remains a world-space marker.
+            center=(min+max)*.5f;
+            radius=Vector3.Distance(min,max)*.5;
+            if(initialRadius==0)initialRadius=radius*1.08;
+            radius=Math.Max(initialRadius,radius);
         }
         Refresh();
     }
@@ -107,9 +122,8 @@ public sealed class CinematicRigCanvas : Grid
         var inverse=Matrix4x4.Transpose(CameraRotation);
         var back=Vector3.TransformNormal(Vector3.UnitZ,inverse);
         var up=Vector3.TransformNormal(Vector3.UnitY,inverse);
-        var anchor=layout.Address.Translation;
         double distance=Math.Max(10,4*radius);
-        lens.Position=new(anchor.X+distance*back.X,anchor.Y+distance*back.Y,anchor.Z+distance*back.Z);
+        lens.Position=new(center.X+distance*back.X,center.Y+distance*back.Y,center.Z+distance*back.Z);
         lens.LookDirection=new(-back.X,-back.Y,-back.Z);
         lens.UpDirection=new(up.X,up.Y,up.Z);
         lens.Width=ActualWidth/PixelsPerUnit;
@@ -137,7 +151,7 @@ public sealed class CinematicRigCanvas : Grid
         double scale=PixelsPerUnit;
         Point Project(Vector3 position)
         {
-            var view=Vector3.TransformNormal(position-anchor,camera);
+            var view=Vector3.TransformNormal(position-center,camera);
             return new(w*.5+view.X*scale,h*.5-view.Y*scale);
         }
         var origin=Project(anchor);

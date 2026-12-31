@@ -485,8 +485,14 @@ Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,float.NaN,0,0,0,0))
 try{MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,0)),new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled qualification");}
 try{linear.Sample(1,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled sample");}
 MovieAddressChecks.Synthetic(action,Check);
+MovieAddressChecks.SyntheticCamera(shotAction,Check);
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
+if(args is ["--pinned-cameras",var cameraDirectory])
+{
+    MovieAddressChecks.PinnedCameras(cameraDirectory);
+    return;
+}
 if(args is ["--pinned-addresses",var addressDirectory])
 {
     MovieAddressChecks.Pinned(addressDirectory);

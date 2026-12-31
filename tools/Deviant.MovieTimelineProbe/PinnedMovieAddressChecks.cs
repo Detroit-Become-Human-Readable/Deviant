@@ -7,7 +7,7 @@ using Kind = Deviant.Formats.Narrative.MovieRelativeTargetKind;
 internal static partial class MovieAddressChecks
 {
     private sealed record Pin(int Ordinal, uint Id, uint Package, int Offset, int Length, string Sha, int Trailer,
-        int Actions, int Addresses, int Direct, int Null);
+        int Actions=0, int Addresses=0, int Direct=0, int Null=0);
     private static readonly Pin[] Pins =
     [
         new(232613,16453,16,1121216512,102333,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b",85650,22,18,4,0),
@@ -15,18 +15,22 @@ internal static partial class MovieAddressChecks
         new(129357,11631,10,744464384,3934,"bf93aab8f559b4271744a1f568477ac4087daf0936945e0c2af22644c42d2ccb",1299,2,1,1,0)
     ];
 
-    internal static void Pinned(string directory)
+    internal static void Pinned(string directory) => VisitScripts(directory, Pins, 10899998, CheckAddresses);
+
+    private static void Require(bool ok, string reason)
     {
-        const int indexSize = 10465049, limit = 10899998;
+        if (!ok) throw new InvalidDataException("Pinned movie script: " + reason);
+    }
+
+    private static void VisitScripts(string directory, Pin[] pins, int limit,
+        Action<Pin,ResourceRecord,SourceRevision,byte[],CancellationToken> check)
+    {
+        const int indexSize = 10465049;
         const string indexSha = "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = deadline.Token;
         var provider = new FileRevisionProvider();
         int total = 0;
-        static void Require(bool ok, string reason)
-        {
-            if (!ok) throw new InvalidDataException("Pinned addresses: " + reason);
-        }
         Require(Path.IsPathFullyQualified(directory), "absolute local installation path required");
         VolumeSource Capture(uint package, string file)
         {
@@ -60,7 +64,7 @@ internal static partial class MovieAddressChecks
         Require(idx.Stamp.Length == indexSize, "index length");
         var index = Read(idx,0,indexSize,indexSha);
         var rows = new Dictionary<int,ResourceRecord>();
-        var expected = Pins.ToDictionary(p=>p.Id);
+        var expected = pins.ToDictionary(p=>p.Id);
         for (int at=IndexLayout.HeaderLength, ordinal=0; at<index.Length; at+=IndexLayout.RecordLength, ordinal++)
         {
             if ((ordinal&2047)==0) token.ThrowIfCancellationRequested();
@@ -70,13 +74,22 @@ internal static partial class MovieAddressChecks
             Require(ordinal==pin.Ordinal && row.Package==pin.Package && row.Offset==pin.Offset &&
                 row.StoredSize==pin.Length && rows.TryAdd(ordinal,row),"missing or ambiguous locator");
         }
-        Require(rows.Count==Pins.Length,"incomplete index");
-        var volumes=Pins.Select(p=>p.Package).Distinct().Order().Select(p=>Capture(p,IndexLayout.VolumeName("BigFile_PC",p))).ToArray();
+        Require(rows.Count==pins.Length,"incomplete index");
+        var volumes=pins.Select(p=>p.Package).Distinct().Order().Select(p=>Capture(p,IndexLayout.VolumeName("BigFile_PC",p))).ToArray();
         var revision=new SourceRevision(indexSha,SourceIdentity.PhysicalStamp(volumes));
-        foreach (var p in Pins)
+        foreach (var p in pins)
         {
             var row=rows[p.Ordinal];
             var bytes=Read(volumes.Single(v=>v.Package==p.Package),p.Offset,p.Length,p.Sha);
+            check(p,row,revision,bytes,token);
+        }
+        foreach(var file in volumes.Append(idx)) Require(provider.Capture(file.FilePath)==file.Stamp,"source changed");
+        Require(total==limit,"unexpected read total");
+        Console.WriteLine($"PASS pinned index and {pins.Length} script reads, {total} bytes.");
+    }
+
+    private static void CheckAddresses(Pin p, ResourceRecord row, SourceRevision revision, byte[] bytes, CancellationToken token)
+    {
             var offsets = new List<int>();
             if (p.Ordinal==232613)
             {
@@ -97,7 +110,7 @@ internal static partial class MovieAddressChecks
                 }
             }
             Require(offsets.Count==p.Actions,"frame count");
-            var report=MovieAddressEvidenceReader.Read(bytes,row,new(indexSha,p.Ordinal),revision,
+            var report=MovieAddressEvidenceReader.Read(bytes,row,new(revision.IndexContentId,p.Ordinal),revision,
                 new(row.VolumeName,p.Offset,p.Length,p.Sha),offsets,token);
             var actions=report.Actions;
             Require(report.TrailerOffset==p.Trailer && report.Source.PayloadSha256==p.Sha && report.Revision==revision &&
@@ -134,9 +147,5 @@ internal static partial class MovieAddressChecks
                     Frame(357).RelativeTo.Address is { ObjectGuid:0x362E892F6BD94C0F, Position.X.Offset:3249 },
                     "rigid prop references another object, not that object's address");
             Console.WriteLine($"PASS {p.Ordinal} actions {p.Actions}, addresses {p.Addresses}, direct {p.Direct}, null {p.Null}");
-        }
-        foreach(var file in volumes.Append(idx)) Require(provider.Capture(file.FilePath)==file.Stamp,"source changed");
-        Require(total==limit,"unexpected read total");
-        Console.WriteLine($"PASS pinned index and three script reads, {total} bytes.");
     }
 }

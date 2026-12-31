@@ -31,6 +31,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly CheckBox sharedRig;
     private readonly CheckBox solidActors;
     private readonly CheckBox nativeMaterials;
+    private readonly Button levelView;
+    private CinematicPreviewFraming? framing;
     private readonly TextBlock materialStatus;
     private readonly Border materialHost;
     private CinematicMaterialScene? materialScene;
@@ -133,13 +135,16 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(descriptionText);
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var actions=new WrapPanel();footer.Children.Add(actions);
-        play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,8,0)};actions.Children.Add(play);
-        checkCoverage=new Button{Content="Check animation coverage",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,ToolTip="Validate exact stored motions for selected actors (bounded and cancellable)."};actions.Children.Add(checkCoverage);
-        sharedMotion=new ComboBox{IsEnabled=false,DisplayMemberPath=nameof(MotionChoice.Label),MinWidth=225,Margin=new Thickness(8,0,0,0),
+        play=new Button{Content="Play",Width=78,IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,8,0)};actions.Children.Add(play);
+        checkCoverage=new Button{Content="Check animation coverage",Width=203,IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,ToolTip="Validate exact stored motions for selected actors (bounded and cancellable)."};actions.Children.Add(checkCoverage);
+        sharedMotion=new ComboBox{IsEnabled=false,DisplayMemberPath=nameof(MotionChoice.Label),Width=254,Margin=new Thickness(8,0,0,0),
             Visibility=sequence.InitialSharedMotion is null?Visibility.Collapsed:Visibility.Visible,
             ToolTip="Select an interval to jump to its start and loop all actors together. Check animation coverage to find more intervals. Seeking outside returns to the full timeline."};
         System.Windows.Automation.AutomationProperties.SetName(sharedMotion,"Synchronized playback range");
         actions.Children.Add(sharedMotion);
+        levelView=new Button{Content="Level and fit",Margin=new Thickness(8,0,0,0),Visibility=Visibility.Collapsed,
+            ToolTip="Reset the preview camera and follow the whole group. Orbit or zoom to adjust the view manually."};
+        actions.Children.Add(levelView);
         var options=new WrapPanel();footer.Children.Add(options);
         experimental=new CheckBox{Content="Experimental joint-only overlap preview",Visibility=sequence.HasExperimentalOverlapCandidate?Visibility.Visible:Visibility.Collapsed,IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,16,4),ToolTip="Offline reference-local approximation; independent scalar values, native layer blending and world placement are not rendered."};options.Children.Add(experimental);
         storedRoot=new CheckBox{Content="Show stored root motion (isolated)",IsChecked=false,IsEnabled=false,Margin=new Thickness(0,4,0,4),
@@ -157,17 +162,23 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         options.Children.Add(nativeMaterials);
         materialStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed,Margin=new Thickness(0,2,0,4)};
         System.Windows.Automation.AutomationProperties.SetLiveSetting(materialStatus,System.Windows.Automation.AutomationLiveSetting.Polite);
-        footer.Children.Add(materialStatus);
         experimental.Checked+=ExperimentalChanged;experimental.Unchecked+=ExperimentalChanged;
         async void ExperimentalChanged(object sender,RoutedEventArgs e){if(experimentalEnabled==(experimental.IsChecked==true))return;try{await SetExperimentalOverlapAsync(experimental.IsChecked==true);}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}}
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
         coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
         if(coverageSession is null)checkCoverage.Visibility=coverage.Visibility=Visibility.Collapsed;
         RefreshCoverage();footer.Children.Add(coverage);
-        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+(coverageSession is null?"":" Solid: all displayed roles. Light: partial roles. Unshaded: not yet qualified or unresolved. Exact clips load on demand; no inferred blends."),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
-        coverageStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)};footer.Children.Add(coverageStatus);
-        status=new TextBlock{Text="Preparing exact actor poses…",TextWrapping=TextWrapping.Wrap};footer.Children.Add(status);
-        camera=new TextBlock{TextWrapping=TextWrapping.Wrap};footer.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
+        // Marker and camera text can change on every frame. Keep the transport and viewport fixed.
+        var details=new StackPanel();
+        var detailScroll=new ScrollViewer{Content=details,Height=112,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        System.Windows.Automation.AutomationProperties.SetName(detailScroll,"Playback details");
+        footer.Children.Add(detailScroll);
+        status=new TextBlock{Text="Preparing exact actor poses…",TextWrapping=TextWrapping.Wrap};details.Children.Add(status);
+        details.Children.Add(materialStatus);
+        coverageStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)};details.Children.Add(coverageStatus);
+        details.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+(coverageSession is null?"":" Solid: all displayed roles. Light: partial roles. Unshaded: not yet qualified or unresolved. Exact clips load on demand; no inferred blends."),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
+        camera=new TextBlock{TextWrapping=TextWrapping.Wrap};details.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
         var grid=new Grid();for(int i=0;i<viewports.Length;i++)grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});root.Children.Add(grid);
         for(int i=0;i<viewports.Length;i++)
         {
@@ -178,6 +189,10 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             tileShields[i]=new Border{Child=tileReasons[i],Visibility=Visibility.Visible};tileShields[i].SetResourceReference(Border.BackgroundProperty,"WindowBackground");tileGrid.Children.Add(tileShields[i]);tile.Children.Add(tileGrid);
         }
         rigCanvas=new CinematicRigCanvas(actors.Select(a=>a.Label)){Visibility=Visibility.Collapsed};
+        levelView.Click+=(_,_)=>{
+            rigCanvas.ResetView();
+            if(materialView is {} view)framing?.Reset(view);
+        };
         Grid.SetColumnSpan(rigCanvas,viewports.Length);grid.Children.Add(rigCanvas);
         materialHost=new Border{Visibility=Visibility.Collapsed};Grid.SetColumnSpan(materialHost,viewports.Length);grid.Children.Add(materialHost);
         shieldText=new TextBlock{Text="Preparing actor frames…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
@@ -191,6 +206,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             if(disposed||sourceInvalid||CoverageCheckActive||rigSource is null)return;
             controller.Pause();
             bool enabled=sharedRig.IsChecked==true;
+            levelView.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
             materialRefusal=null;
             solidActors.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
             nativeMaterials.Visibility=enabled&&solidActors.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
@@ -355,6 +371,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     {
         materialReady=false;materialHost.Visibility=Visibility.Collapsed;
         var view=materialView;materialView=null;
+        framing=null;
         materialHost.Child=null;
         try{if(view!=null)await view.DisposeAsync();}
         finally{materialScene?.Dispose();materialScene=null;}
@@ -373,18 +390,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             view.SetService(viewportService);
             materialHost.Child=view;materialHost.Visibility=Visibility.Visible;
             await view.LoadSnapshotAsync(materialScene.Snapshot,token);
-            // The stored poses are far from the original model-local bind origin. Set
-            // one common orbit camera even when layout has not measured the viewport.
-            var region=materialScene.Snapshot.Region;
-            var center=(region.Maximum+region.Minimum)*.5f;
-            double diameter=Math.Max(.1,(region.Maximum-region.Minimum).Length());
-            double aspect=view.ActualHeight>0?Math.Max(1,view.ActualWidth/view.ActualHeight):1.6;
-            view.Viewport.Camera=new HelixToolkit.Wpf.SharpDX.OrthographicCamera
-            {
-                Position=new(center.X+diameter,center.Y+.5*diameter,center.Z+1.5*diameter),
-                LookDirection=new(-diameter,-.5*diameter,-1.5*diameter),UpDirection=new(0,1,0),
-                Width=diameter*aspect*1.2,NearPlaneDistance=.001,FarPlaneDistance=Math.Max(100,diameter*8)
-            };
+            var fit=framing=new CinematicPreviewFraming();
+            view.SizeChanged+=(_,_)=>fit.Fit(view);
+            view.Viewport.PreviewMouseDown+=(_,_)=>fit.TakeControl();
+            view.Viewport.PreviewMouseWheel+=(_,_)=>fit.TakeControl();
+            view.Viewport.PreviewKeyDown+=(_,_)=>fit.TakeControl();
             materialReady=true;
         }
         materialHost.Visibility=Visibility.Visible;
@@ -394,6 +404,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         if(!await viewport.UpdatePoseAsync(pose,token)||viewport.LastRenderException!=null)
             throw new System.IO.InvalidDataException("Material viewport could not accept the complete pose.");
         token.ThrowIfCancellationRequested();
+        framing!.Present(viewport,pose);
         var issues=viewport.RendererIssues;
         materialStatus.Text=$"Native material inputs {scene.PreparedParts}/{scene.TotalParts} parts · {scene.ColorTextureParts} with color textures · {scene.TextureCount} preview maps"+
             (scene.PreparedParts<scene.TotalParts?$" · {scene.TotalParts-scene.PreparedParts} neutral fallback parts":"")+

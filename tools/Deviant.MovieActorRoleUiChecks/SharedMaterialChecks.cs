@@ -51,6 +51,35 @@ partial class Program
         public Task<CinematicRigLayout> GetRigLayoutAsync(ICutscenePreviewFrame frame,CancellationToken token)=>
             Task.FromResult(CinematicRigLayout.Project(current!,frame.TimelineSeconds,token));
 
+        static void CheckControlPositions(CutsceneSequencePreviewWindow window)
+        {
+            var root=(FrameworkElement)window.Content;
+            T Field<T>(string name)=>(T)window.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window)!;
+            var status=Field<System.Windows.Controls.TextBlock>("status");
+            var material=Field<System.Windows.Controls.TextBlock>("materialStatus");
+            var slider=Field<System.Windows.Controls.Slider>("slider");
+            var original=(status.Text,material.Text,window.PlaybackButton.Content);
+            foreach(var size in new[]{new Size(730,460),new Size(1380,680)})
+            {
+                Rect Bounds(FrameworkElement item)=>item.TransformToAncestor(root).TransformBounds(new Rect(item.RenderSize));
+                (Rect Play,Rect Seek,Rect Toggle) Layout()
+                {
+                    root.Measure(size);root.Arrange(new Rect(size));root.UpdateLayout();
+                    return (Bounds(window.PlaybackButton),Bounds(slider),Bounds(window.NativeMaterialsCheckBox));
+                }
+                status.Text="At start";material.Text="Preview textures";window.PlaybackButton.Content="Play";
+                var shortText=Layout();
+                status.Text=string.Join("\n",Enumerable.Repeat("A long stored camera or marker description.",12));
+                material.Text=new string('W',380);window.PlaybackButton.Content="Pause";
+                var longText=Layout();
+                if(shortText!=longText||longText.Play.Width<1||longText.Seek.Height<1||
+                    !new Rect(size).Contains(longText.Play)||!new Rect(size).Contains(longText.Seek)||
+                    window.IsVisible)throw new InvalidDataException($"Unstable playback controls at {size}: {shortText} / {longText}");
+            }
+            (status.Text,material.Text,window.PlaybackButton.Content)=original;
+            Console.WriteLine("PASS unshown compact and wide Play, seek and material controls remain fixed across marker changes.");
+        }
+
         async Task CheckGuardsAsync(AssetMemoryBudget budget,CancellationToken token)
         {
             using var frame=await SamplePreviewAsync(0,false,false,token);
@@ -124,6 +153,7 @@ partial class Program
                 await Toggle(window.SharedRigCheckBox,true);
                 await Toggle(window.SolidActorsCheckBox,true);
                 await Toggle(window.NativeMaterialsCheckBox,true);
+                CheckControlPositions(window);
                 var view=(AssetViewport?)typeof(CutsceneSequencePreviewWindow).GetField("materialView",FrameMethods|BindingFlags.Instance)!.GetValue(window)
                     ??throw new InvalidDataException("No native viewport: "+window.MaterialStatus);
                 var render=(HelixToolkit.Wpf.SharpDX.Viewport3DX)view.FindName("RenderView");
@@ -138,6 +168,10 @@ partial class Program
                 {
                     if(window.PublishedTimelineSeconds!=time||window.PublishedRigLayout is not {} layout)
                         throw new InvalidDataException("Missing material pose.");
+                    if(render.Camera is not HelixToolkit.Wpf.SharpDX.OrthographicCamera camera||
+                        camera.LookDirection.X!=0||camera.LookDirection.Y!=0||camera.LookDirection.Z>=0)
+                        throw new InvalidDataException("The common camera must start level.");
+                    double halfWidth=camera.Width*.5,halfHeight=halfWidth*view.ActualHeight/view.ActualWidth;
                     int partIndex=0;
                     for(int i=0;i<Actors.Count;i++)
                     {
@@ -152,6 +186,11 @@ partial class Program
                             {
                                 if((j&1023)==0)token.ThrowIfCancellationRequested();
                                 var expected=Vector3.Transform(primitive.Positions[j],layout.Poses[i].Owner);
+                                if(Math.Abs(expected.X-camera.Position.X)>=halfWidth||
+                                    Math.Abs(expected.Y-camera.Position.Y)>=halfHeight||
+                                    camera.Position.Z-expected.Z<=camera.NearPlaneDistance||
+                                    camera.Position.Z-expected.Z>=camera.FarPlaneDistance)
+                                    throw new InvalidDataException($"Actor {i} escaped the preview at {time:R}.");
                                 float error=Vector3.Distance(expected,uploaded.Positions[j]);
                                 if(!float.IsFinite(error)||error>.00015f)throw new Exception($"Wrong posed vertex at {partIndex}/{j}: {error:R}.");
                                 maximumError=Math.Max(maximumError,error);comparisons++;
@@ -162,6 +201,25 @@ partial class Program
                 static Vector3 First(Model m)=>m.Geometry?.Positions?[0]??throw new Exception("Actor vertex missing.");
                 var initial=models.Select(First).ToArray();
                 long started=bytes();
+                // A real viewport input event, raised locally on this unshown control only.
+                view.Width=1024;view.Height=260;
+                view.Measure(new Size(1024,260));view.Arrange(new Rect(0,0,1024,260));view.UpdateLayout();
+                VerifyVertices(Start);
+                var manual=render.Camera as HelixToolkit.Wpf.SharpDX.OrthographicCamera
+                    ??throw new InvalidDataException("Missing common camera.");
+                render.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,120)
+                    {RoutedEvent=System.Windows.Input.Mouse.PreviewMouseWheelEvent});
+                manual.LookDirection=new(1,-2,-10);
+                var direction=manual.LookDirection;
+                await window.SeekAsync((End-Start)*.5);
+                if(!ReferenceEquals(manual,render.Camera)||manual.LookDirection!=direction)
+                    throw new InvalidDataException("Scrubbing overrode manual framing.");
+                var reset=(System.Windows.Controls.Button)typeof(CutsceneSequencePreviewWindow)
+                    .GetField("levelView",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window)!;
+                reset.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                VerifyVertices(Start+(End-Start)*.5);
+                await window.SeekAsync(0);
+                Console.WriteLine("PASS manual camera preserved across seeks, level reset and wide viewport fit.");
                 // Exercise the real DX11 render host without creating an HWND or showing a window.
                 view.Width=720;view.Height=480;
                 render.ShowViewCube=false;render.ShowCoordinateSystem=false;
@@ -187,6 +245,14 @@ partial class Program
                     var moved=Capture();
                     var changed=models.Where((m,i)=>First(m)!=initial[i]).Count();
                     if(changed==0)throw new InvalidDataException("No posed material motion.");
+                    foreach(double offset in new[]{(End-Start)*.25,(End-Start)*.75,End-Start-.001})
+                    {
+                        await window.SeekAsync(offset);
+                        VerifyVertices(Start+offset);
+                    }
+                    var late=Capture();
+                    if(late.Pixels==0||late.ColorHash==moved.ColorHash)throw new InvalidDataException("Late pose missing.");
+                    Console.WriteLine($"PASS five material samples including last millisecond, all actors inside the level camera. Late pixels {late.Pixels}.");
                     await window.SeekAsync(0);
                     VerifyVertices(Start);
                     var back=Capture();
