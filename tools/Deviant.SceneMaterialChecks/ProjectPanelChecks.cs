@@ -45,6 +45,8 @@ internal static class ProjectPanelChecks
     {
         var tabs=(TabControl)editor.FindName("ModelTabs");
         var panel=(MaterialProjectPanel)editor.FindName("ProjectPanel");
+        Require(panel.FindName("IncludeLocalUses") is CheckBox { IsChecked:false } localUses &&
+            Equals(localUses.Content,"Include known uses in this container"),"Local usage scan must be explicit opt-in.");
         var toggle=(ToggleButton)editor.FindName("ModelDetailsToggle");
         var layout=(Grid)editor.FindName("ModelLayout");
         void Arrange(double width)
@@ -84,6 +86,8 @@ internal static class ProjectPanelChecks
         var key=source.Key;
         var tabs=(TabControl)editor.FindName("ModelTabs");
         var panel=(MaterialProjectPanel)editor.FindName("ProjectPanel");
+        Require(panel.FindName("IncludeLocalUses") is CheckBox { IsChecked:false } localUses &&
+            Equals(localUses.Content,"Include known uses in this container"),"Local usage scan must be explicit opt-in.");
         // Without a Window the application cannot notify this tree of a palette change.
         // Attach the real resource dictionary at the root of the unshown control tree.
         editor.Resources.MergedDictionaries.Add(Application.Current.Resources);

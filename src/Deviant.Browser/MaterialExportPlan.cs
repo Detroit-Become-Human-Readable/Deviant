@@ -60,6 +60,10 @@ public sealed record MaterialExportPlan(MaterialExportSelection Selection,
     public string SharedUseOutsideProject => "Unresolved";
     public string ShaderRole => "Unresolved";
     public string NativeWrite => "Unsupported";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NativeMaterialLocalUseReport? LocalUses { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LocalUseDiagnostic { get; init; }
     public MaterialDetachedCandidateEligibility DetachedCandidate => MaterialDetachedCandidateEligibility.Evaluate(this);
     public byte[] ToUtf8() => JsonSerializer.SerializeToUtf8Bytes(this, Json);
 }

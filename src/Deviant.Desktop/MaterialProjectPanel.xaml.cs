@@ -159,6 +159,7 @@ public partial class MaterialProjectPanel : UserControl
         ApplyFile.IsEnabled = writable && draft != null && draft.Source.Key == item?.Key;
         Undo.IsEnabled = writable && undo && draft == null;
         InspectExport.IsEnabled = writable && saved && draft == null;
+        IncludeLocalUses.IsEnabled = InspectExport.IsEnabled;
         Restore.Content = operation == null ? "Show original" : "Cancel";
         Restore.IsEnabled = operation != null || shown != null;
         if (Status.Text.Length == 0)
@@ -350,6 +351,7 @@ public partial class MaterialProjectPanel : UserControl
         var session = textures;
         var current = project;
         var location = folder;
+        bool includeLocalUses = IncludeLocalUses.IsChecked == true;
         ClearPlan();
         Start(async token =>
         {
@@ -362,13 +364,14 @@ public partial class MaterialProjectPanel : UserControl
                     using var lease = await NativeContainerLease.OpenMetadataAsync(session.Snapshot,
                         new(session.Revision.IndexContentId, item.Key.Container), session.MemoryBudget, token);
                     return await MaterialExportPlanReader.InspectAsync(location, selected, session, lease,
-                        new(session.Revision.IndexContentId, selected.Original.Catalog), item.Key, token);
+                        new(session.Revision.IndexContentId, selected.Original.Catalog), item.Key, token, includeLocalUses);
                 }, token);
                 token.ThrowIfCancellationRequested();
                 if (closing || Selection != item || project != current) return;
                 PlanDetails.Text = DescribeExportPlan(plan);
                 PlanDetails.Visibility = Visibility.Visible;
-                PlanStatus.Text = "Verified direct references for this saved revision. Native export is not supported yet.";
+                PlanStatus.Text = "Verified direct references for this saved revision. Native export is not supported yet." +
+                    (plan.LocalUseDiagnostic != null ? " Local usage inspection could not complete." : "");
             }
             catch (OperationCanceledException)
             {
@@ -411,6 +414,34 @@ public partial class MaterialProjectPanel : UserControl
             lines.Add(Physical(payload));
         foreach (var mip in plan.Mips)
             lines.Add($"Mip {mip.MipIndex}: {mip.Width} × {mip.Height} · resource {mip.Identity.Ordinal}");
+        if (plan.LocalUses is { } local)
+        {
+            lines.AddRange(["","KNOWN USES IN THIS CONTAINER AND CATALOG",
+                $"Resolved catalog rows: {local.KnownCatalogRows:N0}; FILETEXT references: {local.KnownFileTextReferences:N0}",
+                $"Resolved primitive-slot payload links: {local.KnownPrimitiveSlots:N0} (other than selected slot: {local.OtherKnownPrimitiveSlots:N0})",
+                $"Possible but unresolved matches: {local.PossibleMatches:N0}",
+                $"Stored mesh/slot coverage: {(local.MeshCoverageComplete ? "complete" : "partial")}; FILETEXT payload coverage: {(local.PayloadCoverageComplete ? "complete" : "partial")}",
+                $"Unresolved evidence gaps: {local.UnresolvedGaps:N0}; other frame types: {local.UnknownFrameCount:N0} frames; opaque shader suffixes: {local.OpaqueShaderSuffixes:N0}",
+                "Counts are payload-reference links, not distinct models or exclusive ownership.",
+                "Other containers, catalogs, unknown consumers and runtime uses were not searched."]);
+            if (local.LimitReached) lines.Add("Scan limit reached: counts are partial.");
+            if (local.GapCodes.Length > 0) lines.Add("Unresolved: " + string.Join(", ",local.GapCodes));
+            foreach (var row in local.Rows)
+            {
+                var source = row.Source.Split(':',3).Last();
+                string place = row.Kind switch
+                {
+                    NativeMaterialPayloadUseKind.CatalogReference => $"catalog {local.Catalog} row {row.Sequence}",
+                    NativeMaterialPayloadUseKind.FileTextReference => $"texture {source} reference {row.Sequence}",
+                    _ => $"mesh {source}, group {row.Group + 1}, part {row.Primitive + 1}, slot {row.Slot + 1}" +
+                         (row.SelectedPrimitive ? " (selected)" : "")
+                };
+                lines.Add($"{(row.Unique ? "Resolved" : "Possible")} resource {row.PayloadOrdinal}: {place}");
+            }
+            if (local.OmittedDisplayRows > 0) lines.Add($"{local.OmittedDisplayRows:N0} additional links not shown.");
+        }
+        else if (plan.LocalUseDiagnostic is { } diagnostic)
+            lines.AddRange(["","KNOWN USES IN THIS CONTAINER AND CATALOG",diagnostic]);
         var eligibility = plan.DetachedCandidate;
         lines.Add("");
         lines.Add("DETACHED PAYLOAD ELIGIBILITY");

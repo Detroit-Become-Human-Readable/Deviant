@@ -19,6 +19,7 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     public bool FramePending {get;private set;}
     private double baseSeconds, startedSeconds;
     private bool disposed;
+    private readonly TaskCompletionSource disposal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public AnimationPlaybackController(Dispatcher dispatcher, double duration,
         Func<double, bool, CancellationToken, Task> update)
     {
@@ -61,8 +62,8 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
         resumeAfterSeek |= IsPlaying; PauseClock(); baseSeconds = Math.Clamp(seconds, 0, Duration);
         long requested = ++seekGeneration; frameCancellation?.Cancel(); FramePending=true;Changed?.Invoke(this,EventArgs.Empty);
         await updateGate.WaitAsync(lifetime.Token);
-        try { if (requested == seekGeneration) await RunFrameAsync(baseSeconds,requested); }
-        catch { if(requested==seekGeneration){FramePending=false;Changed?.Invoke(this,EventArgs.Empty);} throw; }
+        try { if (requested == seekGeneration&&!disposed) await RunFrameAsync(baseSeconds,requested); }
+        catch { if(requested==seekGeneration&&!disposed){FramePending=false;Changed?.Invoke(this,EventArgs.Empty);} throw; }
         finally { updateGate.Release(); }
         if (requested != seekGeneration || disposed) return;
         FramePending=false;
@@ -79,7 +80,7 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
         if (disposed || !IsPlaying || frameTask is { IsCompleted: false } || !updateGate.Wait(0)) return;
         double time = CurrentTime();
         long requested=seekGeneration;
-        try { await RunFrameAsync(time,requested); if(requested==seekGeneration){FramePending=false;if (!Loop && time >= Duration) Pause(); Changed?.Invoke(this, EventArgs.Empty);} }
+        try { await RunFrameAsync(time,requested); if(requested==seekGeneration&&!disposed){FramePending=false;if (!Loop && time >= Duration) Pause(); Changed?.Invoke(this, EventArgs.Empty);} }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested||requested!=seekGeneration) { }
         catch (Exception error) { if(requested==seekGeneration){FramePending=false;Pause(); Failed?.Invoke(this, error);} }
         finally { updateGate.Release(); }
@@ -88,15 +89,33 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     {
         using var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);frameCancellation=own;
         Task? task=null;
-        try {task=update(time,InPlace,own.Token);frameTask=task; await task;own.Token.ThrowIfCancellationRequested();if(requested==seekGeneration)PublishedPosition=time; }
+        try {task=update(time,InPlace,own.Token);frameTask=task; await task;own.Token.ThrowIfCancellationRequested();if(requested==seekGeneration&&!disposed)PublishedPosition=time; }
         catch(OperationCanceledException) when(!lifetime.IsCancellationRequested&&requested!=seekGeneration){}
         finally {if(ReferenceEquals(frameTask,task))frameTask=null;if(ReferenceEquals(frameCancellation,own))frameCancellation=null;}
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (disposed) return; disposed = true; Pause(); timer.Tick -= Tick; lifetime.Cancel();
-        if (frameTask is { } pending) try { await pending; } catch (OperationCanceledException) { }
-        await updateGate.WaitAsync(); updateGate.Release();
-        lifetime.Dispose();
+        // Concurrent close callers must wait for the same owner drain, not return early.
+        if(!disposed){disposed=true;_=DisposeCoreAsync();}
+        return new(disposal.Task);
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        try
+        {
+            resumeAfterSeek=false;IsPlaying=false;timer.Stop();timer.Tick-=Tick;
+            try { lifetime.Cancel(); }
+            finally
+            {
+                // SeekAsync/Tick owns the provider task and reports its exact error. Await
+                // their serial gate instead of observing the raw fault a second time here.
+                await updateGate.WaitAsync();
+                try { FramePending=false; }
+                finally { updateGate.Release(); lifetime.Dispose(); }
+            }
+            disposal.TrySetResult();
+        }
+        catch(Exception error) { disposal.TrySetException(error); }
     }
 }

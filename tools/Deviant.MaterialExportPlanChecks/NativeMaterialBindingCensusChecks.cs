@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Deviant.Assets;
@@ -89,6 +90,38 @@ internal static class NativeMaterialBindingCensusChecks
         Require(JsonSerializer.SerializeToUtf8Bytes(complete).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(Read(directory, catalog))),
             "Repeat census is nondeterministic.");
         NativeMaterialArchiveCensusChecks.Run(complete, local, revision);
+        var selectedUse = complete.PrimitiveSlots.First(s => s.Status == NativeStoredBindingStatus.Unique);
+        var selectedKey = new MaterialSlotKey(selectedUse.Mesh.Ordinal, selectedUse.Mesh.MemberPath!,
+            selectedUse.Group, selectedUse.Primitive, selectedUse.Slot);
+        var payload = new Deviant.Core.ResourceRecord(33,2229,0,123,0,0,100,0,"fixture.dat");
+        var projection = NativeMaterialLocalUseProjection.Project(complete,catalog,selectedKey,[payload],displayLimit:3);
+        Require(projection.KnownCatalogRows == 1 && projection.KnownFileTextReferences == 2 &&
+            projection.KnownPrimitiveSlots == 8 && projection.OtherKnownPrimitiveSlots == 7 &&
+            projection.PossibleMatches == 0 && projection.Rows.Length == 3 && projection.OmittedDisplayRows == 8 &&
+            projection.UnknownFrameCount == 1 && projection.OpaqueShaderSuffixes == 1 &&
+            projection.MeshCoverageComplete && projection.PayloadCoverageComplete && projection.OtherConsumers == "Unresolved",
+            "Local same-payload use projection loses exact categories, counts or unresolved scope.");
+        var partialProjection = NativeMaterialLocalUseProjection.Project(local,catalog,selectedKey,[payload]);
+        Require(partialProjection.KnownCatalogRows == 1 && partialProjection.KnownFileTextReferences == 0 &&
+            !partialProjection.PayloadCoverageComplete && partialProjection.UnresolvedGaps != 0,
+            "Catalog-less FILETEXT projection claimed complete.");
+        var wrongTypedPayload = NativeMaterialLocalUseProjection.Project(complete,catalog,selectedKey,[payload with {Type=2230}]);
+        Require(wrongTypedPayload.Rows.IsEmpty,"Typed payload mismatch accepted.");
+        var uncertainProjection = NativeMaterialLocalUseProjection.Project(complete with {
+            Textures=complete.Textures.Select(t=>t with { PayloadReferences=t.PayloadReferences.Select(r=>r with {
+                Status=ReferenceStatus.Ambiguous}).ToImmutableArray() }).ToImmutableArray() },catalog,selectedKey,[payload]);
+        Require(uncertainProjection.PossibleMatches == 10 && uncertainProjection.KnownFileTextReferences == 0 &&
+            uncertainProjection.KnownPrimitiveSlots == 0,"Ambiguous references reported known.");
+        var missingPair = NativeMaterialLocalUseProjection.Project(complete with {
+            Textures=complete.Textures.Select(t=>t with { PayloadReferences=t.PayloadReferences.Select(r=>r with {
+                Status=ReferenceStatus.Missing, Candidates=[], CatalogReferenceIndices=[]}).ToImmutableArray() }).ToImmutableArray() },
+            catalog,selectedKey,[payload]);
+        Require(missingPair.PossibleMatches == 10 && missingPair.KnownFileTextReferences == 0,
+            "Exact unresolved raw typed pair was hidden or treated as resolved.");
+        using var cancelledProjection = new CancellationTokenSource(); cancelledProjection.Cancel();
+        try { NativeMaterialLocalUseProjection.Project(complete,catalog,selectedKey,[payload],token:cancelledProjection.Token);
+            throw new InvalidOperationException("Local projection ignored cancellation."); }
+        catch(OperationCanceledException) {}        Console.WriteLine("PASS local material usage presentation: 11 exact categorized matches, selected/other uses, bounded display, typed isolation, unresolved and possible matches.");
         var projectedAway = Read(directory with { Objects = [] }, catalog);
         Require(projectedAway.PrimitiveSlots.Length == 12 && projectedAway.DeclaredFrames == 7,
             "Caller-provided partial object projection cannot hide raw directory rows.");

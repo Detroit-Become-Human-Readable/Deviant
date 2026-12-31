@@ -12,7 +12,7 @@ public static class MaterialExportPlanReader
 {
     public static async Task<MaterialExportPlan> InspectAsync(string projectDirectory,
         MaterialExportSelection selection, NativeTextureSession textures, NativeContainerLease container,
-        ResourceIdentity catalog, MaterialSlotKey key, CancellationToken token = default)
+        ResourceIdentity catalog, MaterialSlotKey key, CancellationToken token = default, bool includeLocalUses = false)
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(selection);
@@ -53,6 +53,23 @@ public static class MaterialExportPlanReader
             if (roundTripDigest != source.MetadataSha256 || roundTripDigest != fileText.Sha256)
                 throw new InvalidDataException("FILETEXT source and exact consumed member range disagree.");
 
+            NativeMaterialLocalUseReport? localUses = null;
+            string? localDiagnostic = null;
+            if (includeLocalUses)
+            {
+                try
+                {
+                    localUses = await InspectLocalUsesAsync(container,catalog,table,key,
+                        evidence.Payloads.Select(p => snapshot.RequireRecord(p.Identity.Ordinal)).ToArray(),token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (ArchiveException error) when (error.Code == "SourceChanged") { throw; }
+                catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or
+                    NotSupportedException or OverflowException)
+                {
+                    localDiagnostic = "Local usage inspection unavailable: " + error.Message;
+                }
+            }
             var decoder = new NativeTextureDecoder();
             using var working = budget.Reserve(decoder.EstimateWorkingSetBytes(source), "material plan mip validation");
             var decoded = decoder.ReadDetailed(source, token);
@@ -84,7 +101,8 @@ public static class MaterialExportPlanReader
                     metadata.SizeGroupSelector, metadata.DescriptorCount, metadata.MipSizeCount,
                     metadata.Mip0Width, metadata.Mip0Height, NativeTextureDecoder.IsSrgb(source)),
                 others.Count(s => (s.Key with { Slot = key.Slot }) == key),
-                others.Count(s => s.TextureResource == binding.Receipt.TextureResource));
+                others.Count(s => s.TextureResource == binding.Receipt.TextureResource))
+                { LocalUses = localUses, LocalUseDiagnostic = localDiagnostic };
 
             MaterialMemberSource Member(NativeObjectFrame frame) => new(frame.Identity.MemberPath!,
                 Range(frame.DirectoryEntryExtent, directory.RawDirectory.AsSpan(
@@ -104,6 +122,50 @@ public static class MaterialExportPlanReader
         }
     }
 
+    // Reuse the selected native directory; the only additional source read is the bounded
+    // catalog header and table (20 + 9*n bytes). No additional container, texture or geometry reads.
+    private static async Task<NativeMaterialLocalUseReport> InspectLocalUsesAsync(NativeContainerLease container,
+        ResourceIdentity catalog, SourceExtent expected, MaterialSlotKey key, IReadOnlyList<ResourceRecord> payloads,
+        CancellationToken token)
+    {
+        var budget = container.MemoryBudget;
+        var snapshot = container.Snapshot;
+        var directory = container.Directory;
+        const int maxMetadata = 32 * 1024 * 1024;
+        const int maxObservations = 10_000;
+        long metadataBytes = (long)directory.RawDirectory.Length + directory.RawBody.Length;
+        if (metadataBytes > maxMetadata || directory.Objects.Count > 16_384)
+            throw new ArchiveException("LocalMaterialCensusLimit", "The native directory exceeds the local metadata inspection limit.");
+        using var scratch = budget.Reserve(checked(metadataBytes * 3 + maxObservations * 2048L +
+            4096L * directory.Objects.Count + 128 * 1024), "local material usage metadata");
+        using var reader = new LocalizationReferenceReader();
+        reader.TrackMemoryBudget(budget);
+        var read = await reader.ReadForProviderAsync(snapshot,catalog,token).ConfigureAwait(false);
+        using var rowMemory = read.Reservation;
+        var table = read.Result;
+        var catalogRow = snapshot.RequireRecord(catalog.Ordinal);
+        if (table.Status != LocalizationReferenceReadStatus.Verified || table.Source != catalog ||
+            table.Revision != container.Revision || table.ReferenceTableSha256 != expected.PayloadSha256 ||
+            table.RelativeSource != expected.RelativeSource || expected.Offset != catalogRow.Offset ||
+            expected.Length != 20L + 9L * table.Relationships.Count || expected.Length > catalogRow.StoredSize)
+            throw new ArchiveException("SourceChanged", "The selected catalog table changed during material inspection.");
+        var links = table.Relationships.Where(r => r.Reference.ResourceType == 29).ToArray();
+        if (links.Length != 1 || links[0].NavigationTarget != container.Identity)
+            throw new ArchiveException("SourceChanged", "The selected catalog no longer resolves to the same native container.");
+        var membership = new TextureCatalogMembershipReader().Read(snapshot,catalog,container.Revision,table.Relationships);
+        var context = new NativeMaterialCensusCatalog(membership,links[0]);
+        var census = NativeMaterialBindingCensusReader.ReadDirectory(directory,container.SourceExtents,context,
+            new(MaximumMetadataBytes: maxMetadata,MaximumObservations: maxObservations),token);
+        var result = NativeMaterialLocalUseProjection.Project(census,context,key,payloads,token:token);
+        // CaptureAsync owns this pinned source session through the projection. Fence the
+        // distinct catalog package too; checking only the native container is not enough.
+        using var pinned = ArchiveSourceSession.TryAcquire(snapshot)
+            ?? throw new ArchiveException("SourceChanged", "The material source session was released during inspection.");
+        pinned.Session.EnsureCurrent(catalogRow.Package);
+        container.EnsureUnchanged();
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
     /// <summary>Only tests the 2D image profile. Shader role and scene context require the renderer.</summary>
     public static MaterialReplacementProfile InspectDds(NativeTextureDecodedDocument original,
         ReadOnlyMemory<byte> replacement, AssetMemoryBudget budget, CancellationToken token = default)

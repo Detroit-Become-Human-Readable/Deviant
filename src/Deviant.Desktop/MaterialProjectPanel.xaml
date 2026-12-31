@@ -36,6 +36,9 @@
     <Button x:Name="Undo" Content="Undo" ToolTip="Undo the latest saved change when it belongs to this slot" Click="Command" Padding="8,5" Margin="0,0,0,4"/>
    </WrapPanel>
    <Separator Margin="0,10"/>
+   <CheckBox x:Name="IncludeLocalUses" Content="Include known uses in this container"
+             ToolTip="Also inspect supported stored material references in the selected container and catalog; other containers are not searched."
+             Margin="0,0,0,6" AutomationProperties.Name="Include known uses in this container"/>
    <Button x:Name="InspectExport" Content="Inspect export plan" Click="InspectPlan" Margin="0,0,0,5"
            ToolTip="Verify the exact saved texture edit against the original archive; no files are exported"/>
    <TextBlock Text="Inspect a saved change to see its native targets and export limitations." TextWrapping="Wrap" Margin="0,0,0,5"/>
