@@ -17,8 +17,10 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     private long generation;
     private bool loading;
     private bool? compactLayout;
-    private bool compactInspectorSizedByUser;
+    private bool compactInspectorSizedByUser, projectInspectorSizedByUser;
+    private bool lastLayoutWasProject;
     private GridLength inspectorWidth = new(260), inspectorHeight = new(180);
+    private GridLength projectWidth = new(280), projectHeight = new(260);
     public AssetModelView()
     {
         InitializeComponent();
@@ -53,8 +55,9 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
 
     private void ModelTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(e.OriginalSource, ModelTabs) && ProjectTab is { IsSelected: false })
-            ProjectPanel?.CancelPreview();
+        if (!ReferenceEquals(e.OriginalSource, ModelTabs) || ProjectTab == null) return;
+        if (!ProjectTab.IsSelected) ProjectPanel?.CancelPreview();
+        ApplyModelLayout();
     }
     internal Func<RenderAssetSnapshot, CancellationToken, Task>? SnapshotLoadAsyncOverride { get; set; }
     public void SetBackLabel(string label) => BackButton.Content = label;
@@ -72,42 +75,61 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
 
     private void ModelDetailsToggle_Changed(object sender, RoutedEventArgs e)
     {
-        if (ModelLayout is null || ModelInspectorBody is null) return;
-        if (compactLayout == true && compactInspectorSizedByUser && ModelLayout.RowDefinitions[2].Height.IsAbsolute &&
-            ModelLayout.RowDefinitions[2].Height.Value > 0)
-            inspectorHeight = ModelLayout.RowDefinitions[2].Height;
+        if (ModelLayout is null || ModelDetailsToggle is null || ModelInspectorBody is null) return;
         ApplyModelLayout();
     }
 
     private void ModelInspectorSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
-        if (e.Canceled || compactLayout != true || ModelDetailsToggle.IsChecked != true) return;
-        compactInspectorSizedByUser = true;
-        inspectorHeight = ModelLayout.RowDefinitions[2].Height;
+        if (e.Canceled) return;
+        bool project = ProjectTab?.IsSelected == true;
+        if (compactLayout == false)
+        {
+            if (project) projectWidth = ModelLayout.ColumnDefinitions[2].Width;
+            else inspectorWidth = ModelLayout.ColumnDefinitions[2].Width;
+            return;
+        }
+        if (compactLayout != true || ModelDetailsToggle.IsChecked != true) return;
+        if (project)
+        {
+            projectInspectorSizedByUser = true;
+            projectHeight = ModelLayout.RowDefinitions[2].Height;
+        }
+        else
+        {
+            compactInspectorSizedByUser = true;
+            inspectorHeight = ModelLayout.RowDefinitions[2].Height;
+        }
     }
 
     private void ApplyModelLayout()
     {
-        var compact = ActualWidth < 640;
+        bool project = ProjectTab?.IsSelected == true;
+        var compact = ActualWidth < (project ? 540 : 640);
         if (ModelLayout is null || ModelDetailsToggle is null || ModelInspectorBody is null) return;
-        if (compactLayout == false) inspectorWidth = ModelLayout.ColumnDefinitions[2].Width;
-        if (compactLayout == true && compactInspectorSizedByUser && ModelLayout.RowDefinitions[2].Height.IsAbsolute &&
-            ModelLayout.RowDefinitions[2].Height.Value > 0)
-            inspectorHeight = ModelLayout.RowDefinitions[2].Height;
+        if (compactLayout == false && !lastLayoutWasProject)
+            inspectorWidth = ModelLayout.ColumnDefinitions[2].Width;
         compactLayout = compact;
+        lastLayoutWasProject = project;
         var expanded = !compact || ModelDetailsToggle.IsChecked == true;
         var availableHeight = Math.Max(0, ModelLayout.ActualHeight);
         var minimumViewport = Math.Min(Math.Max(0, availableHeight - 40 - 8), 140);
         ModelLayout.ColumnDefinitions[1].Width = new(compact ? 0 : 8);
-        ModelLayout.ColumnDefinitions[2].Width = compact ? new(0) : inspectorWidth;
+        var sideWidth = project && projectWidth.IsAbsolute
+            ? new GridLength(Math.Clamp(projectWidth.Value, 240, Math.Max(240, ActualWidth - 235)))
+            : project ? projectWidth : inspectorWidth;
+        ModelLayout.ColumnDefinitions[2].Width = compact ? new(0) : sideWidth;
         ModelLayout.RowDefinitions[0].MinHeight = compact ? minimumViewport : 0;
         ModelLayout.RowDefinitions[1].Height = new(compact && expanded ? 8 : 0);
         ModelLayout.RowDefinitions[2].MinHeight = compact && expanded ? Math.Min(80, availableHeight * .2) : 0;
         ModelLayout.RowDefinitions[2].MaxHeight = compact && expanded
             ? Math.Max(ModelLayout.RowDefinitions[2].MinHeight, availableHeight - minimumViewport - 8)
             : double.PositiveInfinity;
-        var compactHeight = inspectorHeight;
-        if (!compactInspectorSizedByUser && inspectorHeight.IsAbsolute)
+        var compactHeight = project ? projectHeight : inspectorHeight;
+        if (project && !projectInspectorSizedByUser)
+            compactHeight = new(Math.Clamp(Math.Max(240, availableHeight * .55),
+                ModelLayout.RowDefinitions[2].MinHeight, ModelLayout.RowDefinitions[2].MaxHeight));
+        else if (!project && !compactInspectorSizedByUser && inspectorHeight.IsAbsolute)
             compactHeight = new(Math.Clamp(Math.Min(inspectorHeight.Value, availableHeight * .35 - 8),
                 ModelLayout.RowDefinitions[2].MinHeight, ModelLayout.RowDefinitions[2].MaxHeight));
         ModelLayout.RowDefinitions[2].Height = compact

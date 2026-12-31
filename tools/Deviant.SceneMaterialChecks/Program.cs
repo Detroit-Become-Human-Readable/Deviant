@@ -63,6 +63,7 @@ internal static class Program
     static async Task Run(string[] args)
     {
         if (args is ["--project-png"]) { ProjectPngChecks.Run(); return; }
+        if (args is ["--project-layout"]) { await ProjectPanelChecks.CheckLayoutAsync(); return; }
         if (args is ["--project-visual" or "--project-ui" or "--project-ui-png", var indexPath, var projectDirectory])
         {
             await ProjectMaterialChecks.RunAsync(indexPath, projectDirectory, args[0]!="--project-visual", args[0]=="--project-ui-png");

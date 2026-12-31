@@ -94,6 +94,8 @@ class Program
     }
     [STAThread] static void Main(string[] args)
     {
+        WindowPlacementChecks.Run();
+        if(args is ["--window-placement"]) return;
         if(args is ["--inline-activity", "light" or "dark"]) { CheckInlineActivity(args[1]=="light");return; }
         if(args is ["--menu-ui"]) { Environment.ExitCode=MenuMusicChecks.RunWindow();return; }
         if(args is ["--menu-music"] or ["--verify-menu-music",_,_])

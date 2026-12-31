@@ -52,6 +52,8 @@ jobs:
       - name: Test synthetic asset and cinematic probes, and welcome motion settings
         shell: pwsh
         run: |
+          dotnet run --project tools/Deviant.IndexSerializationChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.AssetBudgetSettingsChecks -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.EventsInspectorProbe -c Release

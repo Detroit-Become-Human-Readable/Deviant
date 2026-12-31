@@ -15,6 +15,15 @@ internal static class WindowPlacement
             Math.Clamp(requested.Top, workArea.Top, workArea.Bottom - height), width, height);
     }
 
+    // A native window that already fits does not need a second size/location pass
+    // during SourceInitialized. Preserve WPF's initial placement in that case.
+    internal static bool TryGetInitialFit(Rect requested, Rect workArea, double minWidth, double minHeight, out Rect fitted)
+    {
+        fitted = Fit(requested, workArea);
+        if (workArea.IsEmpty || workArea.Width <= 0 || workArea.Height <= 0) return false;
+        return fitted != requested || minWidth > workArea.Width || minHeight > workArea.Height;
+    }
+
     internal static void ApplyInitial(Window window)
     {
         var handle = new WindowInteropHelper(window).Handle;
@@ -26,7 +35,7 @@ internal static class WindowPlacement
         var transform = new System.Windows.Media.MatrixTransform(target.TransformFromDevice);
         var requested = transform.TransformBounds(bounds.ToRect());
         var workArea = transform.TransformBounds(info.Work.ToRect());
-        var fitted = Fit(requested, workArea);
+        if (!TryGetInitialFit(requested, workArea, window.MinWidth, window.MinHeight, out var fitted)) return;
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.MinWidth = Math.Min(window.MinWidth, workArea.Width);
         window.MinHeight = Math.Min(window.MinHeight, workArea.Height);

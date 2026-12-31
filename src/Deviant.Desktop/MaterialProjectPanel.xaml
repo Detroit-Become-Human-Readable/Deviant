@@ -35,6 +35,14 @@
     <Button x:Name="Restore" Content="Show original" Click="CancelClicked" Padding="8,5" Margin="0,0,5,4"/>
     <Button x:Name="Undo" Content="Undo" ToolTip="Undo the latest saved change when it belongs to this slot" Click="Command" Padding="8,5" Margin="0,0,0,4"/>
    </WrapPanel>
+   <Separator Margin="0,10"/>
+   <Button x:Name="InspectExport" Content="Inspect export plan" Click="InspectPlan" Margin="0,0,0,5"
+           ToolTip="Verify the exact saved texture edit against the original archive; no files are exported"/>
+   <TextBlock Text="Inspect a saved change to see its native targets and export limitations." TextWrapping="Wrap" Margin="0,0,0,5"/>
+   <TextBlock x:Name="PlanStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+   <TextBox x:Name="PlanDetails" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap"
+            VerticalScrollBarVisibility="Auto" MaxHeight="300" Margin="0,5,0,0"
+            AutomationProperties.Name="Verified material export plan"/>
   </StackPanel>
  </ScrollViewer>
 </UserControl>

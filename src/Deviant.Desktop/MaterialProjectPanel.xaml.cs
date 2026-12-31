@@ -24,7 +24,7 @@ public partial class MaterialProjectPanel : UserControl
     private Draft? draft;
     private MaterialSlotKey? shown;
     private Choice? Selection => SlotPicker.SelectedItem as Choice;
-    private bool binding, closing;
+    private bool binding, closing, restoreAfterInspectionCancel;
     private CancellationTokenSource? operation;
     private Task running = Task.CompletedTask;
 
@@ -71,6 +71,7 @@ public partial class MaterialProjectPanel : UserControl
         await running;
         // The owning view now unloads this exact viewport, including its material leases.
         ForgetDraft();
+        ClearPlan();
         shown = null;
         viewport = null; model = null; textures = null; project = null; folder = null;
         PartPicker.ItemsSource = SlotPicker.ItemsSource = null;
@@ -125,6 +126,7 @@ public partial class MaterialProjectPanel : UserControl
     private void SelectionChanged()
     {
         Status.Text = "";
+        ClearPlan();
         CancelPreview();
         Refresh();
     }
@@ -156,6 +158,7 @@ public partial class MaterialProjectPanel : UserControl
         PreviewSaved.IsEnabled = writable && saved;
         ApplyFile.IsEnabled = writable && draft != null && draft.Source.Key == item?.Key;
         Undo.IsEnabled = writable && undo && draft == null;
+        InspectExport.IsEnabled = writable && saved && draft == null;
         Restore.Content = operation == null ? "Show original" : "Cancel";
         Restore.IsEnabled = operation != null || shown != null;
         if (Status.Text.Length == 0)
@@ -174,11 +177,21 @@ public partial class MaterialProjectPanel : UserControl
         NewProject.Content = show ? "Close" : "New";
     }
 
-    private void CancelClicked(object sender, RoutedEventArgs e) => CancelPreview();
+    private void CancelClicked(object sender, RoutedEventArgs e)
+    {
+        if (operation != null) operation.Cancel();
+        else CancelPreview();
+    }
 
     internal void CancelPreview()
     {
-        if (operation != null) { operation.Cancel(); return; }
+        if (operation != null)
+        {
+            // Navigation must release a preview even if a read-only inspection is in progress.
+            restoreAfterInspectionCancel = true;
+            operation.Cancel();
+            return;
+        }
         if (shown != null) Start(async _ => { await RestoreAsync(); Status.Text = ""; });
     }
 
@@ -196,20 +209,21 @@ public partial class MaterialProjectPanel : UserControl
         shown = null;
     }
 
-    private void Start(Func<CancellationToken,Task> work)
+    private void Start(Func<CancellationToken,Task> work, bool restoreOnFailure = true)
     {
         if (closing || operation != null || model == null) return;
+        restoreAfterInspectionCancel = false;
         operation = new CancellationTokenSource();
         Refresh();
-        running = ExecuteAsync(work, operation);
+        running = ExecuteAsync(work, operation, restoreOnFailure);
     }
 
-    private async Task ExecuteAsync(Func<CancellationToken,Task> work, CancellationTokenSource own)
+    private async Task ExecuteAsync(Func<CancellationToken,Task> work, CancellationTokenSource own, bool restoreOnFailure)
     {
         try
         {
             await work(own.Token);
-            if (own.IsCancellationRequested && !closing)
+            if (own.IsCancellationRequested && !closing && (restoreOnFailure || restoreAfterInspectionCancel))
             {
                 await RestoreAsync();
                 Status.Text = "";
@@ -218,7 +232,7 @@ public partial class MaterialProjectPanel : UserControl
         catch (Exception error)
         {
             string message = error is OperationCanceledException ? "Cancelled." : error.Message;
-            try { await RestoreAsync(); }
+            try { if (restoreOnFailure || restoreAfterInspectionCancel) await RestoreAsync(); }
             catch (Exception restore) { message += " Could not restore the original. " + restore.Message; }
             Status.Text = message;
         }
@@ -248,6 +262,7 @@ public partial class MaterialProjectPanel : UserControl
         if ((create || button == OpenProject || button == PreviewFile) && picked == null) return;
         if (closing || model != selectedModel || textures != session || target != Selection ||
             selectedProject != project || !button.IsEnabled) return;
+        ClearPlan();
         Start(async token =>
         {
             if (create || button == OpenProject || button == Reopen)
@@ -319,6 +334,95 @@ public partial class MaterialProjectPanel : UserControl
                 Status.Text = undo ? "Change undone. Showing previous replacement." : "Showing saved replacement.";
             }
         });
+    }
+
+    private void ClearPlan()
+    {
+        PlanStatus.Text = "";
+        PlanDetails.Text = "";
+        PlanDetails.Visibility = Visibility.Collapsed;
+    }
+
+    private void InspectPlan(object sender, RoutedEventArgs e)
+    {
+        if (!InspectExport.IsEnabled || operation != null || textures == null ||
+            project == null || folder == null || Selection is not { } item) return;
+        var session = textures;
+        var current = project;
+        var location = folder;
+        ClearPlan();
+        Start(async token =>
+        {
+            PlanStatus.Text = "Verifying saved edit and original archive references.";
+            try
+            {
+                var plan = await Task.Run(async () =>
+                {
+                    var selected = MaterialExportSelection.FromProject(current, item.Key);
+                    using var lease = await NativeContainerLease.OpenMetadataAsync(session.Snapshot,
+                        new(session.Revision.IndexContentId, item.Key.Container), session.MemoryBudget, token);
+                    return await MaterialExportPlanReader.InspectAsync(location, selected, session, lease,
+                        new(session.Revision.IndexContentId, selected.Original.Catalog), item.Key, token);
+                }, token);
+                token.ThrowIfCancellationRequested();
+                if (closing || Selection != item || project != current) return;
+                PlanDetails.Text = DescribeExportPlan(plan);
+                PlanDetails.Visibility = Visibility.Visible;
+                PlanStatus.Text = "Verified direct references for this saved revision. Native export is not supported yet.";
+            }
+            catch (OperationCanceledException)
+            {
+                PlanStatus.Text = "Inspection cancelled.";
+            }
+            catch (Exception error)
+            {
+                PlanStatus.Text = "Could not verify the export plan: " + error.Message;
+            }
+        }, restoreOnFailure: false);
+    }
+
+    private static string DescribeExportPlan(MaterialExportPlan plan)
+    {
+        var key = plan.Selection.Original.Key;
+        var lines = new List<string>
+        {
+            $"PROJECT REVISION {plan.Selection.ProjectRevision}",
+            $"Catalog resource {plan.Selection.Original.Catalog} · container {key.Container}",
+            $"Mesh {key.MeshMember}",
+            $"Group {key.Group + 1} · part {key.Primitive + 1} · slot {key.Slot + 1} (display numbering)",
+            $"Shader {plan.Shader.Member}",
+            $"Texture {plan.Texture.Member} · base resource {plan.Selection.Original.TextureResource}",
+            $"FILETEXT {plan.FileTextMember}",
+            "",
+            "ORIGINAL AND REPLACEMENT",
+            Image(plan.Dds.Original) + " → " + Image(plan.Dds.Replacement),
+            $"Replacement: {plan.Dds.ReplacementBytes:N0} bytes · color space matches: {plan.Dds.ColorSpaceMatches}",
+            "",
+            "VERIFIED DIRECT REFERENCES",
+            $"Catalog: {Physical(plan.CatalogTable)}",
+            $"Container metadata: {Physical(plan.ContainerMetadata)}",
+            $"Decoded shader slot: offset {plan.Slot.Extent.Offset:N0}, length {plan.Slot.Extent.Length:N0} bytes (not a file offset)",
+        };
+        foreach (var reference in plan.References)
+            lines.Add($"Reference {reference.Sequence}: resource {reference.ResourceOrdinal}; catalog indices {string.Join(", ", reference.CatalogReferenceIndices)}");
+        foreach (var payload in plan.Payloads)
+            lines.Add(Physical(payload));
+        foreach (var mip in plan.Mips)
+            lines.Add($"Mip {mip.MipIndex}: {mip.Width} × {mip.Height} · resource {mip.Identity.Ordinal}");
+        lines.AddRange([
+            "",
+            "LIMITATIONS",
+            $"Other saved edits using this base resource: {plan.OtherActiveEditsWithSameBaseResource}",
+            $"Other saved edits on this primitive: {plan.OtherActiveEditsOnPrimitive}",
+            "Shared use outside this project, transitive dependencies and native shader role remain unresolved.",
+            "A verified plan is not a native patch. No game files or project files were changed."
+        ]);
+        return string.Join(Environment.NewLine, lines);
+
+        static string Image(MaterialImageProfile info) =>
+            $"{info.Width} × {info.Height}, {info.Mips} mip(s), {info.Format}, {(info.IsSrgb ? "sRGB" : "linear")}";
+        static string Physical(MaterialStoredSource source) =>
+            $"Resource {source.Row.Ordinal} · {source.Verified.RelativeSource} at {source.Verified.Offset:N0} ({source.Verified.Length:N0} bytes verified of {source.Row.StoredSize:N0})";
     }
 
     private static void CheckLocation(string directory, string archive)

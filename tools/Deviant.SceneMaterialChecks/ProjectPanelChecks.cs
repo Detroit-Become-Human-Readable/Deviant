@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Deviant.Browser;
@@ -20,6 +21,61 @@ internal static class ProjectPanelChecks
     {
         typeof(AssetModelView).GetMethod("EnableMaterialProject",Hidden)!.Invoke(editor,[textures]);
         Require(((TabItem)editor.FindName("ProjectTab")).Visibility==Visibility.Visible,"Missing standalone project tab.");
+    }
+
+    public static async Task CheckLayoutAsync()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            { Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml") });
+        var palette=typeof(AssetModelView).Assembly.GetType("Deviant.Desktop.ThemePalette")!;
+        await using var editor=new AssetModelView();
+        editor.Resources.MergedDictionaries.Add(app.Resources);
+        ((TabItem)editor.FindName("ProjectTab")).Visibility=Visibility.Visible;
+        ((TextBlock)editor.FindName("ModelSummary")).Text="10,000 vertices · 12,000 triangles";
+        foreach(bool light in new[]{false,true})
+        {
+            palette.GetMethod("Initialize")!.Invoke(null,[app,light]);
+            try { ExerciseLayout(editor); }
+            finally { palette.GetMethod("Dispose")!.Invoke(null,null); }
+        }
+    }
+
+    private static void ExerciseLayout(AssetModelView editor)
+    {
+        var tabs=(TabControl)editor.FindName("ModelTabs");
+        var panel=(MaterialProjectPanel)editor.FindName("ProjectPanel");
+        var toggle=(ToggleButton)editor.FindName("ModelDetailsToggle");
+        var layout=(Grid)editor.FindName("ModelLayout");
+        void Arrange(double width)
+        {
+            editor.Measure(new Size(width,680));
+            editor.Arrange(new Rect(0,0,width,680));
+            editor.UpdateLayout();
+            editor.GetType().GetMethod("ApplyModelLayout",Hidden)!.Invoke(editor,null);
+            editor.UpdateLayout();
+        }
+        tabs.SelectedItem=editor.FindName("ProjectTab");
+        toggle.IsChecked=true;
+        Arrange(560);
+        Require(layout.ColumnDefinitions[2].ActualWidth>=240 && layout.RowDefinitions[2].ActualHeight==0 &&
+            editor.Viewport.ActualWidth>=200 && panel.ActualHeight>=400,
+            $"Project side layout too small: {editor.ActualWidth} view {editor.Viewport.ActualWidth} panel {panel.ActualWidth}x{panel.ActualHeight}.");
+        var side=$"{editor.Viewport.ActualWidth:0} × {editor.Viewport.ActualHeight:0} viewport, {panel.ActualWidth:0} × {panel.ActualHeight:0} project";
+        Arrange(480);
+        Require(layout.ColumnDefinitions[2].ActualWidth==0 && panel.ActualHeight>=220 &&
+            editor.Viewport.ActualHeight>=140,
+            $"Project stacked layout too small: view {editor.Viewport.ActualHeight} panel {panel.ActualHeight}.");
+        var stacked=$"{editor.Viewport.ActualWidth:0} × {editor.Viewport.ActualHeight:0} viewport, {panel.ActualWidth:0} × {panel.ActualHeight:0} project";
+        tabs.SelectedIndex=0;
+        editor.UpdateLayout();
+        Require(layout.RowDefinitions[2].ActualHeight<=180 && editor.Viewport.ActualHeight>=140,
+            "Normal compact tab inherited project sizing.");
+        tabs.SelectedItem=editor.FindName("ProjectTab");
+        editor.UpdateLayout();
+        Require(panel.ActualHeight>=220, "Return to project lost usable space.");
+        Arrange(820);
+        Console.WriteLine($"PASS Project responsive: side {side}; stacked {stacked}; normal compact sizing retained.");
     }
 
     public static async Task ExerciseAsync(AssetModelView editor,string root,MaterialSlotReceipt source,
@@ -81,6 +137,7 @@ internal static class ProjectPanelChecks
                 editor.Measure(new Size(820,680));editor.Arrange(new Rect(0,0,820,680));editor.UpdateLayout();
                 Require(!editor.IsLoaded&&!editor.IsVisible&&Application.Current.Windows.Count==0,"Editor must stay unshown.");
                 Require(panel.ActualWidth>120 && parts.ActualWidth>100 && slots.ActualWidth>100,"Collapsed project layout.");
+                if(source.Catalog==110970) ExerciseLayout(editor);
                 var text=(SolidColorBrush)Get<TextBlock>("Status").Foreground;
                 var background=(SolidColorBrush)Get<TextBlock>("Status").Background;
                 Require(Math.Abs(text.Color.G-background.Color.G)>100 &&
@@ -177,6 +234,32 @@ internal static class ProjectPanelChecks
                     "Saved wrong project bytes.");
                 Require(File.ReadAllBytes(good).SequenceEqual(firstFile) && File.ReadAllBytes(alternate).SequenceEqual(secondFile),
                     "The input image changed.");
+                Require(Get<Button>("InspectExport").IsEnabled,"Plan inspection unavailable after save.");
+                var planBefore = MaterialOverrideProject.Open(folder,token).Journal.ToUtf8();
+                if(source.Catalog==110970)
+                {
+                    Click("InspectExport");
+                    Click("Restore");
+                    await Work();
+                    Same(changed,"Cancelled inspection lost preview");
+                    Require(Get<TextBox>("PlanDetails").Visibility==Visibility.Collapsed &&
+                        Get<TextBlock>("PlanStatus").Text.Contains("cancelled",StringComparison.OrdinalIgnoreCase),
+                        "Cancelled inspection retained result.");
+                    Require(MaterialOverrideProject.Open(folder,token).Journal.ToUtf8().SequenceEqual(planBefore),
+                        "Cancelled inspection changed journal.");
+                }
+                await Run("InspectExport");
+                Require(MaterialOverrideProject.Open(folder,token).Journal.ToUtf8().SequenceEqual(planBefore),
+                    "Inspect changed journal.");
+                Same(changed,"Inspect changed preview");
+                if(source.Catalog==110970)
+                {
+                    var details=Get<TextBox>("PlanDetails");
+                    Require(details.IsReadOnly && details.Visibility==Visibility.Visible &&
+                        details.Text.Contains(source.TextureMember) && details.Text.Contains("LIMITATIONS") &&
+                        details.Text.Contains("not a file offset") && Get<TextBlock>("PlanStatus").Text.Contains("not supported"),
+                        "Missing verified native binding or export limitation: "+Get<TextBlock>("PlanStatus").Text);
+                }
                 await Run("Restore");
                 Same(original,"Original");
                 await Run("Reopen");
@@ -186,6 +269,8 @@ internal static class ProjectPanelChecks
                 Same(original,"Project undo");
                 var undone=MaterialOverrideProject.Open(folder,token);
                 Require(undone.Revision==prior.Revision+2 && !undone.Journal.Active().Any(),"Persistent undo failed.");
+                Require(!Get<Button>("InspectExport").IsEnabled && Get<TextBox>("PlanDetails").Visibility==Visibility.Collapsed,
+                    "Undo left a stale export plan.");
                 if(source.Catalog==229453 && light)
                 {
                     await Run("PreviewFile");
