@@ -62,6 +62,10 @@ public sealed class MaterialOverrideManifest
     private sealed record Change(MaterialSlotReceipt Source, string? BeforeSha256, string? AfterSha256);
     private readonly byte[] document;
     private readonly Dictionary<MaterialSlotKey, Change> latest = [];
+    private readonly HashSet<string> replacements = new(StringComparer.Ordinal);
+
+    // Cleared and superseded assets are still reachable through undo.
+    internal IEnumerable<string> HistoryHashes => replacements;
 
     public static MaterialOverrideManifest Empty { get; } = Parse("{\"version\":1,\"changes\":[]}"u8);
     public int ChangeCount { get; }
@@ -102,6 +106,7 @@ public sealed class MaterialOverrideManifest
                 change.AfterSha256 != null && !MaterialSlotReceipt.Digest(change.AfterSha256))
                 throw new InvalidDataException("Stale, conflicting or out-of-order material change.");
             latest[source.Key] = change;
+            if (change.AfterSha256 != null) replacements.Add(change.AfterSha256);
         }
     }
 

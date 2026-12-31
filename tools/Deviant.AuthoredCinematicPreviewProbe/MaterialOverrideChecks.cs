@@ -103,7 +103,7 @@ internal static class MaterialOverrideChecks
         Console.WriteLine("PASS malformed, duplicate and oversized inputs rejected, additive fields retained, later versions read-only.");
     }
 
-    public static async Task RunAsync(string input)
+    public static async Task RunAsync(string input, string? projectDirectory=null)
     {
         Synthetic();
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -133,6 +133,7 @@ internal static class MaterialOverrideChecks
             await using var textures=new NativeTextureSession(catalogs);
             var loader=new NativeModelSession(textures,budget);
             var project=Manifest.Empty;
+            var store=projectDirectory==null ? null : MaterialOverrideProject.Create(projectDirectory);
             foreach(var (catalog,container,rig,digest) in new (int,int,uint,string)[]
             {
                 (229301,229402,779,"8e667b6665060a60de55503d3e34ba41e62037b1df7ce95a2100b7a622bd081f"),
@@ -174,7 +175,14 @@ internal static class MaterialOverrideChecks
                     proof.TextureMember==selected.pair.Value.NativeIdentity.MemberPath &&
                     proof.TextureResource==selected.pair.Value.SourceIdentity?.Ordinal, "Native and prepared binding mismatch.");
                 project=Manifest.Parse(project.Set(proof,First).ToUtf8());
-                await NativeMaterialSlotReader.ValidateAsync(project,textures,lease,Id(catalog),key,First,token);
+                if(store!=null)
+                {
+                    store=store.Set(proof,First,token);
+                    store=MaterialOverrideProject.Open(projectDirectory!,token);
+                    Require(store.Journal.ToUtf8().SequenceEqual(project.ToUtf8()),"Disk journal changed.");
+                }
+                await NativeMaterialSlotReader.ValidateAsync(store?.Journal??project,textures,lease,Id(catalog),key,
+                    store?.Read(proof,token)??First,token);
                 var prior=charged;
                 try
                 {
@@ -194,6 +202,19 @@ internal static class MaterialOverrideChecks
             edited.Validate(shared[0],Second);
             foreach(var original in shared.Skip(1)) edited.Validate(original,First);
             edited.Undo().Validate(shared[0],First);
+            if(store!=null)
+            {
+                store=store.Set(shared[0],Second,token);
+                store=MaterialOverrideProject.Open(projectDirectory!,token);
+                Require(store.Read(shared[0],token).SequenceEqual(Second) &&
+                    shared.Skip(1).All(s=>store.Read(s,token).SequenceEqual(First)),"Shared replacement escaped its slot.");
+                store=store.Undo(token);
+                var restored=MaterialOverrideProject.Open(projectDirectory!,token);
+                Require(restored.Revision==8 && restored.Journal.ToUtf8().SequenceEqual(project.ToUtf8()) &&
+                    restored.Read(shared[0],token).SequenceEqual(First) &&
+                    Directory.EnumerateFiles(projectDirectory!,"*.blob").Count()==2,"Disk undo or content reuse failed.");
+                Console.WriteLine($"PASS persisted six native bindings, two synthetic assets, eight commits, {restored.BytesUsed} bytes.");
+            }
             Console.WriteLine("PASS one shared texture resource, three independent slot uses, one reversible change.");
             Console.WriteLine($"PASS six original bindings and project undo, {project.ToUtf8().Length} metadata bytes.");
         }
