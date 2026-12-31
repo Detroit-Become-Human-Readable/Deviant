@@ -545,7 +545,7 @@ partial class Program
        r.Right-r.Left is <=0 or >2560||r.Bottom-r.Top is <=0 or >1600||(GetStyle(hwnd,ExtendedStyle).ToInt64()&NoActivate)==0)
         throw new InvalidOperationException("A bounded nonactivating offscreen host is required.");
  }
- sealed record ColorWitness(TimeSpan Stamp,int Width,int Height,int Pixels,double CenterX,string MaskHash);
+ sealed record ColorWitness(TimeSpan Stamp,int Width,int Height,int Pixels,double CenterX,string MaskHash,string ColorHash);
  static ColorWitness ReadTarget(HelixToolkit.SharpDX.IRenderHost host,AssetViewportService service,AssetMemoryBudget budget)
  {
     if(host.RenderContext is not {} context||host.RenderBuffer?.ColorBuffer?.Resource is not D3D.Texture2D target||
@@ -596,7 +596,7 @@ partial class Program
         mask[i]=1;sum+=i%w;count++;
     }
     if(count<128||count>mask.Length/2)throw new Exception("No isolated actor silhouette in render target.");
-    return new(context.TimeStamp,w,h,count,(double)sum/count,RootHash(mask));
+    return new(context.TimeStamp,w,h,count,(double)sum/count,RootHash(mask),RootHash(pixels));
  }
  static async Task<ColorWitness> CaptureAsync(AssetViewport view,AssetViewportService service,AssetMemoryBudget budget,
      IntPtr handle,TimeSpan prior,CancellationToken token)
@@ -870,6 +870,11 @@ partial class Program
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args is [var materialPath,"--actor-materials"])
+   {
+    app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+    await CheckActorMaterialsAsync(materialPath);exit=0;return;
+   }
    if(args.Contains("--funfair-stored-root")||args.Contains("--funfair-stored-root-gpu"))
    {
     app.ShutdownMode=ShutdownMode.OnExplicitShutdown;

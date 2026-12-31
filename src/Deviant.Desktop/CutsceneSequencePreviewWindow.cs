@@ -30,6 +30,15 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly CheckBox experimental,storedRoot;
     private readonly CheckBox sharedRig;
     private readonly CheckBox solidActors;
+    private readonly CheckBox nativeMaterials;
+    private readonly TextBlock materialStatus;
+    private readonly Border materialHost;
+    private CinematicMaterialScene? materialScene;
+    private AssetViewport? materialView;
+    private string? materialRefusal;
+    private bool materialReady;
+    public CheckBox NativeMaterialsCheckBox=>nativeMaterials;
+    public string MaterialStatus=>materialStatus.Text;
     private readonly AssetViewportService? viewportService;
     private CinematicMeshFrame? sharedMeshes;
     public CheckBox SolidActorsCheckBox=>solidActors;
@@ -143,6 +152,12 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         solidActors=new CheckBox{Content="Show actor meshes",Visibility=Visibility.Collapsed,Margin=new Thickness(12,4,0,4),
             ToolTip="Show the loaded skinned meshes in actor colors using the same estimated address. No scene or game camera is loaded."};
         options.Children.Add(solidActors);
+        nativeMaterials=new CheckBox{Content="Preview materials",Visibility=Visibility.Collapsed,Margin=new Thickness(12,4,0,4),
+            ToolTip="Reuse native material graphs and preview textures from the loaded actors. Unsupported parts may appear neutral or use a diagnostic color."};
+        options.Children.Add(nativeMaterials);
+        materialStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed,Margin=new Thickness(0,2,0,4)};
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(materialStatus,System.Windows.Automation.AutomationLiveSetting.Polite);
+        footer.Children.Add(materialStatus);
         experimental.Checked+=ExperimentalChanged;experimental.Unchecked+=ExperimentalChanged;
         async void ExperimentalChanged(object sender,RoutedEventArgs e){if(experimentalEnabled==(experimental.IsChecked==true))return;try{await SetExperimentalOverlapAsync(experimental.IsChecked==true);}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}}
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
@@ -164,20 +179,28 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         }
         rigCanvas=new CinematicRigCanvas(actors.Select(a=>a.Label)){Visibility=Visibility.Collapsed};
         Grid.SetColumnSpan(rigCanvas,viewports.Length);grid.Children.Add(rigCanvas);
+        materialHost=new Border{Visibility=Visibility.Collapsed};Grid.SetColumnSpan(materialHost,viewports.Length);grid.Children.Add(materialHost);
         shieldText=new TextBlock{Text="Preparing actor frames…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
         shield=new Border{Child=shieldText,Visibility=Visibility.Visible};shield.SetResourceReference(Border.BackgroundProperty,"WindowBackground");Grid.SetColumnSpan(shield,viewports.Length);grid.Children.Add(shield);
         controller=new AnimationPlaybackController(Dispatcher,sequence.KnownDuration,UpdateFrameAsync){Loop=false};
         sharedRig.Checked+=RigChanged;sharedRig.Unchecked+=RigChanged;
         solidActors.Checked+=RigChanged;solidActors.Unchecked+=RigChanged;
+        nativeMaterials.Checked+=RigChanged;nativeMaterials.Unchecked+=RigChanged;
         async void RigChanged(object sender,RoutedEventArgs e)
         {
             if(disposed||sourceInvalid||CoverageCheckActive||rigSource is null)return;
             controller.Pause();
             bool enabled=sharedRig.IsChecked==true;
+            materialRefusal=null;
             solidActors.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
+            nativeMaterials.Visibility=enabled&&solidActors.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+            bool textured=nativeMaterials.Visibility==Visibility.Visible&&nativeMaterials.IsChecked==true;
+            materialStatus.Visibility=textured?Visibility.Visible:Visibility.Collapsed;
+            materialStatus.Text=textured?"Checking loaded material bindings…":"";
             descriptionText.Text=enabled
-                ?(solidActors.IsChecked==true?"Stored mesh estimate":"Stored rig estimate")+
-                    " · Assumes a fixed, unattached script address. The rings mark actor roots. In-game placement and camera are unverified."
+                ?textured?"Stored mesh estimate · Fixed script address with preview textures. In-game lighting, placement and camera are unverified."
+                :(solidActors.IsChecked==true?"Stored mesh estimate":"Stored rig estimate")+
+                 " · Assumes a fixed, unattached script address. The rings mark actor roots. In-game placement and camera are unverified."
                 :isolatedDescription;
             experimental.IsEnabled=storedRoot.IsEnabled=!enabled;
             try{await SeekAsync(controller.Position);}
@@ -263,7 +286,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         double restore=controller.Position;
         controller.Pause();SetMotionChoices(sequence.InitialSharedMotion is {} initial?[initial]:[]);sharedMotion.IsEnabled=false;
         using var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);coverageCancellation=own;
-        solidActors.IsEnabled=sharedRig.IsEnabled=play.IsEnabled=slider.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;checkCoverage.Content="Cancel coverage check";
+        nativeMaterials.IsEnabled=solidActors.IsEnabled=sharedRig.IsEnabled=play.IsEnabled=slider.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;checkCoverage.Content="Cancel coverage check";
         LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageStatus.Text="Preparing selected actor coverage check.";RefreshCoverage();
         CinematicSequenceSession.CoverageCheckResult? pendingResult=null;
         try
@@ -301,7 +324,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             if(!disposed&&!lifetime.IsCancellationRequested)
             {
                 checkCoverage.Content="Check animation coverage";
-                solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=!sourceInvalid;
+                nativeMaterials.IsEnabled=solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=!sourceInvalid;
                 experimental.IsEnabled=storedRoot.IsEnabled=!sourceInvalid&&sharedRig.IsChecked!=true;
             }
         }
@@ -328,20 +351,87 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         try{await controller.SeekAsync(elapsed);}
         catch(ArchiveException error)when(error.Code=="SourceChanged"){ShowFailure(error);throw;}
     }
+    private async Task ReleaseMaterialsAsync()
+    {
+        materialReady=false;materialHost.Visibility=Visibility.Collapsed;
+        var view=materialView;materialView=null;
+        materialHost.Child=null;
+        try{if(view!=null)await view.DisposeAsync();}
+        finally{materialScene?.Dispose();materialScene=null;}
+    }
+
+    private async Task ShowMaterialsAsync(CinematicRigLayout layout,ICutscenePreviewFrame frame,ulong current,CancellationToken token)
+    {
+        if(viewportService==null)throw new System.IO.InvalidDataException("The native material renderer is unavailable.");
+        if(materialScene?.AddressId!=layout.AddressId)
+        {
+            await ReleaseMaterialsAsync();
+            token.ThrowIfCancellationRequested();
+            materialScene=await Task.Run(()=>CinematicMaterialScene.Create(actors,layout,frame.Slots,token),token);
+            token.ThrowIfCancellationRequested();
+            var view=materialView=new AssetViewport{UseSelectionTint=false};
+            view.SetService(viewportService);
+            materialHost.Child=view;materialHost.Visibility=Visibility.Visible;
+            await view.LoadSnapshotAsync(materialScene.Snapshot,token);
+            // The stored poses are far from the original model-local bind origin. Set
+            // one common orbit camera even when layout has not measured the viewport.
+            var region=materialScene.Snapshot.Region;
+            var center=(region.Maximum+region.Minimum)*.5f;
+            double diameter=Math.Max(.1,(region.Maximum-region.Minimum).Length());
+            double aspect=view.ActualHeight>0?Math.Max(1,view.ActualWidth/view.ActualHeight):1.6;
+            view.Viewport.Camera=new HelixToolkit.Wpf.SharpDX.OrthographicCamera
+            {
+                Position=new(center.X+diameter,center.Y+.5*diameter,center.Z+1.5*diameter),
+                LookDirection=new(-diameter,-.5*diameter,-1.5*diameter),UpDirection=new(0,1,0),
+                Width=diameter*aspect*1.2,NearPlaneDistance=.001,FarPlaneDistance=Math.Max(100,diameter*8)
+            };
+            materialReady=true;
+        }
+        materialHost.Visibility=Visibility.Visible;
+        var scene=materialScene;
+        var viewport=materialView!;
+        var pose=scene.Pose(layout,frame.Slots,current,token);
+        if(!await viewport.UpdatePoseAsync(pose,token)||viewport.LastRenderException!=null)
+            throw new System.IO.InvalidDataException("Material viewport could not accept the complete pose.");
+        token.ThrowIfCancellationRequested();
+        var issues=viewport.RendererIssues;
+        materialStatus.Text=$"Native material inputs {scene.PreparedParts}/{scene.TotalParts} parts · {scene.ColorTextureParts} with color textures · {scene.TextureCount} preview maps"+
+            (scene.PreparedParts<scene.TotalParts?$" · {scene.TotalParts-scene.PreparedParts} neutral fallback parts":"")+
+            (issues.Count>0?$" · {issues.Count} renderer warnings. {issues[0].Message}":"");
+    }
+
     private async Task UpdateFrameAsync(double elapsed,bool inPlace,CancellationToken token)
+    {
+        try{await PublishFrameAsync(elapsed,inPlace,token);}
+        catch(OperationCanceledException)when(materialReady&&token.IsCancellationRequested&&!lifetime.IsCancellationRequested)
+        {
+            // Superseding seeks reuse the same completed material bindings. They may not show the superseded pose.
+            materialHost.Visibility=Visibility.Hidden;
+            throw;
+        }
+        catch
+        {
+            if(materialView!=null||materialScene!=null)await ReleaseMaterialsAsync();
+            throw;
+        }
+    }
+    private async Task PublishFrameAsync(double elapsed,bool inPlace,CancellationToken token)
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);token=linked.Token;
         bool showRig=sharedRig.IsChecked==true&&rigSource!=null;
         bool meshes=showRig&&solidActors.IsChecked==true;
+        bool materials=meshes&&nativeMaterials.IsChecked==true;
         // Keep a complete frozen mesh group on screen between playback ticks. Manual
         // seeks and mode switches still cover the old frame until all actors are ready.
         pending=true;
-        if(!meshes||sharedMeshes==null||!controller.IsPlaying||controller.FramePending)
+        if(!meshes||sharedMeshes==null&&!materialReady||!controller.IsPlaying||controller.FramePending)
         {
             shield.Visibility=Visibility.Visible;shieldText.Text="Preparing actor frames…";
             status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
         }
         ClearPublication();
+        if(!materials&&(materialView!=null||materialScene!=null))await ReleaseMaterialsAsync();
+        if(materials&&sharedMeshes!=null&&materialRefusal==null)ClearRigVisual();
         bool useExperimental=experimentalEnabled&&!showRig;
         if(showRig){inPlace=false;rigRequested=true;}
         else if(rigRequested)
@@ -371,20 +461,38 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
                 try
                 {
                     layout=await Task.Run(()=>rigSource!.GetRigLayoutAsync(frame,token),token);
-                    if(meshes)
+                    if(materials&&materialRefusal==null)
                     {
-                        next=await CinematicMeshFrame.CreateAsync(layout,frame.Slots,actors[0].Model.MemoryBudget,viewportService,token);
-                        if(coverageSession!=null)await Task.Run(coverageSession.EnsureCoverageSourceCurrent,token);
+                        try{await ShowMaterialsAsync(layout,frame,current,token);}
+                        catch(Exception ex)when(ex is ViewportGpuBudgetException or System.IO.InvalidDataException or TimeoutException||
+                            ex is ArchiveException {Code:"AssetMemoryLimit"})
+                        {
+                            await ReleaseMaterialsAsync();
+                            token.ThrowIfCancellationRequested();
+                            materialRefusal=ex is ArchiveException or ViewportGpuBudgetException
+                                ?"Not enough memory for material preview.":"Material preview unavailable. "+ex.Message;
+                        }
                     }
+                    if(meshes&&materialView==null)
+                    {
+                        if(materials)materialStatus.Text=materialRefusal+" Using actor colors.";
+                        next=await CinematicMeshFrame.CreateAsync(layout,frame.Slots,actors[0].Model.MemoryBudget,viewportService,token);
+                    }
+                    if(meshes&&coverageSession!=null)await Task.Run(coverageSession.EnsureCoverageSourceCurrent,token);
                 }
                 catch(ArchiveException error)when(error.Code=="AssetMemoryLimit"){rigReason="Insufficient memory for this shared view.";}
                 catch(ViewportGpuBudgetException){rigReason="Insufficient graphics memory for actor meshes.";}
                 catch(System.IO.InvalidDataException error){rigReason=error.Message;}
                 token.ThrowIfCancellationRequested();
-                if(meshes&&next==null&&layout!=null)rigReason="Showing rigs only. "+rigReason;
-                rigCanvas.Present(layout,rigReason,next);
+                if(materials&&rigReason!=null)
+                {
+                    await ReleaseMaterialsAsync();token.ThrowIfCancellationRequested();
+                    materialStatus.Text=layout==null?"No shared material pose at this time.":"Showing rigs only.";
+                }
+                if(meshes&&next==null&&layout!=null&&materialView==null)rigReason="Showing rigs only. "+rigReason;
+                rigCanvas.Present(materialView==null?layout:null,rigReason,next);
                 sharedMeshes?.Dispose();sharedMeshes=next;next=null;
-                rigCanvas.Visibility=Visibility.Visible;PublishedRigLayout=layout;
+                rigCanvas.Visibility=materialView==null?Visibility.Visible:Visibility.Collapsed;PublishedRigLayout=layout;
             }
             finally{next?.Dispose();}
         }
@@ -438,7 +546,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             rigSource?.ReleaseRigLayout();rigRequested=false;
             sourceInvalid=true;LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageCancellation?.Cancel();
             coverageStatus.Text="Coverage source changed. Reopen the cutscene to check again.";RefreshCoverage();
-            solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;
+            nativeMaterials.IsEnabled=solidActors.IsEnabled=sharedRig.IsEnabled=sharedMotion.IsEnabled=play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=experimental.IsEnabled=storedRoot.IsEnabled=false;
         }
         LastFailure=e.Message;pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";
         status.Text=e.Message;camera.Text="Camera values unavailable.";ClearPublication();
@@ -447,6 +555,6 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed)return;disposed=true;lifetime.Cancel();
         try{try{coverageCancellation?.Cancel();if(coverageTask is {} checking)await checking;if(initializing&&initialization is {} init)await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}finally{await controller.DisposeAsync();}}
-        finally{try{ClearRigVisual();PublishedRigLayout=null;if(rigRequested)rigSource?.ReleaseRigLayout();LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
+        finally{try{await ReleaseMaterialsAsync();ClearRigVisual();PublishedRigLayout=null;if(rigRequested)rigSource?.ReleaseRigLayout();LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
     }
 }

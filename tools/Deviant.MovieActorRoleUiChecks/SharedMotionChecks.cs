@@ -250,6 +250,26 @@ partial class Program
             window.SolidActorsCheckBox.IsChecked=true;
             while(window.PublicationPending)await Task.Delay(5,deadline.Token);
             if(window.PublishedMeshVertices!=3*count)throw new Exception("Missing shared mesh frame.");
+            if(window.NativeMaterialsCheckBox.Visibility!=Visibility.Visible||window.NativeMaterialsCheckBox.IsChecked==true)
+                throw new Exception("Native materials were not opt-in.");
+            window.NativeMaterialsCheckBox.IsChecked=true;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.PublishedMeshVertices!=3*count||!window.MaterialStatus.Contains("Using actor colors"))
+                throw new Exception("Missing material service did not disclose actor color fallback.");
+            var message=(TextBlock)typeof(CutsceneSequencePreviewWindow).GetField("materialStatus",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+            foreach(bool light in new[]{true,false})
+            {
+                var foreground=light?System.Windows.Media.Brushes.Black:System.Windows.Media.Brushes.White;
+                window.Resources["WindowForeground"]=foreground;
+                window.Resources["WindowBackground"]=light?System.Windows.Media.Brushes.White:System.Windows.Media.Brushes.Black;
+                if(!ReferenceEquals(message.Foreground,foreground)||!ReferenceEquals(window.NativeMaterialsCheckBox.Foreground,foreground)||
+                    message.TextWrapping!=TextWrapping.Wrap||message.Visibility!=Visibility.Visible)
+                    throw new Exception("Material controls failed to follow the window palette.");
+            }
+            window.NativeMaterialsCheckBox.IsChecked=false;
+            while(window.PublicationPending)await Task.Delay(5,deadline.Token);
+            if(window.MaterialStatus!=""||window.PublishedMeshVertices!=3*count)throw new Exception("Stale material status.");
             var budget=snapshot.MemoryBudget;
             using(budget.Reserve(budget.MaximumBytes-budget.UsedBytes-50000,"shared mesh pressure"))
             {
@@ -328,5 +348,6 @@ partial class Program
         CheckRigTransform();
         Console.WriteLine("PASS shared rig opt-in, backward seek, release, unavailable gap, address convention and noncommuting placement controls.");
         Console.WriteLine("PASS shared actor meshes for two and three actors, memory refusal, time mismatch, pending seek cancellation, switch-off and release.");
+        Console.WriteLine("PASS native material option defaults off, follows light/dark palette, reports missing service and restores actor colors.");
     }
 }

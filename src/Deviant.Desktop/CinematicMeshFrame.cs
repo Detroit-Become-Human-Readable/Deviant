@@ -25,6 +25,22 @@ public sealed class CinematicMeshFrame : IDisposable
     public static async Task<CinematicMeshFrame> CreateAsync(CinematicRigLayout layout,IReadOnlyList<Slot?> slots,
         AssetMemoryBudget budget,AssetViewportService? service,CancellationToken token)
     {
+        var (vertices,indices)=Validate(layout,slots,token);
+        // Double precision positions and normals, index arrays and WPF composition copies.
+        var memory=budget.Reserve(checked(65536+vertices*128+indices*12),"shared actor meshes");
+        IDisposable? graphics=null;
+        try
+        {
+            graphics=service?.ReserveGpu(checked(65536+vertices*64+indices*4),"shared actor meshes");
+            var models=await Task.Run(()=>Build(layout,slots,token),token);
+            token.ThrowIfCancellationRequested();
+            return new(layout,models,(int)vertices,memory,graphics);
+        }
+        catch{graphics?.Dispose();memory.Dispose();throw;}
+    }
+
+    internal static (long Vertices,long Indices) Validate(CinematicRigLayout layout,IReadOnlyList<Slot?> slots,CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         if(slots.Count is not (2 or 3)||layout.Poses.Count!=slots.Count||
             slots.Select(s=>s?.ActionIndex).Distinct().Count()!=slots.Count)
@@ -58,17 +74,7 @@ public sealed class CinematicMeshFrame : IDisposable
             }
         }
         if(vertices>350000||indices>2100000)throw new InvalidDataException("Shared mesh size limit reached. Use the rig view.");
-        // Double precision positions and normals, index arrays and WPF composition copies.
-        var memory=budget.Reserve(checked(65536+vertices*128+indices*12),"shared actor meshes");
-        IDisposable? graphics=null;
-        try
-        {
-            graphics=service?.ReserveGpu(checked(65536+vertices*64+indices*4),"shared actor meshes");
-            var models=await Task.Run(()=>Build(layout,slots,token),token);
-            token.ThrowIfCancellationRequested();
-            return new(layout,models,(int)vertices,memory,graphics);
-        }
-        catch{graphics?.Dispose();memory.Dispose();throw;}
+        return (vertices,indices);
     }
 
     private static Model3DGroup Build(CinematicRigLayout layout,IReadOnlyList<Slot?> slots,CancellationToken token)
