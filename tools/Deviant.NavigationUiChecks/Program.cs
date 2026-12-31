@@ -94,6 +94,7 @@ class Program
     }
     [STAThread] static void Main(string[] args)
     {
+        BuildIdentityChecks.Run();
         WindowPlacementChecks.Run();
         if(args is ["--window-placement"]) return;
         if(args is ["--inline-activity", "light" or "dark"]) { CheckInlineActivity(args[1]=="light");return; }

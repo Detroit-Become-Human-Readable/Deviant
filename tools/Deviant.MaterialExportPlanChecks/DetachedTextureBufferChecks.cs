@@ -1,0 +1,161 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Formats.Textures;
+
+internal static class DetachedTextureBufferChecks
+{
+    public static void Run()
+    {
+        var identity = new ResourceIdentity(new string('a', 64), 19);
+        var revision = new SourceRevision(identity.IndexContentId, new string('b', 64));
+        foreach (uint type in new uint[] { 2229, 2230 })
+        {
+            // Three chunks are decoded in ordinal order but stored out of order; gaps and opaque header
+            // are nonzero. Only the two physical literal ranges may change.
+            var (original, decoded, physical0, physical2) = Buffer(type);
+            var untouched = original.ToArray();
+            var extent = new SourceExtent("fixture.dat", 901, original.Length, Hash(original));
+            TextureDecodedRangeEdit Edit(int offset, byte[] bytes) =>
+                new(offset, Hash(decoded.AsSpan(offset, bytes.Length)), bytes);
+            DetachedTextureBufferCandidate Run(IReadOnlyList<TextureDecodedRangeEdit> changes,
+                byte[]? input = null, SourceExtent? source = null, int? expected = null,
+                uint? kind = null, CancellationToken token = default) =>
+                DetachedTextureBufferWriter.RewriteLiteralRanges(input ?? original, identity, revision,
+                    source ?? extent, kind ?? type, expected ?? decoded.Length, changes, token);
+
+            // The second literal starts after the compressed 128-byte chunk; include untouched
+            // compressed bytes inside one edit spanning all three chunks.
+            var replacement = decoded.ToArray();
+            replacement[1] = 0x88;
+            replacement[^2] = 0x51;
+            var result = Run([Edit(0, replacement)]);
+            var expected = original.ToArray();
+            expected[physical0 + 1] = 0x88;
+            expected[physical2 + 6] = 0x51;
+            Require(result.StoredBytes.Span.SequenceEqual(expected) &&
+                result.ChangedLiteralSegments.SequenceEqual(new[] { 0, 2 }) &&
+                result.Kind == (type == 2229 ? TextureBufferPatternKind.Raw : TextureBufferPatternKind.RawLod) &&
+                result.CandidateSha256 == Hash(expected) && result.DecodedSha256 == Hash(replacement) &&
+                original.SequenceEqual(untouched), "Only the intended literal ranges may change.");
+            var separate = Run([Edit(decoded.Length - 2, [0x51]), Edit(1, [0x88])]);
+            Require(separate.StoredBytes.Span.SequenceEqual(expected), "Edit order changed the result.");
+            var noop = Run([Edit(8, decoded[8..136])]);
+            Require(noop.StoredBytes.Span.SequenceEqual(original) && noop.ChangedLiteralSegments.Count == 0,
+                "Untouched compressed bytes must remain exact.");
+
+            Reject(() => Run([Edit(8, [0x44])]));
+            Reject(() => Run([Edit(0, [1, 2]), Edit(1, [3, 4])]));
+            Reject(() => Run([new(-1, new string('a', 64), new byte[] { 1 })]));
+            Reject(() => Run([new(decoded.Length, new string('a', 64), new byte[] { 1 })]));
+            Reject(() => Run([new(0, new string('a', 64), ReadOnlyMemory<byte>.Empty)]));
+            Reject(() => Run([Edit(0, [1]) with { OriginalSha256 = new string('c', 64) }]));
+            Reject(() => Run([Edit(0, [1])], source: extent with { PayloadSha256 = null }));
+            Reject(() => Run([Edit(0, [1])], source: extent with { PayloadSha256 = new string('d', 64) }));
+            Reject(() => Run([Edit(0, [1])], expected: decoded.Length + 1));
+            Reject(() => Run([Edit(0, [1])], kind: type == 2229 ? 2230u : 2229u));
+            Reject(() => Run([]));
+            var suffix = original.Concat(new byte[] { 0xee }).ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(suffix.AsSpan(21), (uint)(suffix.Length - 32));
+            Reject(() => Run([Edit(0, [1])], suffix, extent with { Length = suffix.Length, PayloadSha256 = Hash(suffix) }));
+            var malformed = original.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan(32 + 16 + 8 + 4), 0);
+            Reject(() => Run([Edit(0, [1])], malformed, extent with { PayloadSha256 = Hash(malformed) }));
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            try { Run([Edit(0, [1])], token: cancelled.Token); throw new InvalidOperationException("Cancellation ignored."); }
+            catch (OperationCanceledException) { }
+        }
+        // The reader interprets zero stored/decoded words as 65,536 for a literal full chunk.
+        // Preserve that encoding and the opaque eight-byte aligned table padding exactly.
+        const int fullSize = 65_536, dataStart = 64;
+        var full = Enumerable.Repeat((byte)0x3b, dataStart + fullSize).ToArray();
+        "QZIP\0ETF_RAW_"u8.CopyTo(full);
+        BinaryPrimitives.WriteUInt32LittleEndian(full.AsSpan(21), (uint)(full.Length - 32));
+        "segs"u8.CopyTo(full.AsSpan(32));
+        BinaryPrimitives.WriteUInt16LittleEndian(full.AsSpan(36), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(full.AsSpan(38), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(full.AsSpan(40), fullSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(full.AsSpan(44), fullSize);
+        full.AsSpan(48, 8).Clear();
+        byte[] oldTail = full[^3..];
+        var fullExtent = new SourceExtent("full.dat", 5, full.Length, Hash(full));
+        var fullResult = DetachedTextureBufferWriter.RewriteLiteralRanges(full, identity, revision, fullExtent,
+            2229, fullSize, [new(fullSize - 3, Hash(oldTail), new byte[] { 0x77, 0x88, 0x99 })]);
+        Require(fullResult.ChangedLiteralSegments.SequenceEqual(new[] { 0 }) &&
+            fullResult.StoredBytes.Span[..^3].SequenceEqual(full.AsSpan()[..^3]) &&
+            fullResult.StoredBytes.Span[^3..].SequenceEqual(new byte[] { 0x77, 0x88, 0x99 }),
+            "Full-chunk zero-word convention or opaque padding changed.");
+        var version = full.ToArray();
+        BinaryPrimitives.WriteUInt16LittleEndian(version.AsSpan(36), 2);
+        Reject(() => DetachedTextureBufferWriter.RewriteLiteralRanges(version, identity, revision,
+            fullExtent with { PayloadSha256 = Hash(version) }, 2229, fullSize,
+            [new(fullSize - 3, Hash(oldTail), new byte[] { 0x77, 0x88, 0x99 })]));
+        Reject(() => DetachedTextureBufferWriter.RewriteLiteralRanges(full, identity, revision,
+            fullExtent, 29, fullSize, [new(fullSize - 3, Hash(oldTail), new byte[] { 0x77, 0x88, 0x99 })]));
+        var lastEdit = new TextureDecodedRangeEdit(fullSize - 3, Hash(oldTail), new byte[] { 0x77, 0x88, 0x99 });
+        foreach (var name in new[] { "", " ", "../outside", @"..\outside", "/absolute", @"C:\absolute", "folder//alias", "bad\0name" })
+            Reject(() => DetachedTextureBufferWriter.RewriteLiteralRanges(full, identity, revision,
+                fullExtent with { RelativeSource = name }, 2229, fullSize, [lastEdit]));
+        Reject(() => DetachedTextureBufferWriter.RewriteLiteralRanges(full, identity with { Ordinal = -1 },
+            revision, fullExtent, 2229, fullSize, [lastEdit]));
+        foreach(int position in new[] { 0, 5, 21 })
+        {
+            var badEnvelope = full.ToArray();
+            badEnvelope[position] ^= 0xff;
+            Reject(() => DetachedTextureBufferWriter.RewriteLiteralRanges(badEnvelope, identity, revision,
+                fullExtent with { PayloadSha256 = Hash(badEnvelope) }, 2229, fullSize, [lastEdit]));
+        }
+        Console.WriteLine("PASS detached ETF RAW/RAWL literal rewrite, full 64KiB zero-word chunk, opaque wrapper/table/gaps/compressed bytes retained, stale and unsupported edits refused.");
+    }
+
+    private static (byte[] Stored, byte[] Decoded, int Literal0, int Literal2) Buffer(uint type)
+    {
+        byte[] a = [0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19];
+        byte[] b = Enumerable.Repeat((byte)0x42, 128).ToArray();
+        byte[] c = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28];
+        byte[] compressed;
+        using (var stream = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(stream, CompressionLevel.Optimal, true)) zlib.Write(b);
+            compressed = stream.ToArray();
+        }
+        const int dataStart = 32 + 48;
+        // Ordinal two is physically first, ordinal one lies between two literal extents.
+        int offset2 = 0, offset1 = 16, offset0 = (offset1 + compressed.Length + 7) & ~1;
+        int span = offset0 + a.Length;
+        var bytes = Enumerable.Repeat((byte)0xa5, dataStart + span).ToArray();
+        "QZIP\0"u8.CopyTo(bytes);
+        (type == 2229 ? "ETF_RAW_"u8 : "ETF_RAWL"u8).CopyTo(bytes.AsSpan(5));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(21), (uint)(bytes.Length - 32));
+        "segs"u8.CopyTo(bytes.AsSpan(32));
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(36), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(38), 3);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(40), (uint)(a.Length + b.Length + c.Length));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(44), (uint)span);
+        Row(0, a.Length, a.Length, offset0);
+        Row(1, compressed.Length, b.Length, offset1 | 1);
+        Row(2, c.Length, c.Length, offset2);
+        a.CopyTo(bytes.AsSpan(dataStart + offset0));
+        compressed.CopyTo(bytes.AsSpan(dataStart + offset1));
+        c.CopyTo(bytes.AsSpan(dataStart + offset2));
+        return (bytes, a.Concat(b).Concat(c).ToArray(), dataStart + offset0, dataStart + offset2);
+
+        void Row(int index, int stored, int decoded, int tag)
+        {
+            int pos = 32 + 16 + index * 8;
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(pos), (ushort)stored);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(pos+2), (ushort)decoded);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(pos+4), (uint)tag);
+        }
+    }
+    private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
+    private static void Reject(Action action)
+    {
+        try { action(); }
+        catch (TextureFormatException) { return; }
+        throw new InvalidOperationException("An unqualified detached edit was accepted.");
+    }
+}

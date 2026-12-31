@@ -96,7 +96,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         deviceProvider=outputDeviceProvider??new AudioOutputDeviceProvider();
         InitializeComponent();
         welcomeMotion = new WelcomeMotionCoordinator(this, WorkspaceLayout, ExplorerNavigationPane, HomeMotion, ExplorerMotion, ExplorerTree, HomeLaunchers, HomeSetupActions, cache.AnimatedBackground, cache.BackgroundFrameRateCap);
-        Title = $"Deviant  ·  Build {typeof(AudioWindow).Module.ModuleVersionId.ToString("N")[..8]}";
+        Title = $"Deviant  ·  {BuildIdentity.Display(typeof(AudioWindow).Assembly)}";
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
         DdsHost.Content=ddsView;
