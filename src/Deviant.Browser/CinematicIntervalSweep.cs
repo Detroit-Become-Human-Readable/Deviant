@@ -43,14 +43,25 @@ public static class CinematicIntervalSweep
             if(profile.AnimMask!=0&&joints[i].DescriptorKey==headKey){if(head>=0)return null;head=i;}
             if(profile.AnimMask!=0&&joints[i].DescriptorKey==lcHeadKey){if(lcHead>=0)return null;lcHead=i;}
         }
+        // The v14 binding already checks the reciprocal stored child lists. The native mask
+        // walk (89E190) starts at a named branch, not a chosen hierarchy root. Some arrays
+        // also store isolated parentless joints. Keep them separate and retain their original
+        // ordinal+1 selectors (3ED89F). Multiple branching trees remain unqualified.
         if(joints[0].StoredParent!=uint.MaxValue)return null;
+        var stack=new Stack<int>();stack.Push(0);
         for(int i=1;i<n;i++)
         {
             token.ThrowIfCancellationRequested();uint parent=joints[i].StoredParent;
+            if(parent==uint.MaxValue)
+            {
+                if(i==head||i==lcHead)return null;
+                stack.Push(i);continue;
+            }
             if(parent>=n||parent==i)return null;
             children[parent].Add(i);
         }
-        var visited=new bool[n];var stack=new Stack<int>();stack.Push(0);int count=0;
+        if(stack.Count>1&&(children[0].Count==0||stack.Any(i=>i!=0&&children[i].Count!=0)))return null;
+        var visited=new bool[n];int count=0;
         while(stack.TryPop(out int joint))
         {
             token.ThrowIfCancellationRequested();if(visited[joint])return null;
