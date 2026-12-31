@@ -46,6 +46,7 @@ internal static class SequentialPreviewChecks
         try{CinematicSequenceDiscovery.FindSequentialAnchor(entry,_=>rig,new CancellationToken(true));throw new InvalidOperationException("Cancellation ignored.");}
         catch(OperationCanceledException){}
         Console.WriteLine("PASS sequential selection, gaps, repeats, independent ranking, refusals, bounds and cancellation.");
+        StoredClockChecks.Run().GetAwaiter().GetResult();
     }
 
     public static CinematicSequenceRequest[] Select(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,

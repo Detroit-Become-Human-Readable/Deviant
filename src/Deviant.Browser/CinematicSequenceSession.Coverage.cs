@@ -122,7 +122,7 @@ public sealed partial class CinematicSequenceSession
                     var passed=span.Candidates.Select(c=>c is not null).ToArray();var reasons=span.MissingReasons.ToArray();
                     foreach(double time in new[]{span.Start,(span.Start+span.End)*.5,Math.BitDecrement(span.End)})
                     {
-                        using var frame=await SampleStoredClockCoreAsync(time-KnownStart,ct,false).ConfigureAwait(false);
+                        using var frame=await SampleStoredClockAtCoreAsync(time,ct,false).ConfigureAwait(false);
                         if(frame.TimelineSeconds!=time||frame.Slots.Count!=Actors.Count)throw new InvalidDataException("Coverage sample clock changed.");
                         for(int i=0;i<Actors.Count;i++)
                         {

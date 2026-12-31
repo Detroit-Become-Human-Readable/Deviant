@@ -437,7 +437,23 @@ public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePrev
             if(elapsed==end)time=span.End;
         }
 
+        return SampleNoQualifiedActor(time,token);
+    }
 
+    // Strict coverage already owns exact absolute times. Converting them to elapsed and
+    // back can round a predecessor across an exclusive end on the native float clock.
+    private Frame SampleStoredClockAt(double timelineSeconds,CancellationToken token,bool inPlace)
+    {
+        ObjectDisposedException.ThrowIf(retention is null,this);token.ThrowIfCancellationRequested();
+        if(!double.IsFinite(timelineSeconds)||timelineSeconds<KnownStart||timelineSeconds>KnownEnd)
+            throw new ArgumentOutOfRangeException(nameof(timelineSeconds));
+        foreach(var span in spans)
+            if(span.Start<=timelineSeconds&&timelineSeconds<span.End)return SampleAt(timelineSeconds,span,token,inPlace);
+        return SampleNoQualifiedActor(timelineSeconds,token);
+    }
+
+    private Frame SampleNoQualifiedActor(double time,CancellationToken token)
+    {
         foreach(var actor in Actors){token.ThrowIfCancellationRequested();actor.Clip.EnsureUnchanged();}
         var stored=timeline?.SampleStored(time);token.ThrowIfCancellationRequested();
         return new(time,new SlotFrame?[Actors.Count],Enumerable.Repeat<string?>("No qualified actor pose at this time.",Actors.Count).ToArray(),null,stored);
@@ -494,9 +510,14 @@ public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePrev
         try{ReleaseExperimentalAdmission();return await SampleStoredClockCoreAsync(elapsed,token,true,inPlace).ConfigureAwait(false);}
         finally{Volatile.Write(ref sampling,0);}
     }
-    private async Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage,bool inPlace=true)
+    private Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage,bool inPlace=true)=>
+        CompleteStoredClockFrameAsync(SampleStoredClock(elapsed,token,inPlace),token,recordCoverage,inPlace);
+
+    private Task<Frame> SampleStoredClockAtCoreAsync(double timelineSeconds,CancellationToken token,bool recordCoverage,bool inPlace=true)=>
+        CompleteStoredClockFrameAsync(SampleStoredClockAt(timelineSeconds,token,inPlace),token,recordCoverage,inPlace);
+
+    private async Task<Frame> CompleteStoredClockFrameAsync(Frame baseline,CancellationToken token,bool recordCoverage,bool inPlace)
     {
-            var baseline=SampleStoredClock(elapsed,token,inPlace);
             var interval=lazySpans.FirstOrDefault(s=>s.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<s.End);
             if(interval is null||lazySource is not {} source||lazyBudget is not {} budget){if(Actors.Count==1)Actors[0].ReleaseAlternate();return baseline;}
             var slots=baseline.DetachSlots();baseline.Dispose();var reasons=baseline.UnavailableReasons.ToArray();var qualified=new List<(int Actor,int Action)>();var sampledAlternates=new CompatibleArchiveClipSession?[slots.Length];
