@@ -182,6 +182,7 @@ public partial class CinematicAnimationLibraryView
     }
     private void ClearCutsceneCandidates()
     {
+        CutscenePlacement?.Clear();
         cutsceneCandidateLease?.Dispose();cutsceneCandidateLease=null;cutsceneCandidates=[];
         if(CutsceneModels is null)return;bool old=updating;updating=true;
         try{CutsceneModels.ItemsSource=null;CutsceneModels.SelectedItem=null;CutsceneCandidateStatus.Text="Select a stored animation.";}
@@ -361,6 +362,12 @@ public partial class CinematicAnimationLibraryView
         if(!IsCutsceneFirst||updating)return;ClearCutsceneCandidates();
         if(!CurrentCutsceneSources()||Animations.SelectedItem is not CutsceneActionChoice row||!cutsceneActionPage.Any(a=>ReferenceEquals(a,row))||projectedRegistry is not {} registry||projectedCompatibility is not {} compatibility||budget is not {} memory){UpdateButtons();return;}
         var a=row.Action;var result=new List<CutsceneModelChoice>();
+        if(research?.LibrarySnapshot is {} source&&CutsceneList.SelectedItem is CutsceneChoice list&&
+           cutscenePage.Any(p=>ReferenceEquals(p,list))&&list.Entry.ExactIndexedAnimations.Any(item=>ReferenceEquals(item,a))&&
+           CinematicPlacementRequest.From(list.Entry.Revision,a) is {} placement)
+            CutscenePlacement.Select(source,memory,placement,a.RelativeRole?.Key==a.Keys.Secondary?a.RelativeRole.StoredName:null,
+                ()=>IsCutsceneFirst&&CurrentCutsceneSources()&&ReferenceEquals(research?.LibrarySnapshot,source)&&
+                    ReferenceEquals(CutsceneList.SelectedItem,list)&&ReferenceEquals(Animations.SelectedItem,row));
         if(a.ClipFrame.Qualified&&a.Clip is not null&&!string.IsNullOrWhiteSpace(a.StoredActionName))
         {
             if(registry.ForAction(a) is {} role&&compatibility.ForAction(a,registry) is {} pair&&AuthoredCinematicClipRequest.CanAttempt(role,pair)&&role.Model!.Catalog==pair.Pair.Catalog&&role.Model.Container==pair.Pair.Container&&pair.Pair.Clip==a.Clip)

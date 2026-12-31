@@ -48,7 +48,7 @@ public partial class MovieActorRoleView : UserControl
         try
         {
             var (loaded,candidates)=await work;own.Token.ThrowIfCancellationRequested();if(current!=generation||!ReferenceEquals(snapshot,source))return;
-            var reservation=memory.Reserve(checked(4096+loaded.Index.Uses.Sum(x=>1024L+x.StoredRoleName.Length*2L+(x.StoredRelativeTo?.Length??0)*2L)),"movie script-role rows");
+            var reservation=memory.Reserve(checked(4096+loaded.Index.Uses.Sum(x=>1664L+x.StoredRoleName.Length*2L+(x.StoredRelativeTo?.Length??0)*2L)),"movie script-role rows");
             try
             {
                 result=loaded;rows=loaded.Index.Uses.Select(x=>new Row(x.StoredRoleName,x.ClipNativeId,x.Clip.Ordinal,x.Role.Script.Ordinal,x.ActionStart,x.StoredRelativeTo??(x.RelativeToKey==0?"None":"Unresolved"),"Unresolved",x)).ToArray();
@@ -72,8 +72,8 @@ public partial class MovieActorRoleView : UserControl
         var n=VisibleRows.Count;RoleStatus.Text=$"{scopeStatus} {n:N0} matching verified script-role actions ({rows.Length:N0} in scope), {result.Diagnostics.Count:N0} unqualified findings. Character model ownership is unresolved."+
             (n==0?" No matching qualified evidence in this bounded scope; usage is unknown, not disproven.":"");UpdateButtons();
     }
-    private void ClearRows(){ClearBulkPage();rows=[];result=null;view=null;RoleRows.ItemsSource=null;RoleProvenance.Text="";retained?.Dispose();retained=null;}
-    public void Cancel(){++generation;if(cancellation is not null){cancellation.Cancel();RoleStatus.Text="Cancelled. No association inferred.";}cancellation=null;UpdateButtons();}
+    private void ClearRows(){RolePlacement.Clear();ClearBulkPage();rows=[];result=null;view=null;RoleRows.ItemsSource=null;RoleProvenance.Text="";retained?.Dispose();retained=null;}
+    public void Cancel(){RolePlacement.Cancel();++generation;if(cancellation is not null){cancellation.Cancel();RoleStatus.Text="Cancelled. No association inferred.";}cancellation=null;UpdateButtons();}
     public async Task WaitForIdleAsync(){foreach(var task in active.ToArray())try{await task;}catch(Exception){}}
     public async Task OpenSelectedClipAsync(){if(bulkMode&&bulkIndex is {} index&&snapshot is {} source)index.EnsureCurrent(source);var clip=SelectedClipIdentity;if(clip is not null&&OpenClipProvider is not null)await OpenClipProvider(clip);}
     private async void FindSelected_Click(object sender,RoutedEventArgs e)=>await LoadSelectedClipAsync();
@@ -86,6 +86,19 @@ public partial class MovieActorRoleView : UserControl
     private void RowChanged(object sender,SelectionChangedEventArgs e)
     {
         if(RoleProvenance is null||OpenClip is null)return;
+        RolePlacement.Clear();
+        if(snapshot is {} source&&budget is {} memory)
+        {
+            if(RoleRows.SelectedItem is BulkRow bulk&&bulkMode&&bulkIndex is {} index&&pageRows.Any(r=>ReferenceEquals(r,bulk))&&
+                CinematicPlacementRequest.From(index.Revision,bulk.Evidence) is {} placement)
+                RolePlacement.Select(source,memory,placement,
+                    bulk.Evidence.RelativeRole?.Key==placement.Keys.Secondary?bulk.Evidence.RelativeRole.StoredName:null,
+                    ()=>ReferenceEquals(snapshot,source)&&ReferenceEquals(bulkIndex,index)&&ReferenceEquals(RoleRows.SelectedItem,bulk));
+            else if(RoleRows.SelectedItem is Row scoped&&scoped.Evidence.Placement is {} receipt&&
+                result is {} owner&&owner.Index.Revision==receipt.Revision&&rows.Any(r=>ReferenceEquals(r,scoped)))
+                RolePlacement.Select(source,memory,receipt,scoped.Evidence.StoredRelativeTo,
+                    ()=>ReferenceEquals(snapshot,source)&&ReferenceEquals(result,owner)&&ReferenceEquals(RoleRows.SelectedItem,scoped));
+        }
         UpdateStoredItemChoices();if(RoleRows.SelectedItem is BulkRow b){ShowBulkProvenance(b);UpdateButtons();return;}
         if(RoleRows.SelectedItem is not Row r){RoleProvenance.Text="";UpdateButtons();return;}
         var x=r.Evidence;var context=x.NestedTarget.Context;RoleProvenance.Text=$"Script archive {x.Role.Script.Ordinal}, Entity alias key 0x{x.Role.AliasKey:X16}\nAction [{x.ActionStart}, {x.ActionEnd}), SHA-256 {x.ActionSha256}\nExact clip archive {x.Clip.Ordinal}, native type2033:{x.ClipNativeId}\nRelativeTo alias key 0x{x.RelativeToKey:X16}\n"+

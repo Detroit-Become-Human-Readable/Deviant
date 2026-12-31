@@ -12,6 +12,7 @@ public sealed record MovieActorRoleUse(MovieScriptRoleIdentity Role,string Store
     ulong RelativeToKey,string? StoredRelativeTo,ResourceIdentity? MotionGraphSource)
 {
     public bool CharacterModelIdentityVerified=>false;
+    public CinematicPlacementRequest? Placement {get;init;}
 }
 public sealed class MovieActorRoleReverseIndex
 {
@@ -43,7 +44,13 @@ public sealed class MovieActorRoleReverseIndex
             {unknown++;continue;}
             var relative=i.SecondaryRole.Status==MovieAliasResolutionStatus.Unique&&i.SecondaryRole.Key==keys.Secondary&&i.SecondaryRole.Candidates.Count==1&&i.SecondaryRole.Candidates[0].Key==keys.Secondary ?i.SecondaryRole.Candidates[0].StoredName:null;
             var use=new MovieActorRoleUse(new(i.Source,keys.Primary),role.StoredName,clip,pair.Id,i.Action.StartOffset,i.Action.EndOffset,i.ActionSha256,role.NestedKey,keys.Secondary,relative,
-                i.MotionGraphQualified&&i.MotionGraphResolution.Status==ReferenceStatus.Unique&&i.MotionGraphResolution.Candidates.Count==1?i.MotionGraphResolution.Candidates[0]:null);
+                i.MotionGraphQualified&&i.MotionGraphResolution.Status==ReferenceStatus.Unique&&i.MotionGraphResolution.Candidates.Count==1?i.MotionGraphResolution.Candidates[0]:null)
+            {
+                Placement=i.TrailerExtent is {Offset:>=0 and <=int.MaxValue} trailer&&trailer.Container==i.Source&&
+                    i.SourceExtent.PayloadSha256 is {} sha&&i.TrailerSha256 is {} tail
+                    ?new(revision,i.Source,sha,(int)trailer.Offset,tail,i.Action.StartOffset,i.Action.EndOffset,i.ActionSha256,keys,pair)
+                    :null
+            };
             var identity=(i.Source,use.ActionStart,use.ActionEnd);
             if(conflicts.Contains(identity))continue;
             if(uses.TryGetValue(identity,out var old)){if(old==use){duplicate++;continue;}uses.Remove(identity);conflicts.Add(identity);continue;}

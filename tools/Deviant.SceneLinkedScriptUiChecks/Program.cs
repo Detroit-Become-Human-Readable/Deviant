@@ -24,8 +24,14 @@ internal static class Program
             SceneView? view=null;
             try
             {
-                var snapshot=await new ArchiveReader().OpenAsync(args[0]);
                 using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));var token=timeout.Token;
+                if(args is ["--pinned-placement",var directory])
+                {
+                    await PinnedPlacementChecks.Run(directory,token);
+                    exit=0;
+                    return;
+                }
+                var snapshot=await new ArchiveReader().OpenAsync(args[0]);
                 var cyclo=await ReadSection(snapshot,64905,token);var outside=await ReadSection(snapshot,61016,token);
                 using var catalog=new ActualSectionFixture(snapshot,[cyclo,outside]);var budget=new AssetMemoryBudget(512L*1024*1024);
                 SceneScriptGameObjectLink? navigated=null;CinematicCutsceneLocator? cutsceneOpened=null;int cutsceneOpenCalls=0;

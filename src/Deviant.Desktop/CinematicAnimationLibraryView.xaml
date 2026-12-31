@@ -1,4 +1,4 @@
-<UserControl x:Class="Deviant.Desktop.CinematicAnimationLibraryView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<UserControl x:Class="Deviant.Desktop.CinematicAnimationLibraryView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Deviant.Desktop">
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
    <TextBlock Text="Cinematic animations" FontSize="22" FontWeight="SemiBold"/>
@@ -58,6 +58,7 @@
      <TextBlock Text="3. Associated model / object" FontWeight="SemiBold" FontSize="15"/>
      <TextBlock x:Name="CutsceneCandidateStatus" TextWrapping="Wrap" Margin="0,4,0,0"/>
      <ComboBox x:Name="CutsceneModels" DisplayMemberPath="DisplayLabel" SelectionChanged="CutsceneModel_Changed" Margin="0,6,0,0" AutomationProperties.Name="Exact associated model or object"/>
+     <local:CinematicPlacementInspector x:Name="CutscenePlacement"/>
     </StackPanel>
     <ListBox x:Name="Animations" DisplayMemberPath="DisplayName" SelectionChanged="AnimationChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Named animations"/>
    </DockPanel>
