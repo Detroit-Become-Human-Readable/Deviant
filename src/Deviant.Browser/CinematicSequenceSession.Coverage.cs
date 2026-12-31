@@ -9,7 +9,43 @@ public sealed partial class CinematicSequenceSession
     private sealed record CheckedCandidate(int Action,ResourceIdentity Clip);
     private sealed record CoverageProbeSpan(double Start,double End,CheckedCandidate?[] Candidates,string?[] MissingReasons);
     public sealed record CoverageCheckProgress(int CheckedIntervals,int TotalIntervals);
-    public sealed record CoverageCheckedInterval(double Start,double End,IReadOnlyList<bool> Verified,IReadOnlyList<string?> Reasons);
+    public sealed record CoverageCheckedInterval(double Start,double End,IReadOnlyList<bool> Verified,IReadOnlyList<string?> Reasons)
+    {
+        public IReadOnlyList<int?> Actions {get;init;}=[];
+    }
+    /// <summary>Half-open stored interval, with exact action indices in viewport order.</summary>
+    public sealed record SharedMotionSpan(double Start,double End,int First,int Second,int? Third)
+    {
+        public bool Matches(IReadOnlyList<int?> actions)=>actions.Count==(Third is null?2:3)&&
+            actions[0]==First&&actions[1]==Second&&(Third is null||actions[2]==Third);
+
+        // Loop in timeline coordinates. Only the selected interval wraps, never an individual source clip.
+        public double Wrap(double time)
+        {
+            if(!double.IsFinite(time)||!double.IsFinite(Start)||!double.IsFinite(End)||Start<0||End<=Start||time<Start)
+                throw new ArgumentOutOfRangeException(nameof(time));
+            return time<End?time:Math.Min(Start+(time-Start)%(End-Start),Math.BitDecrement(End));
+        }
+    }
+    public static IReadOnlyList<SharedMotionSpan> SharedMotion(IReadOnlyList<CoverageCheckedInterval> intervals,int actors)
+    {
+        if(actors is not (2 or 3)||intervals.Count>MaximumCoverageCheckSpans)return [];
+        var result=new List<SharedMotionSpan>();double previous=0;
+        foreach(var interval in intervals)
+        {
+            if(!double.IsFinite(interval.Start)||!double.IsFinite(interval.End)||interval.Start<previous||
+                interval.End<=interval.Start||interval.Verified.Count!=actors)return [];
+            previous=interval.End;
+            var actions=interval.Actions;
+            if(interval.Verified.Any(ok=>!ok)||actions.Count!=actors||actions.Any(i=>i is null or <0)||
+                actions.Distinct().Count()!=actors)continue;
+            // Extra boundaries for other roles can split one take. Never join a gap or an occurrence change.
+            if(result.LastOrDefault() is {} last&&last.End==interval.Start&&last.Matches(actions))
+                result[^1]=last with{End=interval.End};
+            else result.Add(new(interval.Start,interval.End,actions[0]!.Value,actions[1]!.Value,actors==3?actions[2]:null));
+        }
+        return result.AsReadOnly();
+    }
     public sealed record CoverageCheckedRole(string Label,double CandidateSeconds,double VerifiedSeconds,int RejectedSlots,int UnboundSlots);
     public sealed record CoverageCheckResult(int TotalIntervals,int CheckedIntervals,double CandidateCommonSeconds,double VerifiedCommonSeconds,IReadOnlyList<CoverageCheckedRole> Roles,IReadOnlyList<CoverageCheckedInterval> Intervals,string? PartialReason):IDisposable
     {
@@ -105,7 +141,8 @@ public sealed partial class CinematicSequenceSession
                         else rejected[i]++;
                     }
                     if(passed.All(p=>p))verifiedCommon+=duration;
-                    checkedSpans.Add(new(span.Start,span.End,Array.AsReadOnly(passed),Array.AsReadOnly(reasons)));
+                    checkedSpans.Add(new(span.Start,span.End,Array.AsReadOnly(passed),Array.AsReadOnly(reasons))
+                        {Actions=Array.AsReadOnly(span.Candidates.Select(c=>c?.Action).ToArray())});
                     progress?.Report(new(checkedSpans.Count,plan.Length));
                 }
             }

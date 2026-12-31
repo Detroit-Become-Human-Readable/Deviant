@@ -74,6 +74,7 @@ public interface ICutscenePreviewSource
     int UnspecifiedEnds {get;}
     int OmittedStoredRoles {get;}
     bool HasExperimentalOverlapCandidate {get;}
+    CinematicSequenceSession.SharedMotionSpan? InitialSharedMotion=>null;
     Task<ICutscenePreviewFrame> SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token);
 }
 
@@ -151,6 +152,9 @@ public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePrev
     private readonly ArchiveSnapshot sessionSource;
     private readonly AssetMemoryBudget sessionBudget;
     private readonly Span primary;
+    public SharedMotionSpan? InitialSharedMotion=>primary.First is {} a&&primary.Second is {} b&&
+        (Actors.Count==2||primary.Third is not null)
+        ?new(primary.Start,primary.End,a.Index,b.Index,primary.Third?.Index):null;
     private readonly IReadOnlyList<Span> spans;
     private sealed record LazySpan(double Start,double End,Candidate?[] Candidates);
     public sealed record VerifiedAlternateInterval(double Start,double End,int ActorIndex,int ActionIndex,ResourceIdentity Clip);

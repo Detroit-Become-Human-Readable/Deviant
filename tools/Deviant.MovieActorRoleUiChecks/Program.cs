@@ -24,7 +24,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using D3D = SharpDX.Direct3D11;
 using DXGI = SharpDX.DXGI;
-class Program
+partial class Program
 {
  const System.Reflection.BindingFlags FrameMethods=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
  static readonly Func<GeometryAsset,FbxSkeletonExportInput,NativeAnimationRigBinding,IReadOnlyDictionary<int,string>,float,bool,AssetMemoryBudget,CancellationToken,bool,ModelAnimationFrame>
@@ -846,12 +846,15 @@ class Program
                 return new Slot(1,(float)t,experimental(geometry,full,binding,keys,pose,budget,ct,inPlace),Id(3)){ExperimentalSources=pose.Sources};
             }
             await CheckSyntheticWindowAsync(new DirectedSource([new(new("First",snapshot),4,5,Prepare),new(new("Second",snapshot),4,5,Prepare)]));
+            await CheckSharedMotionAsync(snapshot,(i,t,inPlace,ct)=>new Slot(i,(float)t,
+                strict(geometry,full,binding,keys,(float)t,true,budget,ct,inPlace),Id(3)));
         }
     }
     if(budget.UsedBytes!=0)throw new Exception("Isolated root frame leaked memory.");
     Console.WriteLine("PASS isolated strict and experimental owner transforms, two roots, child, reverse seek, switch-off, missing/invalid owner, partial skin, cancellation and release.");
  }
  [STAThread] static void Main(string[] args){
+  if(args is [var indexPath,"--shared-clock-metadata"]){CheckSharedClockMetadataAsync(indexPath).GetAwaiter().GetResult();return;}
   if(args is ["--stored-root-motion"]){CheckStoredRootMotionAsync().GetAwaiter().GetResult();return;}
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});

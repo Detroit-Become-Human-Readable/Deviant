@@ -32,6 +32,16 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     public double Speed { get; private set; } = 1;
     public bool IsPlaying { get; private set; }
     public bool Loop { get; set; } = true;
+    // Optional window within the existing elapsed clock. Explicit seeks stay on the full timeline.
+    public Func<double,double>? LoopPosition { private get; set; }
+    public Task ChangePlaybackRangeAsync(Func<double,double>? wrap,double? start)
+    {
+        // Freeze the old clock before replacing its mapping. Resume only after the latest seek publishes.
+        resumeAfterSeek|=IsPlaying;
+        PauseClock();
+        LoopPosition=wrap;
+        return SeekAsync(start??baseSeconds);
+    }
     public bool InPlace { get; set; } = true;
     public event EventHandler? Changed;
     public event EventHandler<Exception>? Failed;
@@ -62,7 +72,7 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     private double CurrentTime()
     {
         double value = baseSeconds + (clock.Elapsed.TotalSeconds - startedSeconds) * Speed;
-        return Loop ? value % Duration : Math.Min(Duration, value);
+        return LoopPosition?.Invoke(value) ?? (Loop ? value % Duration : Math.Min(Duration, value));
     }
     private async void Tick(object? sender, EventArgs args)
     {
