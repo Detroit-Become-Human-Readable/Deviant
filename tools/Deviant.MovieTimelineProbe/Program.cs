@@ -484,8 +484,14 @@ Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,0,0,0,0,0),new(0,2,
 Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,float.NaN,0,0,0,0))) is null&&MovieShotCurveSampler.Create(Curve(Enumerable.Repeat(new MovieCurveKey(0,0,0,0,0,0),MovieShotCurveSampler.MaximumKeys+1).ToArray())) is null,"nonfinite required value and key cap rejected");
 try{MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,0)),new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled qualification");}
 try{linear.Sample(1,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled sample");}
+MovieAddressChecks.Synthetic(action,Check);
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
+if(args is ["--pinned-addresses",var addressDirectory])
+{
+    MovieAddressChecks.Pinned(addressDirectory);
+    return;
+}
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));
 var indexPath=census.RootElement.GetProperty("IndexPath").GetString()!;
 using(var input=File.OpenRead(indexPath))

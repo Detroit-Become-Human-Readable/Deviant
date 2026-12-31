@@ -146,7 +146,7 @@ public static class MovieAliasEvidenceReader
         value=unchecked((ulong)signed);return true;
     }
 
-    private static MovieAliasTargetContextEvidence ReadContext(QdPropertyValueNode[] fields,CancellationToken token)
+    internal static MovieAliasTargetContextEvidence ReadContext(QdPropertyValueNode[] fields,CancellationToken token)
     {
         if(fields.Length>1)return new(MovieAliasTargetContextStatus.Ambiguous);
         if(fields.Length!=1||fields[0].ValueExtent is not {} extent)return new(MovieAliasTargetContextStatus.Unavailable);

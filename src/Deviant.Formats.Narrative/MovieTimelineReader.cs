@@ -112,6 +112,7 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public MovieCameraSmoothing? CameraSmoothing { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
+    public int? StoredAliasKeysOffset { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
     public MovieTypedReference? MotionGraphSource { get; init; }
     public int? MotionGraphSourceOffset { get; init; }
@@ -233,6 +234,7 @@ public sealed class MovieTimelineReader
         c.Take(44);
         var optional=c.Count("MOVIEABC optional");
         for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
+        int? keysOffset=cls==0xfba?c.Position+12:null; // MPAA_CHK v18 tag + version
         (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing,MovieAnimationPlaybackProfile Profile)? animation=cls==0xfba?ReadAnimation(c):null;
         var timeControl=cls==0xfd8?ReadTimeControl(c):null;
         var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
@@ -249,7 +251,7 @@ public sealed class MovieTimelineReader
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,AnimationTiming=animation?.Timing,AnimationPlaybackProfile=animation?.Profile,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
+                {StoredAliasKeysOffset=keysOffset,StoredScriptName=scriptName,AnimationTiming=animation?.Timing,AnimationPlaybackProfile=animation?.Profile,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
 
     }
     private static MovieCameraSmoothing ReadCameraSmoothing(Cursor c,CancellationToken token)

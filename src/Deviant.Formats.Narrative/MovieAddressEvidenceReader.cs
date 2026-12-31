@@ -1,0 +1,289 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+using Kind = Deviant.Formats.Narrative.MovieRelativeTargetKind;
+using Node = Deviant.Formats.Narrative.QdPropertyValueNode;
+using Tag = Deviant.Formats.Narrative.QdPropertyValueKind;
+
+namespace Deviant.Formats.Narrative;
+
+/// <summary>Read explicitly selected animation frames from one immutable 4288 snapshot.
+/// No archive I/O, registry search, invocation or scene-space matrix construction.</summary>
+public static class MovieAddressEvidenceReader
+{
+    public const int MaximumActions = 2048;
+    public const int MaximumTrailerBytes = 2 << 20;
+    public const long MaximumPropertyBytes = 32L << 20;
+
+    /// <summary>Offsets must name distinct MOVIE_PLAY_ANIM_ACTION frames, not enclosing list offsets.
+    /// The caller pins the archive revision. The reader checks the payload hash and sorts by script offset.
+    /// Invalid framing rejects the request. A broken individual target is reported on its own actions.</summary>
+    public static MovieAddressEvidence Read(byte[] script, ResourceRecord row, ResourceIdentity identity,
+        SourceRevision revision, SourceExtent source, IReadOnlyList<int> animationOffsets,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(revision);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(animationOffsets);
+        token.ThrowIfCancellationRequested();
+        if (animationOffsets.Count is < 1 or > MaximumActions)
+            throw new InvalidDataException("Selected animation count outside address inspection limit.");
+        if (row.Type != MovieTimelineReader.ScriptResourceType || row.Validity != ResourceValidity.Valid ||
+            row.Offset < 0 || row.Offset > long.MaxValue - script.Length || string.IsNullOrWhiteSpace(row.VolumeName) ||
+            row.Ordinal < 0 || row.Ordinal != identity.Ordinal || identity.MemberPath != null ||
+            identity.IndexContentId != revision.IndexContentId || string.IsNullOrWhiteSpace(revision.IndexContentId) ||
+            string.IsNullOrWhiteSpace(revision.PhysicalSourceStamp) || source.Offset != row.Offset ||
+            source.RelativeSource != row.VolumeName || source.Length != row.StoredSize || script.Length != row.StoredSize ||
+            script.Length is < 29 or > MovieTimelineReader.MaximumBulkInputBytes ||
+            !StringComparer.OrdinalIgnoreCase.Equals(source.PayloadSha256, Hash(script)))
+            throw new InvalidDataException("Selected movie source does not match its receipt.");
+
+        uint Word(int at) => BinaryPrimitives.ReadUInt32LittleEndian(script.AsSpan(at));
+        uint size = Word(12), count = Word(16);
+        if (!script.AsSpan(0, 8).SequenceEqual("COM_CONT"u8) || Word(8) != 6 || count > 4096 ||
+            size < 4 + count * 9 || size > script.Length - 16 || !script.AsSpan(^3).SequenceEqual("\0\0\0"u8))
+            throw new InvalidDataException("Unqualified movie container.");
+        var references = new Dictionary<MovieTypedReference, int>();
+        for (int i = 0; i < count; i++)
+        {
+            int at = 20 + i * 9;
+            var key = new MovieTypedReference(Word(at), Word(at + 4));
+            references[key] = references.GetValueOrDefault(key) + 1;
+        }
+
+        int body = (int)size + 16;
+        int trailer = -1;
+        // A final length-prefixed text field can also end at the trailer terminator.
+        // Require room for the QD root object header and its actual object tag.
+        for (int p = body; p <= script.Length - 16; p++)
+        {
+            if ((p & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (script[p] != 0 || script[p + 1] != 0 || Word(p + 2) != script.Length - p - 9 ||
+                script[p + 6] is not (0x88 or 0xC8)) continue;
+            if (trailer >= 0) throw new InvalidDataException($"Ambiguous movie trailers at {trailer} and {p} of {script.Length}.");
+            trailer = p;
+        }
+        if (trailer < 0 || script.Length - trailer > MaximumTrailerBytes)
+            throw new InvalidDataException("Missing or oversized movie trailer.");
+        int length = script.Length - trailer - 9;
+        var decoded = new QdPropertyValueReader().Read(script.AsMemory(trailer + 6, length), identity, revision,
+            new(identity, trailer + 6, length), [source], new(MaximumPayloadBytes: MaximumTrailerBytes,
+                MaximumStringBytes: 65536, MaximumNodes: 50000, MaximumEdges: 50000,
+                MaximumRetainedBytes: MaximumPropertyBytes), token);
+        if (decoded.Value is not { } doc || doc.ConsumedExtent.Length != length)
+            throw new InvalidDataException("Incomplete movie address property tree.");
+        var resolver = new Resolver(doc, token);
+        var timeline = new MovieTimelineReader();
+        var targets = new Dictionary<ulong, MovieRelativeTarget>();
+        var actions = new List<MovieActionAddress>();
+        int previousEnd = body;
+        foreach (int start in animationOffsets.Order())
+        {
+            token.ThrowIfCancellationRequested();
+            if (start < previousEnd || start > trailer - 8 || Word(start) != 0xFBA || Word(start + 4) != 6)
+                throw new InvalidDataException("Overlapping or invalid animation action location.");
+            var action = timeline.DecodeActionFromSnapshot(row.Type, script, start, token);
+            if (action.EndOffset > trailer || action.AnimationReference is not { Type: 2033, Id: > 0 } clip ||
+                references.GetValueOrDefault(clip) != 1 || action.StoredAliasKeys is not { } keys ||
+                action.StoredAliasKeysOffset is not int at)
+                throw new InvalidDataException("Unqualified animation action or clip reference.");
+            previousEnd = action.EndOffset;
+            if (!targets.TryGetValue(keys.Secondary, out var target))
+                targets.Add(keys.Secondary, target = resolver.Resolve(keys.Secondary));
+            actions.Add(new(start, previousEnd, Hash(action.EncodedAction.Span), clip, keys, at, target));
+        }
+        token.ThrowIfCancellationRequested();
+        return new(identity, row.Id, revision, source, trailer, Hash(script.AsSpan(trailer)), actions.AsReadOnly());
+    }
+
+    private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private sealed class Refusal(Kind kind, string reason) : Exception(reason)
+    {
+        internal Kind Kind { get; } = kind;
+    }
+
+    private sealed class Resolver
+    {
+        private const uint GuidField = 0x4EBF4, Parent = 0xC5D8374, Label = 0x5278BC, Components = 0x76023F3,
+            Attributes = 0x8FD4173, Properties = 0x6CCD6A3, Marker = 0x4F8E898, TypeHash = 0x69ED58,
+            ObjectId = 0x90BADA4, Context = 0xA65ACB4;
+        private readonly CancellationToken token;
+        private readonly ILookup<string, Node> children;
+        private readonly Dictionary<ulong, Node> objects = [];
+        private readonly HashSet<ulong> duplicates = [];
+        private readonly Dictionary<ulong, MovieStoredAddress?> addresses = [];
+        private readonly List<ulong> aliasGroups = [];
+
+        public Resolver(QdPropertyValueDocument doc, CancellationToken token)
+        {
+            this.token = token;
+            var nodes = doc.Nodes.ToDictionary(n => n.NodeId);
+            children = doc.ChildEdges.ToLookup(e => e.ParentNodeId, e => nodes[e.TargetNodeId]);
+            try
+            {
+                var root = nodes[doc.RootNodeId];
+                if (root.Kind != Tag.Object) throw Malformed("Expected a movie object root.");
+                foreach (var obj in Members(Required(root, 0x590BAE3)))
+                {
+                    ulong id = GuidOf(obj);
+                    if (!objects.TryAdd(id, obj)) duplicates.Add(id);
+                    if (Optional(obj, Label) is { Kind: Tag.String, StringIsValidUtf8: true, StringDisplay: "Aliases" } &&
+                        Integer(Required(obj, Parent)) == 0) aliasGroups.Add(id);
+                }
+            }
+            catch (Refusal error) { throw new InvalidDataException(error.Message, error); }
+        }
+
+        public MovieRelativeTarget Resolve(ulong key)
+        {
+            if (key == 0) return new(Kind.Null, "No stored RelativeTo key.");
+            long? aliasOffset = null;
+            MovieAddressReference? primary = null, fallback = null;
+            MovieAddressSlot? slot = null;
+            try
+            {
+                if (aliasGroups.Count == 0 || !objects.TryGetValue(key, out var alias))
+                    throw new Refusal(Kind.MissingAlias, "No matching script-local alias.");
+                if (aliasGroups.Count != 1 || duplicates.Contains(aliasGroups[0]) || duplicates.Contains(key))
+                    throw Ambiguous("Repeated alias group or alias GUID.");
+                if (Integer(Required(alias, Parent)) != aliasGroups[0])
+                    throw new Refusal(Kind.MissingAlias, "Object is outside the script alias group.");
+                aliasOffset = Required(alias, GuidField).ValueExtent!.Offset;
+                var component = Match(Required(alias, Components), 0x93609D3);
+                var attributes = Required(component, Attributes);
+                primary = Reference(attributes, 0x8E0A244);
+                fallback = Reference(attributes, 0xDDDAA74);
+                bool direct = primary.ObjectId is > 0;
+                if (direct && fallback.ObjectId is > 0)
+                    throw Ambiguous("Both primary and fallback references are populated.");
+                var target = direct ? primary : fallback;
+                if (target.ObjectId is not > 0)
+                    throw new Refusal(Kind.MissingTarget, "Both reference slots are unassigned.");
+                slot = direct ? MovieAddressSlot.Primary : MovieAddressSlot.Fallback;
+                if (!GameObjectRegistryReader.ExplicitLocal(target.Context))
+                    throw new Refusal(Kind.NonLocalContext, "Target context is not explicitly local.");
+                ulong id = target.ObjectId.Value;
+                if (duplicates.Contains(id)) throw Ambiguous("Repeated target GUID in root Objects.");
+                if (!addresses.TryGetValue(id, out var address))
+                    addresses.Add(id, address = objects.TryGetValue(id, out var obj) ? Address(obj) : null);
+                if (address is null)
+                    return new(direct ? Kind.DirectObject : Kind.FallbackObject,
+                        "Stored object reference only. No local address transform qualified.", aliasOffset, primary, fallback, slot);
+                return new(Kind.AddressCandidate, null, aliasOffset, primary, fallback, slot, address);
+            }
+            catch (Refusal error) { return new(error.Kind, error.Message, aliasOffset, primary, fallback, slot); }
+        }
+
+        private MovieAddressReference Reference(Node attributes, uint marker)
+        {
+            var attr = Match(attributes, marker, 0x50DC364);
+            var id = Optional(attr, ObjectId);
+            var scope = Optional(attr, Context);
+            ulong? key = id is null ? null : Integer(id);
+            if (key is > 0 && id!.RawValueBytes.Length != 8) throw Malformed("Truncated object ID.");
+            var context = MovieAliasEvidenceReader.ReadContext(scope is null ? [] : [scope], token);
+            if (context.Status == MovieAliasTargetContextStatus.Unavailable && (id != null || scope != null))
+                throw Malformed("Invalid or absent reference context.");
+            if (key is null && scope != null) throw Malformed("Context without object ID.");
+            if (key == 0 && !GameObjectRegistryReader.ExplicitLocal(context))
+                throw Malformed("Unassigned reference has a nonlocal context.");
+            return new(attr.HeaderExtent.Offset, key, id?.ValueExtent?.Offset, context);
+        }
+
+        private MovieStoredAddress? Address(Node obj)
+        {
+            var components = Optional(obj, Components);
+            if (components is null || Find(components, 0x58DD3B3) is not { } address) return null;
+            if (Optional(obj, Context) is { } scope &&
+                !GameObjectRegistryReader.ExplicitLocal(MovieAliasEvidenceReader.ReadContext([scope], token)))
+                throw new Refusal(Kind.NonLocalContext, "Address declares a foreign context.");
+            var transform = Match(Required(address, Properties), 0x859AD0D, 0xFB1FD4D);
+            var attrs = Required(transform, Attributes);
+            var position = Match(attrs, 0x6A0AB2E, 0xAD40314);
+            var rotation = Match(attrs, 0x6A8ABCE, 0x10C1DB3);
+            var scale = Find(attrs, 0x599825, 0xAD40314);
+            return new(GuidOf(obj), Required(obj, GuidField).ValueExtent!.Offset, address.HeaderExtent.Offset,
+                transform.HeaderExtent.Offset, Vector(position, true),
+                new(Number(Required(rotation, 0x4EB74)), Number(Required(rotation, 0x570A98)),
+                    Number(Required(rotation, 0x5962C)), rotation.HeaderExtent.Offset),
+                scale is null ? null : Vector(scale, false));
+        }
+
+        private MovieAddressVector Vector(Node attribute, bool requireXyz)
+        {
+            MovieAddressNumber? Axis(uint hash, bool required) =>
+                (required ? Required(attribute, hash) : Optional(attribute, hash)) is { } node ? Number(node) : null;
+            return new(Axis('X', requireXyz), Axis('Y', requireXyz), Axis('Z', requireXyz), Axis('W', false),
+                attribute.HeaderExtent.Offset);
+        }
+
+        private static MovieAddressNumber Number(Node node)
+        {
+            if (node is not { Kind: Tag.Number, NumericIsFinite: true, NumberEncoding: { } encoding,
+                NumericBits: { } bits, ValueExtent: { } extent }) throw Malformed("Invalid transform scalar.");
+            double value = encoding switch
+            {
+                QdPropertyNumberEncoding.SignedInteger => node.SignedIntegerValue!.Value,
+                QdPropertyNumberEncoding.ScaledInt16Hundredths => node.ScaledIntegerValue!.Value / 100d,
+                QdPropertyNumberEncoding.Float32 => BitConverter.UInt32BitsToSingle((uint)bits),
+                QdPropertyNumberEncoding.Float64 => BitConverter.UInt64BitsToDouble(bits),
+                _ => throw Malformed("Unsupported transform scalar.")
+            };
+            return new(value, encoding, bits, extent.Offset);
+        }
+
+        private ulong GuidOf(Node obj) => Required(obj, GuidField) is
+            { Kind: Tag.SignedInteger, RawValueBytes.Length: 8, NumericBits: > 0 } id
+                ? id.NumericBits.Value : throw Malformed("Missing full-width root object GUID.");
+
+        private static ulong Integer(Node node) => node is { Kind: Tag.SignedInteger, SignedIntegerValue: { } n }
+            ? unchecked((ulong)n) : throw Malformed("Expected integer reference field.");
+
+        private Node Match(Node list, uint marker, uint? type = null) =>
+            Find(list, marker, type) ?? throw Malformed($"Missing descriptor {marker:X8}.");
+
+        private Node? Find(Node list, uint marker, uint? type = null)
+        {
+            Node? found = null;
+            foreach (var obj in Members(list))
+            {
+                if (Integer(Required(obj, Marker)) != marker) continue;
+                if (found != null) throw Ambiguous($"Duplicate descriptor {marker:X8}.");
+                if (type.HasValue && Integer(Required(obj, TypeHash)) != type)
+                    throw Malformed($"Wrong type for descriptor {marker:X8}.");
+                found = obj;
+            }
+            return found;
+        }
+
+        private IEnumerable<Node> Members(Node list)
+        {
+            if (list.Kind != Tag.Array) throw Malformed("Expected typed object array.");
+            foreach (var child in children[list.NodeId])
+            {
+                token.ThrowIfCancellationRequested();
+                if (child.IsAliased) throw Ambiguous("Shared array member.");
+                if (child is not { Kind: Tag.Object, PropertyNameHash: 0 }) throw Malformed("Invalid array member.");
+                yield return child;
+            }
+        }
+
+        private Node Required(Node parent, uint hash) =>
+            Optional(parent, hash) ?? throw Malformed($"Missing field {hash:X8}.");
+
+        private Node? Optional(Node parent, uint hash)
+        {
+            var fields = children[parent.NodeId].Where(n => n.PropertyNameHash == hash).Take(2).ToArray();
+            if (fields.Length > 1 || fields is [{ IsAliased: true }]) throw Ambiguous($"Ambiguous field {hash:X8}.");
+            return fields.FirstOrDefault();
+        }
+
+        private static Refusal Malformed(string reason) => new(Kind.Malformed, reason);
+        private static Refusal Ambiguous(string reason) => new(Kind.Ambiguous, reason);
+    }
+}
