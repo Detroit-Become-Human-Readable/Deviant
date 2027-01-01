@@ -10,7 +10,7 @@ namespace Deviant.Formats.Narrative;
 
 /// <summary>Read explicitly selected animation frames from one immutable 4288 snapshot.
 /// No archive I/O, registry search, invocation or scene-space matrix construction.</summary>
-public static class MovieAddressEvidenceReader
+public static partial class MovieAddressEvidenceReader
 {
     public const int MaximumActions = 2048;
     public const int MaximumTrailerBytes = 2 << 20;
@@ -74,26 +74,31 @@ public static class MovieAddressEvidenceReader
                     resolver.ObjectByGuid(primary.ObjectId.Value) != null)
                     throw new InvalidDataException("Expected a unique external registry reference.");
             }
-            foreach (var item in items)
-            {
-                token.ThrowIfCancellationRequested();
-                if (item.Kind != MovieStoredObjectTargetKind.Fallback ||
-                    resolver.Resolve(item.AliasKey, false) is not { Kind: Kind.FallbackObject, Fallback: { } reference } ||
-                    reference.ObjectId != item.ObjectGuid || reference.ObjectIdOffset != item.AliasTargetOffset ||
-                    reference.Context != item.Context || resolver.ObjectByGuid(item.ObjectGuid) is not { } obj ||
-                    resolver.Required(obj, 0x076023F3) is not { ChildCount: 1 } components ||
-                    resolver.Required(obj, 0x0004EBF4).ValueExtent?.Offset != item.ObjectGuidOffset)
-                    throw new InvalidDataException("Each item needs a unique script-local fallback object.");
-                var instance = resolver.Match(components, 0x08DE9AD5);
-                var catalog = resolver.Match(resolver.Required(instance, 0x08FD4173), 0x098A8317, 0x000106C5);
-                var type = resolver.Required(catalog, 0x5C065);
-                var id = resolver.Required(catalog, 0x4F4);
-                if (Resolver.Integer(type) != 3 || Resolver.Integer(id) != item.CatalogId ||
-                    type.ValueExtent?.Offset != item.CatalogTypeOffset || id.ValueExtent?.Offset != item.CatalogIdOffset)
-                    throw new InvalidDataException("The stored item catalog changed.");
-            }
+            VerifyItems(resolver,items,token);
         }
         catch (Refusal error) { throw new InvalidDataException("Unqualified movie references.", error); }
+    }
+
+    private static void VerifyItems(Resolver resolver, IReadOnlyList<MovieStoredObjectTarget> items, CancellationToken token)
+    {
+        foreach (var item in items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item.Kind != MovieStoredObjectTargetKind.Fallback ||
+                resolver.Resolve(item.AliasKey, false) is not { Kind: Kind.FallbackObject, Fallback: { } reference } ||
+                reference.ObjectId != item.ObjectGuid || reference.ObjectIdOffset != item.AliasTargetOffset ||
+                reference.Context != item.Context || resolver.ObjectByGuid(item.ObjectGuid) is not { } obj ||
+                resolver.Required(obj, 0x076023F3) is not { ChildCount: 1 } components ||
+                resolver.Required(obj, 0x0004EBF4).ValueExtent?.Offset != item.ObjectGuidOffset)
+                throw new InvalidDataException("Each item needs a unique script-local fallback object.");
+            var instance = resolver.Match(components, 0x08DE9AD5);
+            var catalog = resolver.Match(resolver.Required(instance, 0x08FD4173), 0x098A8317, 0x000106C5);
+            var type = resolver.Required(catalog, 0x5C065);
+            var id = resolver.Required(catalog, 0x4F4);
+            if (Resolver.Integer(type) != 3 || Resolver.Integer(id) != item.CatalogId ||
+                type.ValueExtent?.Offset != item.CatalogTypeOffset || id.ValueExtent?.Offset != item.CatalogIdOffset)
+                throw new InvalidDataException("The stored item catalog changed.");
+        }
     }
 
     // A script's alias and object namespaces are shared by multiple kinds of action.
@@ -282,7 +287,7 @@ public static class MovieAddressEvidenceReader
             };
         }
 
-        private bool Only(Node parent, params uint[] allowed) =>
+        internal bool Only(Node parent, params uint[] allowed) =>
             children[parent.NodeId].All(child => !child.IsAliased && allowed.Contains(child.PropertyNameHash));
 
         private MovieAddressVector Vector(Node attribute, bool requireXyz)

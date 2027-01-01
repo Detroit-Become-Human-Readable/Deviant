@@ -98,6 +98,14 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
         viewDescription=new TextBlock{Text=SeparateDescription,TextWrapping=TextWrapping.Wrap};
         head.Children.Add(viewDescription);
+        if(plan.OmittedRoles.Count!=0)
+        {
+            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing the first stored character and matched items.",
+                FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)};
+            head.Children.Add(coverage);
+            string reasons="Omitted · "+string.Join(" · ",plan.OmittedRoles);
+            head.Children.Add(new TextBlock{Text=reasons,ToolTip=reasons,TextTrimming=TextTrimming.CharacterEllipsis});
+        }
         memory=actorModel.MemoryBudget;viewportService=service;
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};

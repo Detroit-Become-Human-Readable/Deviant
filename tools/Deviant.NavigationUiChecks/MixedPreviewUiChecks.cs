@@ -365,6 +365,17 @@ internal static class MixedPreviewUiChecks
             Check(budget.UsedBytes==0,$"{count} items release all render and frame reservations");
         }
 
+        plan=Plan(2) with{OmittedRoles=["first object (unmatched key 0x12345678)","second character (one-character view)"]};
+        await using(var partial=Open())
+        {
+            var choice=new CinematicAnimationLibraryView.CutsceneChoice(plan.Entry,1,2){MixedGroup=plan};
+            Check(choice.DisplayLabel.StartsWith("Partial roles · 3 of 5")&&
+                Descendants(partial).OfType<TextBlock>().Any(t=>t.Text.Contains("Partial roles · 3 of 5"))&&
+                Descendants(partial).OfType<TextBlock>().Any(t=>t.Text.Contains("0x12345678")&&t.Text.Contains("second character")),
+                "partial cast visible in list and preview with specific omitted roles");
+            await partial.InitializeAsync();
+            Check(Published(partial,plan.Start),"partial roles preserve independent preview");
+        }
         var pinType=typeof(CinematicRegistryRoleIndex).GetNestedType("AddressPin",BindingFlags.NonPublic)!;
         var layoutCtor=typeof(CinematicMixedStoredLayout).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var pin=Activator.CreateInstance(pinType,1UL,new DecodedExtent(pair.Entry.Script,0,8),pair.Entry.Script,new SourceExtent("fixture",0,8))!;

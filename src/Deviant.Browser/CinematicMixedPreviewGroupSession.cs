@@ -60,7 +60,7 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
                 proofs.Add(CinematicMixedPreviewSession.RevalidateStoredList(pair,raw,token));
             }
         }
-        var actorRequest=AuthoredCinematicClipRequest.Create(source,index,registry,compatibility,actorRow,true,entry);
+        var actorRequest=AuthoredCinematicClipRequest.CreateMixed(source,index,registry,compatibility,actorRow,entry);
         var owned=new List<IDisposable>();T Own<T>(T value) where T:IDisposable{owned.Add(value);return value;}
         try
         {
@@ -108,7 +108,9 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
                 using(var mid=sampled.SampleAt(plan.Start+(plan.End-plan.Start)*.5,token)){}
                 using(var last=sampled.SampleAt(Math.BitDecrement(plan.End),token)){}
                 token.ThrowIfCancellationRequested();
-                var pin=actorRow.RelativeRole?.NestedKey.Key is ulong guid?registry.FindMixedAddress(guid):null;
+                var pin=actorRow.LocalCharacter is {} local?
+                    new CinematicRegistryRoleIndex.AddressPin(local.Address.ObjectGuid,new(entry.Script,local.Address.GuidOffset,8),null,extents[0]):
+                    actorRow.RelativeRole?.NestedKey.Key is ulong guid?registry.FindMixedAddress(guid):null;
                 return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled,
                     new(source,pin,actor,rigidSources,budget));
             }

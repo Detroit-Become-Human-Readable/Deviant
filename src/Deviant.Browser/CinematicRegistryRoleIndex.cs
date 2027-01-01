@@ -19,7 +19,9 @@ public sealed record CinematicRegistryRoleEvidence(MovieScriptRoleIdentity Role,
     GameObjectRegistryCatalog? StoredCharacterCatalog,string? ChildPath,bool UsedNegativeMarkerCoverage,CinematicCharacterCatalogMetadata? Model)
 {
     public CinematicAuthoredPathResult AuthoredPath {get;init;}=new(CinematicAuthoredPathStatus.Absent);
-    public bool HasStoredCharacterCatalog=>Status==GameObjectRegistryStatus.Unique&&StoredCharacterCatalog is not null;
+    internal MovieLocalCharacter? LocalCharacter {get;init;}
+    internal CinematicCharacterCatalogMetadata? LocalModel {get;init;}
+    public bool HasStoredCharacterCatalog=>(Status==GameObjectRegistryStatus.Unique||LocalCharacter!=null)&&StoredCharacterCatalog is not null;
     public bool CharacterModelIdentityVerified=>false; // authored catalog, not actual runtime performer or deformation.
 }
 
@@ -44,8 +46,20 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
             !row.ClipFrame.Qualified||row.Clip is null||row.TrailerSha256 is null)return null;
         return byRole.TryGetValue(new(row.Script,row.Keys.Primary),out var value)&&value.ScriptHash==row.ScriptSha256&&value.TrailerHash==row.TrailerSha256?value:null;
     }
+    // Opt-in mixed views only. ForAction and the registry role census stay registry-only.
+    internal CinematicRegistryRoleEvidence? ForMixedAction(CinematicActionReference row)
+    {
+        var role=ForAction(row);
+        if(row.LocalCharacter is not {} local)return role;
+        if(role is not {Group:null,Collection:null,StoredCharacterCatalog:null,Model:null,LocalModel:{} model}||
+            local.AliasKey!=row.Keys.Primary||local.AddressAlias!=row.Keys.Secondary||local.GuidExtent.Container!=row.Script||
+            local.Catalog.CatalogId!=model.CatalogId)return null;
+        return role with{DeclarationLabel=local.Label,ObjectGuid=local.ObjectGuid,GuidExtent=local.GuidExtent,
+            LocalCharacter=local,StoredCharacterCatalog=local.Catalog,Model=model};
+    }
+
     // Retain only exact declaration locators for mixed items, never the whole registry.
-    internal sealed record AddressPin(ulong Guid,DecodedExtent Declaration,ResourceIdentity Collection,SourceExtent Source);
+    internal sealed record AddressPin(ulong Guid,DecodedExtent Declaration,ResourceIdentity? Collection,SourceExtent Source);
     private readonly Dictionary<ulong,AddressPin> mixedAddresses=new();
     private AssetMemoryBudget.Reservation? addressMemory;
     internal AddressPin? FindMixedAddress(ulong guid)
@@ -116,6 +130,25 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
                 }
                 results.Add(group.Key,new(group.Key,first.ScriptSha256,first.TrailerSha256!,group.Count(),resolution.Status,decl?.StoredLabel,decl?.Guid,
                     resolution.Group?.Identity,resolution.Collection?.Identity,decl?.GuidExtent,decl?.CharacterCatalog,decl?.ChildPath?.StoredPath,resolution.UsedNegativeMarkerCoverage,model));
+            }
+            // Reuse the same type 3 -> type 29 -> exact directory proof. This optional
+            // pass cannot replace a registered role, displace required catalogs or expand the cap.
+            foreach(var group in groups)
+            {
+                token.ThrowIfCancellationRequested();
+                var actor=group.Select(a=>a.LocalCharacter).FirstOrDefault(a=>a!=null);
+                if(actor==null||!results.TryGetValue(group.Key,out var existing)||existing.Group!=null||
+                    group.Any(a=>a.LocalCharacter is {} other&&(other.Catalog!=actor.Catalog||other.ObjectGuid!=actor.ObjectGuid)))continue;
+                uint catalogId=actor.Catalog.CatalogId;
+                if(!models.TryGetValue(catalogId,out var model))
+                {
+                    if(models.Count>=MaximumCatalogs)continue;
+                    try{model=await ReadModelAsync(catalogId).ConfigureAwait(false);}
+                    catch(ArchiveException error)when(error.Code=="AssetMemoryLimit"){break;}
+                    catch(InvalidDataException error)when(error.Message.Contains("census",StringComparison.OrdinalIgnoreCase)){break;}
+                    models.Add(catalogId,model);
+                }
+                results[group.Key]=existing with{LocalModel=model};
             }
             // Required model metadata is fully admitted first. Optional typed path retention
             // cannot consume the budget needed by a later required model read. This is only

@@ -16,6 +16,8 @@ if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseCheck
 if(args is [var mixedSource,"--mixed-corpus"]){await MixedCorpusChecks.RunAsync(mixedSource);return;}
 if(args is [var placementSource,"--mixed-placement"]){MixedPlacementChecks.Run(placementSource);return;}
 if(args is [var referenceSource,"--orchard-reference"]){OrchardReferenceChecks.Run(referenceSource);return;}
+if(args is ["--mixed-linked"]){MixedLinkedChecks.Test();return;}
+if(args is [var linkedSource,"--mixed-linked"]){MixedLinkedChecks.Run(linkedSource);return;}
 if(args is [var archive,"--compatibility-corpus"]){await CompatibilityCorpusChecks.RunAsync(archive);return;}
 if(args.Contains("--segment-preview")){await RunSegmentProofAsync(args[0]);return;}
 if(args.Length==3&&args[1]=="--kara-order-corrected"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels,true);return;}

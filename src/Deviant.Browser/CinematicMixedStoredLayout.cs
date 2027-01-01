@@ -15,13 +15,14 @@ public sealed class CinematicMixedStoredLayout
     public Matrix4x4 ActorFromInPlace {get;}
     public IReadOnlyList<Matrix4x4> ItemOwners {get;}
     public double TimelineSeconds {get;}
-    public ResourceIdentity Group {get;}
-    public ResourceIdentity Collection {get;}
+    public ResourceIdentity AddressSource {get;}
+    public ResourceIdentity? Group=>Collection==null?null:AddressSource;
+    public ResourceIdentity? Collection {get;}
 
     internal CinematicMixedStoredLayout(CinematicRegistryRoleIndex.AddressPin pin,Matrix4x4 address,
         Matrix4x4 actor,Matrix4x4[] itemOwners,double timeline)
     {
-        AddressId=pin.Guid;Group=pin.Declaration.Container;Collection=pin.Collection;Address=address;
+        AddressId=pin.Guid;AddressSource=pin.Declaration.Container;Collection=pin.Collection;Address=address;
         ActorFromInPlace=actor;ItemOwners=Array.AsReadOnly(itemOwners);TimelineSeconds=timeline;
     }
 
@@ -94,17 +95,20 @@ public sealed partial class CinematicMixedPreviewGroupSession
     {
         var entry=Plan.Entry;var source=placement.Source;var budget=placement.Budget;
         var role=Plan.Actor.ExactRow!;
-        if(role.PrimaryRole is not {} actor||actor.NestedKey.Key!=Plan.ActorBinding.ObjectGuid||
-            role.RelativeRole is not {} relative||relative.Key!=role.Keys.Secondary||relative.NestedKey.Key!=pin.Guid||
+        var local=role.LocalCharacter;
+        if(role.PrimaryRole is not {} actor||role.RelativeRole is not {} relative||relative.Key!=role.Keys.Secondary||
+            (local==null?(actor.NestedKey.Key!=Plan.ActorBinding.ObjectGuid||relative.NestedKey.Key!=pin.Guid||pin.Collection==null):
+                local.ObjectGuid!=Plan.ActorBinding.ObjectGuid||local.Address.ObjectGuid!=pin.Guid||pin.Collection!=null||
+                pin.Declaration.Container!=entry.Script||pin.Declaration.Offset!=local.Address.GuidOffset)||
             pin.Guid==Plan.ActorBinding.ObjectGuid||Plan.Items.Any(i=>i.Item.ExactRow!.RelativeRole!=relative||
                 i.ItemLink.Target.ObjectGuid==pin.Guid))
             throw new InvalidDataException("The common registry reference is missing or conflicting.");
         var script=source.RequireRecord(entry.Script.Ordinal);
         var group=source.RequireRecord(pin.Declaration.Container.Ordinal);
         if(script.Type!=4288||script.StoredSize is <29 or >MovieTimelineReader.MaximumBulkInputBytes||
-            group.Type!=19000||group.StoredSize is <27 or >GameObjectRegistryReader.MaximumGroupBytes||
+            local==null&&(group.Type!=19000||group.StoredSize is <27 or >GameObjectRegistryReader.MaximumGroupBytes)||
             group.VolumeName!=pin.Source.RelativeSource||group.Offset!=pin.Source.Offset||group.StoredSize!=pin.Source.Length||
-            pin.Declaration.Container.IndexContentId!=entry.Revision.IndexContentId||pin.Collection.IndexContentId!=entry.Revision.IndexContentId)
+            pin.Declaration.Container.IndexContentId!=entry.Revision.IndexContentId||pin.Collection is {} collection&&collection.IndexContentId!=entry.Revision.IndexContentId)
             throw new InvalidDataException("The registry address source is unavailable.");
         using var lease=ArchiveSourceSession.Acquire(source,budget.Reserve);
         var resolver=new ArchiveResourceResolver(source);
@@ -112,9 +116,18 @@ public sealed partial class CinematicMixedPreviewGroupSession
             "mixed stored address action proof"))
         {
             var bytes=await resolver.ReadAsync(entry.Script,0,(int)script.StoredSize,token).ConfigureAwait(false);
-            MovieAddressEvidenceReader.VerifyExternalReferences(bytes,script,entry.Script,entry.Revision,
-                new(script.VolumeName,script.Offset,script.StoredSize,entry.ScriptSha256),[actor,relative],
-                Plan.Items.Select(i=>i.ItemLink.Target).ToArray(),token);
+            var items=Plan.Items.Select(i=>i.ItemLink.Target).ToArray();
+            var extent=new SourceExtent(script.VolumeName,script.Offset,script.StoredSize,entry.ScriptSha256);
+            if(local==null)MovieAddressEvidenceReader.VerifyExternalReferences(bytes,script,entry.Script,entry.Revision,
+                extent,[actor,relative],items,token);
+            else
+            {
+                var key=(role.Keys.Primary,role.Keys.Secondary);
+                var confirmed=MovieAddressEvidenceReader.ReadLocalCharacters(bytes,script,entry.Script,entry.Revision,
+                    extent,[key],items,token);
+                if(!confirmed.TryGetValue(key,out var current)||current!=local)
+                    throw new ArchiveException("SourceChanged","Stored local character or address changed.");
+            }
             var doc=new MovieTimelineReader().DecodePrefix(4288,bytes,entry.ListStart,entry.ListEnd,token);
             if(!doc.Complete||doc.ListEnd!=entry.ListEnd||doc.ListSha256!=entry.ListSha256)
                 throw new InvalidDataException("The stored list changed.");
@@ -130,6 +143,11 @@ public sealed partial class CinematicMixedPreviewGroupSession
                     !CinematicMixedStoredLayout.Supported(action.AnimationPlaybackProfile))
                     throw new InvalidDataException("Shared view requires plain relative offsets without blends, masks, parents or timing edits.");
             }
+        }
+        if(local!=null)
+        {
+            lease.Session.EnsureCurrent();
+            return CinematicRigLayout.StandaloneAddress(local.Address);
         }
         using var scratch=budget.Reserve(checked(group.StoredSize*2+GameObjectRegistryReader.MaximumGroupDecodeBytes),
             "mixed stored registry address");

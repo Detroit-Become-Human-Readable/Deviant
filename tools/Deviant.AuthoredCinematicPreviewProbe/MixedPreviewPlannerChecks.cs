@@ -37,6 +37,9 @@ internal static class MixedPreviewPlannerChecks
             new(Revision,Script,Hash,100000,Hash,90,99999,Hash,"fixture",rows.Length,rows.Length,true,rows.Length,
                 rows.Select(r=>r.ExactRow!).ToArray()){Activity=new(0,10,rows)};
         CinematicMixedPreviewPlan? Find(CinematicCutsceneEntry entry)=>CinematicMixedPreviewPlanner.TryPlan(entry,Bind);
+        Check(typeof(CinematicActionReference).GetProperty("LocalCharacter")!=null&&
+            typeof(CinematicMixedPreviewGroupPlan).GetProperty("OmittedRoles")!=null,
+            "script-local character declarations and explicit partial group coverage");
         var actor=Clock(0,11,1,4);
         var rigid=Clock(1,22,2,5,item);
         var entry=Entry(actor,rigid);
@@ -133,6 +136,42 @@ internal static class MixedPreviewPlannerChecks
         var second=Clock(2,33,1,4,item with{Target=extraTarget});
         var third=Clock(3,44,2.5,4,item with{Target=thirdTarget});
         CinematicMixedPreviewGroupPlan? Group(CinematicCutsceneEntry e)=>CinematicMixedPreviewPlanner.TryPlanGroup(e,Bind);
+        var reference=new MovieAliasEntry(77,"address",1203);
+        MovieAddressNumber Scalar(double value)=>new(value,QdPropertyNumberEncoding.Float32,0,42);
+        var anchor=new MovieStoredAddress(505,1100,1140,1170,new(Scalar(1),Scalar(2),Scalar(3),Scalar(1),1180),
+            new(Scalar(0),Scalar(0),Scalar(0),1220),new(null,null,null,null,1260)){LiteralTransformOnly=true};
+        var local=new MovieLocalCharacter(11,77,101,"first",new(Script,510,8),new(350,101,390,target.Context),
+            new(5,new(Script,680,1),new(Script,688,2)),anchor);
+        CinematicCutsceneActionClock LocalClock(CinematicCutsceneActionClock c,MovieLocalCharacter? character=null)=>
+            c with{Start=1,End=4,ExactRow=c.ExactRow! with{Keys=new(c.RoleKey,77),PlainStoredOffset=true,RelativeRole=reference,
+                LocalCharacter=character,StoredItems=c.ExactRow.StoredItems.Select(i=>i with{
+                    Target=i.Target with{Kind=MovieStoredObjectTargetKind.Fallback}}).ToArray()}};
+        var primary=LocalClock(actor,local);
+        var alternate=LocalClock(Clock(2,33,1,4),local with{AliasKey=33,ObjectGuid=303,Label="second"});
+        var absent=LocalClock(Clock(1,22,1,4,item with{Tracks=new(Hash,3,[0,7,8],"missing"),MatchingTrackNodes=[]}));
+        var visible=LocalClock(third);
+        CinematicOverlapCensus.Binding? MixedBind(CinematicActionReference row)=>row.LocalCharacter is {} a?
+            actorBinding with{ObjectGuid=a.ObjectGuid}:null;
+        CinematicMixedPreviewGroupPlan? LocalPlan(params CinematicCutsceneActionClock[] clocks)=>
+            CinematicMixedPreviewPlanner.TryPlanGroup(Entry(clocks),MixedBind);
+        var subset=LocalPlan(alternate,visible,absent,primary);
+        Check(subset is {Items.Count:1,Actor.ActionIndex:0,OmittedRoles.Count:2}&&subset.Items[0].Item==visible&&
+            subset.OmittedRoles[0].Contains("00000008")&&subset.OmittedRoles[1].Contains("second"),
+            "partial fallback view selects the first stored action and explains the other actor and missing key");
+        Check(CinematicMixedPreviewPlanner.TryPlan(Entry(primary,visible,absent,alternate),MixedBind)==null&&
+            LocalPlan(primary,absent)==null,"no implicit legacy subset and no preview without a matched prop");
+        Check(LocalPlan(primary,visible,alternate with{ExactRow=alternate.ExactRow! with{
+            LocalCharacter=alternate.ExactRow.LocalCharacter! with{Address=anchor with{ObjectGuid=77}}}})==null&&
+            LocalPlan(primary,visible with{Start=1.5})==null&&
+            LocalPlan(primary,visible with{ExactRow=visible.ExactRow! with{PlainStoredOffset=false}})==null&&
+            LocalPlan(primary,visible with{ExactRow=visible.ExactRow! with{RelativeRole=null}})==null,
+            "different address, timing, altered offset profile or missing alias cannot be omitted");
+        var stale=absent.ExactRow!.StoredItems.Single();
+        Check(LocalPlan(primary,visible,absent with{ExactRow=absent.ExactRow with{StoredItems=[stale with{
+            Model=model with{CatalogSha256=null}}]}})==null&&
+            LocalPlan(primary,visible,absent with{ExactRow=absent.ExactRow with{StoredItems=[stale with{
+                Tracks=new(Hash,3,[0u,7u,7u],"duplicate")}]}})==null,
+            "partial admission cannot hide stale or duplicate item proofs");
         var two=Group(Entry(actor,rigid,second));
         Check(two is {Start:2,End:4,Items.Count:2}&&two.Items.Select(p=>p.Item.ActionIndex).SequenceEqual([1,2]),
             "explicit group retains two unique rigid roles instead of selecting the first");

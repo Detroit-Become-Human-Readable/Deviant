@@ -15,7 +15,7 @@ public static class CinematicMixedPreviewCensus
 
     public static Result Scan(IReadOnlyList<CinematicCutsceneEntry> entries,CinematicRegistryRoleIndex registry,
         CinematicRigCompatibilityIndex compatibility,AssetMemoryBudget memory,CancellationToken token=default,bool includeGroups=false)=>
-        Scan(entries,row=>CinematicOverlapCensus.FromRetained(row,registry,compatibility),memory,token,
+        Scan(entries,row=>includeGroups?CinematicMixedPreviewPlanner.BindMixed(row,registry,compatibility):CinematicOverlapCensus.FromRetained(row,registry,compatibility),memory,token,
             eligible:e=>e.Revision==registry.Revision&&e.Revision==compatibility.Revision,includeGroups:includeGroups);
 
     public static Result Scan(IReadOnlyList<CinematicCutsceneEntry> entries,

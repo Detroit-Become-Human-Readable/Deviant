@@ -16,7 +16,7 @@ public partial class CinematicAnimationLibraryView
     {
         public bool ShowCameraTracks {get;init;}
         public CinematicMixedPreviewGroupPlan? MixedGroup {get;init;}
-        public string MixedLabel=>MixedGroup is {} group?$"{SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character")} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{(Versions>1?$" v{Version}":"")}":"";
+        public string MixedLabel=>MixedGroup is {} group?(group.OmittedRoles.Count>0?group.CoverageLabel+" | ":"")+$"{SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character")} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{(Versions>1?$" v{Version}":"")}":"";
         public string CameraLabel=>ShowCameraTracks&&Entry.CameraTracks is {ObservedActions:>0} c?$" | {c.ObservedActions:N0} camera {(c.ObservedActions==1?"action":"actions")}{(c.Complete?"":" (partial census)") }":"";
         public string DisplayLabel=>MixedGroup is not null?MixedLabel+CameraLabel:$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
     }
@@ -308,7 +308,7 @@ public partial class CinematicAnimationLibraryView
                 {
                     try
                     {
-                        var held=memory.Reserve(checked(4096L+term.Length*2L+alphabetic.Length*16L+sorted.Length*1024L),"cutscene mixed candidate ranking");
+                        var held=memory.Reserve(checked(4096L+term.Length*2L+alphabetic.Length*16L+sorted.Length*1024L+mixedResult.GroupPlans.Sum(g=>g.OmittedRoles.Count*384L)),"cutscene mixed candidate ranking");
                         mixedRankCache=new(index,mixedRegistry,mixedCompatibility,memory,term,cameraOnly,alphabetic,mixedResult,held);
                     }
                     catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){}
@@ -391,7 +391,8 @@ public partial class CinematicAnimationLibraryView
             cutsceneActionPage=matched.Skip(cutsceneActionPageIndex*CutscenePageSize).Take(CutscenePageSize).ToArray();
             cutsceneActionLease=memory.Reserve(checked(4096L+cutsceneActionPage.Length*512L),"cutscene stored animation page");
             bool old=updating;updating=true;try{Animations.ItemsSource=cutsceneActionPage;}finally{updating=old;}
-            AnimationCount.Text=$"{e.QualifiedActions}/{e.DeclaredActions} stored actions ({(e.Complete?"complete":"partial; remaining actions unknown")}). {e.ExactIndexedAnimations.Count:N0}/{e.QualifiedAnimationActions:N0} animations linked."+
+            AnimationCount.Text=(choice.MixedGroup is {OmittedRoles.Count:>0} partial?partial.CoverageLabel+" in the mixed preview. ":"")+
+                $"{e.QualifiedActions}/{e.DeclaredActions} stored actions ({(e.Complete?"complete":"partial; remaining actions unknown")}). {e.ExactIndexedAnimations.Count:N0}/{e.QualifiedAnimationActions:N0} animations linked."+
                 (e.UnmatchedAnimationActions>0?$" {e.UnmatchedAnimationActions:N0} animation references unavailable.":"")+(matched.Length==0?" No matching animations.":$" {matched.Length:N0} {(matched.Length==1?"match":"matches")}. ");
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneActions(true);AnimationCount.Text="Cutscene action search exceeds spare memory.";}

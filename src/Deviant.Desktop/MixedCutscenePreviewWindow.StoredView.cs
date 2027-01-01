@@ -74,7 +74,7 @@ public sealed partial class MixedCutscenePreviewWindow
             var layout=await Task.Run(()=>provider(frame,token),token);
             token.ThrowIfCancellationRequested();
             if(layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=items.Length||
-                layout.Group.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId)
+                layout.AddressSource.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId)
                 throw new InvalidOperationException("Stored view source changed.");
             var actor=frame.ActorPose.Primitives.Values;
             long vertices=actor.Sum(p=>(long)p.Positions.Count);

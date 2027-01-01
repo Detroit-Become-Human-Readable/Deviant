@@ -44,6 +44,13 @@ public sealed class CinematicRigCompatibilityIndex:IDisposable
         if(registry.Revision!=Revision||action.Clip is not {} clip||registry.ForAction(action)?.Model is not {HasUniqueRigDirectoryCandidate:true,Catalog:{} catalog,Container:{} container} model)return null;
         return results.GetValueOrDefault(new(clip,catalog,container,model.SkeletonIds[0]));
     }
+    internal CinematicRigCompatibility? ForMixedAction(CinematicActionReference action,CinematicRegistryRoleIndex registry)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        if(registry.Revision!=Revision||action.Clip is not {} clip||registry.ForMixedAction(action)?.Model is not
+            {HasUniqueRigDirectoryCandidate:true,Catalog:{} catalog,Container:{} container} model)return null;
+        return results.GetValueOrDefault(new(clip,catalog,container,model.SkeletonIds[0]));
+    }
     public static CinematicRigCompatibility Compare(CinematicRigPairIdentity pair,int actions,AnimationPrimaryTrackKeys clip,CinematicRigKeyMetadata rig)
     {
         if(clip.Identity!=pair.Clip||clip.Identity.MemberPath is not null||pair.Container.MemberPath is not null||pair.Catalog.MemberPath is not null||pair.Catalog.IndexContentId!=clip.Revision.IndexContentId||pair.Container.IndexContentId!=clip.Revision.IndexContentId||!NativeMember(rig.Skeleton,pair.Container,2013,pair.RigId)||!NativeMember(rig.NodeArray,pair.Container,2138,pair.RigId)||clip.Revision!=rig.Revision||clip.PrimaryTableExtent.Container!=pair.Clip||clip.PrimaryTableExtent.Length!=clip.Keys.Count*8L||rig.SkeletonExtent.Container!=pair.Container||rig.NodeArrayExtent.Container!=pair.Container)
@@ -67,12 +74,13 @@ public sealed class CinematicRigCompatibilityIndex:IDisposable
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         if(registry.Revision!=cinematic.Revision||maximumPairs is <1 or >MaximumPairs)throw new InvalidDataException("Invalid compatibility scope.");
         using var scratch=budget.Reserve(checked(16L*1024*1024+cinematic.Rows.Count*64L),"cinematic compatibility pair scope");
-        var pairs=new Dictionary<CinematicRigPairIdentity,(CinematicCharacterCatalogMetadata Model,int Uses)>();
+        var pairs=new Dictionary<CinematicRigPairIdentity,(CinematicCharacterCatalogMetadata Model,int Uses,bool LocalOnly)>();
         foreach(var action in cinematic.Rows)
         {
-            token.ThrowIfCancellationRequested();if(action.Clip is not {} clip||registry.ForAction(action)?.Model is not {HasUniqueRigDirectoryCandidate:true,Catalog:{} catalog,Container:{} container} model)continue;
+            token.ThrowIfCancellationRequested();if(action.Clip is not {} clip||registry.ForMixedAction(action)?.Model is not {HasUniqueRigDirectoryCandidate:true,Catalog:{} catalog,Container:{} container} model)continue;
             var key=new CinematicRigPairIdentity(clip,catalog,container,model.SkeletonIds[0]);
-            if(pairs.TryGetValue(key,out var old))pairs[key]=(old.Model,old.Uses+1);else pairs.Add(key,(model,1));
+            if(pairs.TryGetValue(key,out var old))pairs[key]=(old.Model,old.Uses+1,old.LocalOnly&&action.LocalCharacter!=null);
+            else pairs.Add(key,(model,1,action.LocalCharacter!=null));
             if(pairs.Count>MaximumPairs)throw new InvalidDataException("Cinematic compatibility pair bound.");
         }
         using var pinned=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(source);
@@ -86,7 +94,7 @@ public sealed class CinematicRigCompatibilityIndex:IDisposable
         var externalRetained=new List<AssetMemoryBudget.Reservation>();
         try
         {
-            foreach(var (pair,info) in pairs.OrderBy(x=>x.Key.Container.Ordinal).ThenBy(x=>x.Key.Clip.Ordinal))
+            foreach(var (pair,info) in pairs.OrderBy(x=>x.Value.LocalOnly).ThenBy(x=>x.Key.Container.Ordinal).ThenBy(x=>x.Key.Clip.Ordinal))
             {
                 token.ThrowIfCancellationRequested();if(results.Count>=maximumPairs){limit="Explicit pair sample cap reached.";break;}
                 if(watch.Elapsed>TimeSpan.FromMinutes(5)){limit="Cinematic compatibility time cap reached.";break;}

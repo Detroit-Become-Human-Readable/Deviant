@@ -116,6 +116,36 @@ internal static partial class MovieAddressChecks
                 Descriptor(0x599825,0xAD40314,scale));
             return Record(Target,0,"address",Obj(Id(0x4F8E898,0x58DD3B3),List(0x6CCD6A3,Descriptor(0x859AD0D,0xFB1FD4D,attrs))));
         }
+        // Separate exact script-local declarations. The same object label is never
+        // sufficient to qualify the component type, catalog pair or alias slot.
+        const ulong character=0xFE01020304050607,role=0xFA01020304050607;
+        byte[] Cast(uint marker=0x02DCBF62,uint modelType=3,uint catalog=77,ulong folder=101,
+            bool conflicting=false,bool duplicate=false,string context="",float w=1)
+        {
+            var actor=Record(character,folder,"anything",Obj(Id(0x4F8E898,marker),List(0x8FD4173,
+                Descriptor(0x098A8317,0x106C5,Id(0x5C065,modelType),Id(0x4F4,catalog)))));
+            var position=Descriptor(0x6A0AB2E,0xAD40314,Number('X',1),Number('Y',2),Number('Z',3),Number('W',w));
+            var angles=Descriptor(0x6A8ABCE,0x10C1DB3,Number(0x4EB74,0),Number(0x570A98,0),Number(0x5962C,1));
+            var address=Record(Target,102,"other",Obj(Id(0x4F8E898,0x58DD3B3),List(0x6CCD6A3,
+                Descriptor(0x859AD0D,0xFB1FD4D,List(0x8FD4173,position,angles,Descriptor(0x599825,0xAD40314))))));
+            var alias=Alias(conflicting?Slot(Primary,22):Slot(Primary),Slot(Fallback,character,context),role);
+            var body=Fixture(address:address,extras:[Record(101,0,"Characters"),Record(102,0,"Addresses"),
+                actor,alias,..(duplicate?new[]{actor}:System.Array.Empty<byte[]>())]);
+            return [.. "COM_CONT"u8,..U(6),..U(22),..U(2),..U(2033),..U(42),0,..U(3),..U(77),0,..body[29..]];
+        }
+        MovieLocalCharacter? Local(byte[] raw,string? hash=null)=>MovieAddressEvidenceReader.ReadLocalCharacters(
+            raw,new(9,4288,1,10,0,0,raw.Length,0,"test.dat"),identity,revision,
+            new("test.dat",0,raw.Length,hash??Hash(raw)),[(role,Key)],[]).GetValueOrDefault((role,Key));
+        var local=Local(Cast());
+        check(local is {ObjectGuid:character,AliasKey:role,Catalog.CatalogId:77,Address.ObjectGuid:Target}&&
+            local.GuidExtent.Container==identity&&local.Catalog.IdExtent.Container==identity,
+            "typed local character fallback preserves catalog, address and declaration extents");
+        check(Local(Cast(marker:0x08DE9AD5))==null&&Local(Cast(modelType:29))==null&&Local(Cast(catalog:78))==null,
+            "script item, wrong catalog type and missing outer catalog cannot impersonate a character");
+        check(Local(Cast(folder:102))==null&&Local(Cast(context:"foreign"))==null&&Local(Cast(conflicting:true))==null&&
+            Local(Cast(w:0))==null,"foreign folder/context, overlapping alias slots and zero-W address stay unqualified");
+        check(Local(Cast(duplicate:true))==null,"duplicate local character GUID stays unqualified");
+        Reject(()=>Local(Cast(),new string('f',64)),"stale local cast source");
         var stored=Registry(Standalone());
         var extent=new SourceExtent("test.dat",2048,stored.Length,Hash(stored));
         var declaration=GameObjectRegistryReader.ReadGroup(stored,identity,revision,11,extent).Objects.Single().GuidExtent;

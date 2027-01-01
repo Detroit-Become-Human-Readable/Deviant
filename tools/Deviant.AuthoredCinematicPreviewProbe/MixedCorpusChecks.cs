@@ -46,7 +46,7 @@ internal static class MixedCorpusChecks
         foreach(var frame in new[]{first,later,predecessor,reverse})
         {
             var layout=await group.GetStoredLayoutAsync(frame,token);
-            if(layout.AddressId!=(w01?0x6183687B2FB6C32CUL:0xA03E9737DE5DBC9AUL)||layout.Group.Ordinal!=802||
+            if(layout.AddressId!=(w01?0x6183687B2FB6C32CUL:0xA03E9737DE5DBC9AUL)||layout.Group?.Ordinal!=802||
                 layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=3||
                 !(Vector3.Distance(actor,layout.ActorFromInPlace.Translation)<.0001f)||
                 layout.ActorFromInPlace!=start.ActorFromInPlace||!layout.ItemOwners.SequenceEqual(start.ItemOwners))
@@ -255,8 +255,29 @@ internal static class MixedCorpusChecks
             if(opened==0)throw new InvalidDataException("No real mixed actor/item source pair qualified.");
 
             int groupOpened=0;
+            var localEntries=rows.Where(e=>e.Script.Ordinal==262345&&e.ListStart==411||e.Script.Ordinal==262412&&e.ListStart==438).ToArray();
+            if(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")
+            {
+                foreach(var e in localEntries)
+                {
+                    var selection=CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token);
+                    Console.WriteLine($"LOCAL PLAN {e.Script.Ordinal} complete={e.Complete} actors={e.ExactIndexedAnimations.Count(a=>a.LocalCharacter!=null)} items={selection?.Items.Count} omissions={string.Join(", ",selection?.OmittedRoles??[])}");
+                    foreach(var a in e.ExactIndexedAnimations)
+                    {
+                        var pair=compatibility.Results.FirstOrDefault(v=>v.Pair.Clip==a.Clip);
+                        Console.WriteLine($"LOCAL ROW {a.RawClip.Id} declared={a.LocalCharacter?.Catalog.CatalogId} strict={a.PlainStoredOffset} key={pair?.Status} missing={pair?.MissingKeys} item={a.StoredItems.Count(NativeRigidItemAnimationSession.CanAttempt)}");
+                    }
+                }
+                var census=CinematicMixedPreviewCensus.Scan(localEntries,registry,compatibility,budget,token,includeGroups:true);
+                if(localEntries.Length!=2||census.GroupPlans.Count!=2||
+                    census.GroupPlans.Any(p=>p.Items.Count!=2||p.OmittedRoles.Count!=2||!p.OmittedRoles.Any(s=>s.Contains("6E638B19"))))
+                    throw new InvalidDataException("Missing bounded local fallback groups or omitted roles.");
+                foreach(var e in rows.Where(e=>e.Script.Ordinal==262966||e.Script.Ordinal==240469&&e.ListStart==9768))
+                    if(CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token)!=null)
+                        throw new InvalidDataException("Zero-W address or absolute laptop must remain refused.");
+            }
             var selectedGroups=groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:>1}).Take(4)
-                .Concat(groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:1}).Take(1)).ToArray();
+                .Concat(groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:1}).Take(1)).Concat(localEntries).ToArray();
             foreach(var entry in selectedGroups)
             {
                 long before=budget.UsedBytes;
@@ -274,6 +295,40 @@ internal static class MixedCorpusChecks
                     using var predecessor=group.SampleAt(Math.BitDecrement(plan.End),ct);
                     using var reverse=group.SampleAt(plan.Start,ct);
                     await VerifyStoredAsync(group,first,later,predecessor,reverse,ct);
+                    if(plan.Actor.ExactRow!.LocalCharacter is {} local)
+                    {
+                        bool one=entry.Script.Ordinal==262345;
+                        if(local.Catalog.CatalogId!=150||plan.ActorBinding.Skeleton.MemberPath?.EndsWith("/2013/32")!=true||
+                            plan.ActorBinding.NodeArray.MemberPath?.EndsWith("/2138/32")!=true||
+                            !plan.Items.Select(i=>i.Item.ExactRow!.RawClip.Id).SequenceEqual(new uint[]{22516,23217}))
+                            throw new InvalidDataException("Local cast changed.");
+                        var startPose=await group.GetStoredLayoutAsync(first,ct);
+                        var mid=await group.GetStoredLayoutAsync(later,ct);
+                        var last=await group.GetStoredLayoutAsync(predecessor,ct);
+                        var back=await group.GetStoredLayoutAsync(reverse,ct);
+                        Vector3[] expected=one?[new(-13.24834f,.115577f,24.89691f),new(-13.23466f,.954332f,25.18820f),new(-13.24835f,.988390f,24.89691f)]:
+                            [new(-26.25595f,.111257f,17.34992f),new(-26.51308f,.950035f,17.48734f),new(-26.25588f,.984069f,17.34990f)];
+                        var origins=startPose.ItemOwners.Prepend(startPose.ActorFromInPlace).Select(m=>m.Translation).ToArray();
+                        if(origins.Length!=3||origins.Zip(expected).Any(p=>!(Vector3.Distance(p.First,p.Second)<.0001f))||
+                            startPose.AddressId!=(one?0x4AE46D34BE7AFD4DUL:0x8B1A1975F0F40653UL)||startPose.AddressSource!=entry.Script||
+                            startPose.Group!=null||startPose.Collection!=null||mid.ActorFromInPlace==startPose.ActorFromInPlace||
+                            startPose.ActorFromInPlace!=back.ActorFromInPlace||!startPose.ItemOwners.SequenceEqual(back.ItemOwners)||
+                            startPose.ItemOwners.Zip(mid.ItemOwners).Any(p=>p.First==p.Second)||last.TimelineSeconds!=predecessor.TimelineSeconds)
+                            throw new InvalidDataException("Local stored owner, provenance or reverse seek failed.");
+                        for(int i=0;i<2;i++)
+                        {
+                            var frame=first.Items[i];var other=later.Items[i];
+                            if(frame.PrimitiveTransforms.All(p=>p.Value==other.PrimitiveTransforms[p.Key]))
+                                throw new InvalidDataException("Expected independently moving prop transforms.");
+                            foreach(var part in group.ItemGeometries[i].Primitives)
+                            {
+                                var v=part.Positions[0];var m=frame.PrimitiveTransforms[part.Key];
+                                if(!(Vector3.Distance(Vector3.Transform(v,startPose.FromRigidHierarchy(m)),Vector3.Transform(Vector3.Transform(v,m),startPose.Address))<.0001f))
+                                    throw new InvalidDataException("Local owner applied twice.");
+                            }
+                        }
+                        Console.WriteLine($"PASS LOCAL {entry.Script.Ordinal}/{entry.ListStart} origins={string.Join(" | ",origins)} actor={mid.ActorFromInPlace.Translation} items={string.Join(" | ",mid.ItemOwners.Select(m=>m.Translation))} reverse and predecessor verified");
+                    }
                     if(!ReferenceEquals(first.Plan,plan)||first.TimelineSeconds!=plan.Start||predecessor.TimelineSeconds!=Math.BitDecrement(plan.End)||
                         first.ActorClip!=plan.Actor.ExactRow!.Clip||first.ActorPose.Revision!=entry.Revision||
                         first.Items.Count!=plan.Items.Count||later.Items.Count!=first.Items.Count||reverse.Items.Count!=first.Items.Count||

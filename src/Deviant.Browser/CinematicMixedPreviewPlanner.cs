@@ -19,6 +19,8 @@ public sealed record CinematicMixedItemPlan(CinematicCutsceneActionClock Item,Ci
 public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry,CinematicCutsceneActionClock Actor,
     CinematicOverlapCensus.Binding ActorBinding,IReadOnlyList<CinematicMixedItemPlan> Items,double Start,double End)
 {
+    public IReadOnlyList<string> OmittedRoles {get;init;}=[];
+    public string CoverageLabel=>OmittedRoles.Count==0?"":$"Partial roles · {1+Items.Count} of {1+Items.Count+OmittedRoles.Count}";
     public bool Contains(double timelineSeconds)=>double.IsFinite(timelineSeconds)&&Start<=timelineSeconds&&timelineSeconds<End;
 }
 /// <summary>Pure bounded conservative candidate discovery. Payload and actual direct animation/rig
@@ -34,7 +36,18 @@ public static class CinematicMixedPreviewPlanner
     {
         token.ThrowIfCancellationRequested();
         if(entry.Revision!=registry.Revision||entry.Revision!=compatibility.Revision)return null;
-        return TryPlanGroup(entry,row=>CinematicOverlapCensus.FromRetained(row,registry,compatibility),token);
+        return TryPlanGroup(entry,row=>BindMixed(row,registry,compatibility),token);
+    }
+
+    internal static CinematicOverlapCensus.Binding? BindMixed(CinematicActionReference row,
+        CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
+    {
+        if(row.LocalCharacter==null)return CinematicOverlapCensus.FromRetained(row,registry,compatibility);
+        var role=registry.ForMixedAction(row);var match=compatibility.ForMixedAction(row,registry);
+        if(role?.LocalCharacter is not {} actor||match==null||!AuthoredCinematicClipRequest.CanAttempt(role,match)||
+            role.Model!.Catalog!=match.Pair.Catalog||role.Model.Container!=match.Pair.Container||row.Clip!=match.Pair.Clip)
+            return null;
+        return new(actor.ObjectGuid,match.Pair.Catalog,match.Pair.Container,match.SkeletonIdentity!,match.NodeArrayIdentity!,true);
     }
 
     public static CinematicMixedPreviewGroupPlan? TryPlanGroup(CinematicCutsceneEntry entry,
@@ -118,6 +131,74 @@ public static class CinematicMixedPreviewPlanner
             previousEnd=row.ActionEnd;
         }
 
+        var omitted=new List<string>();
+        if(entry.ExactIndexedAnimations.Any(r=>r.LocalCharacter!=null))
+        {
+            // Local fallback groups are a single exact take. A first-in-list character is
+            // a display choice only, never a claim that any shared prop belongs to them.
+            if(maximumItems!=MaximumGroupItems||actorCandidates.Count==0||activity.Actions.Count>MovieAddressEvidenceReader.MaximumLocalRoles||
+                activity.Actions.Select(a=>a.RoleKey).Distinct().Count()!=activity.Actions.Count)return null;
+            var first=actorCandidates.Values.MinBy(v=>v.Clock.ActionIndex);
+            if(first.Clock.ExactRow?.LocalCharacter is not {} anchor||anchor.AddressAlias==0||
+                first.Clock.ExactRow.RelativeRole is not {} addressAlias)return null;
+            if(anchor.Address is not {ObjectGuid:>0,LiteralTransformOnly:true,Position.W.Value:1,Scale:{X:null,Y:null,Z:null,W:null}}||
+                addressAlias.Key!=anchor.AddressAlias)return null;
+            var ids=new HashSet<ulong>{anchor.Address.ObjectGuid};
+            var catalogSources=new Dictionary<ResourceIdentity,CinematicStoredCatalogSource>();
+            foreach(var clock in activity.Actions.OrderBy(c=>c.ActionIndex))
+            {
+                token.ThrowIfCancellationRequested();
+                var row=clock.ExactRow!;
+                if(clock.Start!=first.Clock.Start||clock.End!=first.Clock.End||row.Keys.ParentEntity!=0||
+                    row.RawClip.Type!=2033||row.RawClip.Id==0||row.Clip is not {} exactClip||!Top(exactClip,entry.Revision)||
+                    row.ClipFrame is not {Qualified:true,AnimationVersion:14}||
+                    row.PrimaryRoleStatus!=MovieAliasResolutionStatus.Unique||row.PrimaryRole?.Key!=clock.RoleKey||
+                    row.Keys.Secondary!=anchor.AddressAlias||row.RelativeRole!=addressAlias||
+                    !clock.DirectSegmentCandidate||clock.OverlapProfile!=CinematicOverlapCensus.Profile.Candidate||
+                    row.AuxiliaryGraph!=null||!row.PlainStoredOffset)return null;
+                if(row.LocalCharacter is {} actor)
+                {
+                    if(actor.Address!=anchor.Address||actor.AddressAlias!=anchor.AddressAlias||actor.AliasKey!=clock.RoleKey||
+                        actor.GuidExtent.Container!=entry.Script||!ids.Add(actor.ObjectGuid)||row.StoredItems.Count!=0||
+                        !actorCandidates.TryGetValue(clock.ActionIndex,out var candidate)||candidate.Binding.ObjectGuid!=actor.ObjectGuid)
+                        return null;
+                    if(clock.ActionIndex!=first.Clock.ActionIndex)
+                    {
+                        string actorLabel=actor.Label;
+                        if(actorLabel.Length>64||actorLabel.Any(char.IsControl))actorLabel=$"Character at action {clock.ActionIndex+1}";
+                        omitted.Add($"{actorLabel} (one-character view)");
+                    }
+                    continue;
+                }
+                if(row.StoredItems.Count!=1||row.StoredItems[0] is not {Target.Kind:MovieStoredObjectTargetKind.Fallback} item||
+                    !ids.Add(item.Target.ObjectGuid))return null;
+                if(!catalogSources.TryAdd(item.Model.Catalog,item.Model)&&
+                    !ReferenceEquals(catalogSources[item.Model.Catalog],item.Model))return null;
+                if(itemCandidates.ContainsKey(clock.ActionIndex))continue;
+                // Omit only an independently diagnosed missing node key. Never fall back
+                // around an ambiguous binding, foreign source, invalid timing or uncertain scope.
+                if(!ValidItemMetadata(item,row,entry.Revision)||item.MatchingTrackNodes.Count!=0||
+                    item.Model.Nodes.Any(n=>!Member(n.Identity,item.Model.Container!)||!Digest(n.Sha256)))return null;
+                var catalogKeys=item.Model.Nodes.GroupBy(n=>n.Word172).ToDictionary(g=>g.Key,g=>g.ToArray());
+                var otherWords=item.Model.Nodes.Select(n=>n.Word176).ToHashSet();
+                uint missing=0;
+                foreach(uint key in item.Tracks.Keys.Where(k=>k!=0))
+                {
+                    if(!catalogKeys.TryGetValue(key,out var matches))
+                    {
+                        if(missing!=0||otherWords.Contains(key))return null;
+                        missing=key;
+                    }
+                    else if(matches.Length!=1||matches[0].Word176!=key)return null;
+                }
+                if(missing==0)return null;
+                string name=item.Target.StoredObjectLabel;
+                if(name.Length>64||name.Any(char.IsControl))name=$"Item at action {clock.ActionIndex+1}";
+                omitted.Add($"{name} (unmatched key 0x{missing:X8})");
+            }
+            if(omitted.Count>3)return null; // Bound retained omission text per browse hit.
+            actorCandidates.Clear();actorCandidates.Add(first.Clock.ActionIndex,first);
+        }
         // The opt-in group path retains every distinct qualified item role.
         // A shared mesh/catalog is not a shared performer: each declaration
         // must have a separate object GUID and a consistent source proof.
@@ -173,7 +254,7 @@ public static class CinematicMixedPreviewPlanner
                 }
                 else result=new(entry,actorCandidate.Clock,actorCandidate.Binding,selected.AsReadOnly(),interval.Start,interval.End);
             }
-            return result;
+            return result==null||omitted.Count==0?result:result with{OmittedRoles=omitted.AsReadOnly()};
         }
         catch(InvalidDataException){return null;}
     }
@@ -187,7 +268,7 @@ public static class CinematicMixedPreviewPlanner
         Top(binding.Catalog,revision)&&Top(binding.Container,revision)&&binding.Catalog!=binding.Container&&
         Member(binding.Skeleton,binding.Container)&&Member(binding.NodeArray,binding.Container)&&binding.Skeleton!=binding.NodeArray;
 
-    private static bool ValidItem(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision,CancellationToken token)
+    private static bool ValidItemMetadata(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision)
     {
         var target=link.Target;var model=link.Model;var tracks=link.Tracks;
         if(target.Kind is not (MovieStoredObjectTargetKind.Direct or MovieStoredObjectTargetKind.Fallback)||target.AliasKey!=row.Keys.Primary||target.ObjectGuid==0||
@@ -195,12 +276,20 @@ public static class CinematicMixedPreviewPlanner
             target.Context.ValueOffset is not >=0||
             !(target.Context is {Status:MovieAliasTargetContextStatus.Numeric,Identifier:0}||
               target.Context is {Status:MovieAliasTargetContextStatus.Text,Identifier:0,StoredText:""})||
-            !NativeRigidItemAnimationSession.CanAttempt(link)||!Digest(model.CatalogSha256)||!Digest(tracks.ClipSha256)||
+            model is not {MetadataQualified:true,SkeletonCount:0,NodeArrayCount:0,MeshDataCount:>0}||
+            !tracks.Keys.Contains(0u)||!Digest(model.CatalogSha256)||!Digest(tracks.ClipSha256)||
             !Top(model.Catalog,revision)||model.Container is not {} container||!Top(container,revision)||model.Catalog==container||
             model.CatalogEntry is not >=0||model.NodeCount!=model.Nodes.Count||model.Nodes.Count is <2 or >4096||
             tracks.TrackCount!=tracks.Keys.Count||tracks.Keys.Count is <2 or >4096||
             tracks.Keys.Distinct().Count()!=tracks.Keys.Count||model.Nodes.Select(n=>n.Identity).Distinct().Count()!=model.Nodes.Count)
             return false;
+        return true;
+    }
+
+    private static bool ValidItem(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision,CancellationToken token)
+    {
+        if(!ValidItemMetadata(link,row,revision)||!NativeRigidItemAnimationSession.CanAttempt(link))return false;
+        var model=link.Model;var tracks=link.Tracks;var container=model.Container!;
         var nodesByKey=new Dictionary<uint,CinematicStoredNode?>();
         foreach(var node in model.Nodes)
         {

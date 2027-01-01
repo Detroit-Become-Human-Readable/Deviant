@@ -33,6 +33,22 @@ public sealed class AuthoredCinematicClipRequest
             throw new InvalidDataException("Select a qualified exact authored clip and model variant key match.");
         return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,previewStoredSegment){Cutscene=previewStoredSegment&&cinematic.Cutscenes.Any(e=>ReferenceEquals(e,cutscene))?cutscene:null};
     }
+    internal static AuthoredCinematicClipRequest CreateMixed(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,
+        CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,
+        CinematicCutsceneEntry entry)
+    {
+        if(action.LocalCharacter==null)return Create(source,cinematic,registry,compatibility,action,true,entry);
+        cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
+        if(!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||!entry.ExactIndexedAnimations.Any(a=>ReferenceEquals(a,action))||
+            !cinematic.Rows.Any(r=>ReferenceEquals(r,action))||registry.ForMixedAction(action) is not {} role||
+            role.LocalCharacter!=action.LocalCharacter||compatibility.ForMixedAction(action,registry) is not {} evidence||
+            !CanAttempt(role,evidence)||role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||
+            evidence.Pair.Clip!=action.Clip)
+            throw new InvalidDataException("No exact local fallback character and rig match.");
+        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),
+            action,role,evidence,true){Cutscene=entry};
+    }
+
     // Separate experimental admission, never returned by the strict Create path.
     internal static AuthoredCinematicClipRequest? TryCreateExperimental(ArchiveSnapshot source, MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,CinematicCutsceneEntry entry)
     {
@@ -74,10 +90,20 @@ public sealed class AuthoredCinematicClipRequest
         using var pinned=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(source);
         var script=Record(Action.Script,4288);if(script.StoredSize>8*1024*1024)throw new InvalidDataException("Script scope unavailable.");
         AuthoredCinematicSegmentSpec? segment=null;MovieTimelineAction? actionProof=null;
-        using(var scratch=budget.Reserve(checked(script.StoredSize*2+65536),"authored cinematic action proof"))
+        using(var scratch=budget.Reserve(checked(script.StoredSize*2+65536+(Role.LocalCharacter!=null?MovieAddressEvidenceReader.MaximumPropertyBytes:0)),"authored cinematic action proof"))
         {
             var bytes=await resolver.ReadAsync(Action.Script,0,(int)script.StoredSize,token).ConfigureAwait(false);
             if(Hash(bytes)!=Action.ScriptSha256)throw new ArchiveException("SourceChanged","Selected cinematic script digest changed.");
+            if(Role.LocalCharacter is {} expected)
+            {
+                var key=(Action.Keys.Primary,Action.Keys.Secondary);
+                var local=MovieAddressEvidenceReader.ReadLocalCharacters(bytes,script,Action.Script,Revision,
+                    new(script.VolumeName,script.Offset,script.StoredSize,Action.ScriptSha256),[key],[],token);
+                if(!local.TryGetValue(key,out var actor)||actor!=expected||actor!=Action.LocalCharacter||
+                    Role.StoredCharacterCatalog!=actor.Catalog||Role.ObjectGuid!=actor.ObjectGuid||Role.GuidExtent!=actor.GuidExtent||
+                    Role.Group!=null||Role.Collection!=null)
+                    throw new ArchiveException("SourceChanged","Script-local character declaration changed.");
+            }
             var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(script.Type,bytes,Action.ActionStart,token);
             if(decoded.EndOffset!=Action.ActionEnd||Hash(decoded.EncodedAction.Span)!=Action.ActionSha256||decoded.AnimationReference!=Action.RawClip||decoded.StoredAliasKeys!=Action.Keys)
                 throw new InvalidDataException("Exact cinematic action proof changed.");
@@ -85,19 +111,23 @@ public sealed class AuthoredCinematicClipRequest
             if(Experimental){if(decoded.EncodedAction.Length>65536)throw new InvalidDataException("Experimental action metadata cap.");actionProof=decoded with{EncodedAction=decoded.EncodedAction.ToArray()};}
         }
         var clip=Record(Clip,2033);if(clip.Id!=Action.RawClip.Id||source.Records.Count(r=>r.Type==2033&&r.Id==clip.Id)!=1)throw new InvalidDataException("Exact cinematic clip identity ambiguous.");
-        if(Role.Group is not {} group||Role.Collection is not {} collection||Role.ObjectGuid is not {} guid||Role.StoredCharacterCatalog is not {} expectedCatalog)throw new InvalidDataException("Authored registry declaration unavailable.");
-        var gr=Record(group,19000);var col=Record(collection,19001);
-        if(gr.StoredSize>GameObjectRegistryReader.MaximumGroupBytes||col.StoredSize>1024*1024)throw new InvalidDataException("Registry source bound exceeded.");
-        using(var scratch=budget.Reserve(checked(gr.StoredSize*2+GameObjectRegistryReader.MaximumGroupDecodeBytes),"authored registry declaration proof"))
+        if(Role.StoredCharacterCatalog is not {} expectedCatalog)throw new InvalidDataException("Missing character catalog.");
+        if(Role.LocalCharacter==null)
         {
-            var bytes=await resolver.ReadAsync(group,0,(int)gr.StoredSize,token).ConfigureAwait(false);
-            var parsed=GameObjectRegistryReader.ReadGroup(bytes,group,Revision,gr.Id,new(gr.VolumeName,gr.Offset,gr.StoredSize,Hash(bytes)),token);
-            var declarations=parsed.Objects.Where(o=>o.Guid==guid).Take(2).ToArray();
-            if(declarations.Length!=1||declarations[0].GuidExtent!=Role.GuidExtent||declarations[0].CharacterCatalog!=expectedCatalog)
-                throw new ArchiveException("SourceChanged","Authored character declaration changed.");
-            var cb=await resolver.ReadAsync(collection,0,(int)col.StoredSize,token).ConfigureAwait(false);
-            var cp=GameObjectRegistryReader.ReadCollection(cb,collection,Revision,col.Id,new(col.VolumeName,col.Offset,col.StoredSize,Hash(cb)),token);
-            if(cp.Members.Count(m=>m.Type==19000&&m.Id==gr.Id)!=1)throw new InvalidDataException("Exact registry membership unavailable.");
+            if(Role.Group is not {} group||Role.Collection is not {} collection||Role.ObjectGuid is not {} guid)throw new InvalidDataException("Authored registry declaration unavailable.");
+            var gr=Record(group,19000);var col=Record(collection,19001);
+            if(gr.StoredSize>GameObjectRegistryReader.MaximumGroupBytes||col.StoredSize>1024*1024)throw new InvalidDataException("Registry source bound exceeded.");
+            using(var scratch=budget.Reserve(checked(gr.StoredSize*2+GameObjectRegistryReader.MaximumGroupDecodeBytes),"authored registry declaration proof"))
+            {
+                var bytes=await resolver.ReadAsync(group,0,(int)gr.StoredSize,token).ConfigureAwait(false);
+                var parsed=GameObjectRegistryReader.ReadGroup(bytes,group,Revision,gr.Id,new(gr.VolumeName,gr.Offset,gr.StoredSize,Hash(bytes)),token);
+                var declarations=parsed.Objects.Where(o=>o.Guid==guid).Take(2).ToArray();
+                if(declarations.Length!=1||declarations[0].GuidExtent!=Role.GuidExtent||declarations[0].CharacterCatalog!=expectedCatalog)
+                    throw new ArchiveException("SourceChanged","Authored character declaration changed.");
+                var cb=await resolver.ReadAsync(collection,0,(int)col.StoredSize,token).ConfigureAwait(false);
+                var cp=GameObjectRegistryReader.ReadCollection(cb,collection,Revision,col.Id,new(col.VolumeName,col.Offset,col.StoredSize,Hash(cb)),token);
+                if(cp.Members.Count(m=>m.Type==19000&&m.Id==gr.Id)!=1)throw new InvalidDataException("Exact registry membership unavailable.");
+            }
         }
         var cat=Record(Catalog,3);var model=Record(Evidence.Pair.Container,29);var pair=Role.Model!.CatalogPairExtent;
         if(cat.Id!=expectedCatalog.CatalogId||pair is null||pair.Container!=Catalog||pair.Length!=9||pair.Offset<0||pair.Offset>cat.StoredSize-9||

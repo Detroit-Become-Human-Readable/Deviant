@@ -17,6 +17,8 @@ public sealed record CinematicActionReference(ResourceIdentity Script,string Scr
     CinematicClipFrame ClipFrame,MovieAliasResolutionStatus PrimaryRoleStatus,MovieAliasEntry? PrimaryRole,
     MovieAliasEntry? RelativeRole,MovieAliasEntry? ParentRole,ResourceIdentity? AuxiliaryGraph,int? TrailerStart,string? TrailerSha256)
 {
+    public bool PlainStoredOffset {get;init;}
+    public MovieLocalCharacter? LocalCharacter {get;init;}
     public string RoleName=>PrimaryRole?.StoredName??"Unknown role";
     public bool CharacterModelIdentityVerified=>false;
     public IReadOnlyList<CinematicStoredItemLink> StoredItems {get;init;}=[];
@@ -183,9 +185,36 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                             }
                         }
                         compact.Add(new(id,scriptHash,action.StartOffset,action.EndOffset,Hash(action.EncodedAction.Span),action.StoredScriptName,keys,raw,clip,frame,
-                            primary.Status,primary.Entry,relative.Entry,parent.Entry,graph is null?null:new(source.IndexContentId,graph.Ordinal),trailer,trailerHash){StoredItems=items?.AsReadOnly()??(IReadOnlyList<CinematicStoredItemLink>)Array.Empty<CinematicStoredItemLink>()});
+                            primary.Status,primary.Entry,relative.Entry,parent.Entry,graph is null?null:new(source.IndexContentId,graph.Ordinal),trailer,trailerHash)
+                            {PlainStoredOffset=CinematicMixedStoredLayout.Supported(action.AnimationPlaybackProfile)&&
+                                action.AnimationTiming is {StartFrame:0,Speed:1,Loops:1}&&action.PhysicalTiming.LocalOffsetSeconds==0,
+                             StoredItems=items?.AsReadOnly()??(IReadOnlyList<CinematicStoredItemLink>)Array.Empty<CinematicStoredItemLink>()});
                     }
-                    long retained=checked(1024L+compact.Sum(a=>512L+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
+                    // Existing mixed-item scripts only. Reuse this exact buffer and never
+                    // replace the primary registry role with a local fallback.
+                    if(compact.Count<=MovieAddressEvidenceReader.MaximumLocalRoles&&
+                        compact.Any(a=>a.StoredItems.Any(NativeRigidItemAnimationSession.CanAttempt)))
+                    {
+                        var requests=compact.Where(a=>a.Keys is {ParentEntity:0,Secondary:>0}&&
+                            a.PrimaryRoleStatus==MovieAliasResolutionStatus.Unique&&a.PrimaryRole!=null&&a.RelativeRole!=null&&
+                            a.StoredItems.Count==0).Select(a=>(a.Keys.Primary,a.Keys.Secondary)).Distinct().ToArray();
+                        if(requests.Length!=0)
+                        {
+                            try
+                            {
+                                var local=MovieAddressEvidenceReader.ReadLocalCharacters(bytes,r,id,index.Revision,sourceExtent,requests,[],token);
+                                for(int j=0;j<compact.Count;j++)
+                                {
+                                    var action=compact[j];
+                                    if(local.TryGetValue((action.Keys.Primary,action.Keys.Secondary),out var actor)&&
+                                        Resolve(new(3,actor.Catalog.CatalogId),3,table,lookup)!=null)
+                                        compact[j]=action with{LocalCharacter=actor};
+                                }
+                            }
+                            catch(InvalidDataException){ /* Optional fallback unavailable. Preserve isolated evidence. */ }
+                        }
+                    }
+                    long retained=checked(1024L+compact.Sum(a=>512L+(a.LocalCharacter==null?0:4096L)+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
                     if(retained>MaximumRetainedBytes-index.RetainedBytes){index.LimitDiagnostic="Retained cinematic metadata bound reached.";break;}
                     var keep=budget.Reserve(retained,"compact cinematic action metadata");
                     try{index.rows.AddRange(compact);index.held.Add(keep);index.RetainedBytes+=retained;}
