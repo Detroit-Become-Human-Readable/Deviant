@@ -68,8 +68,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly TextBlock status,shieldText,camera;
     private bool refreshing,initializing,disposed,pending=true;
     private ulong serial;
+    private int isolatedRetainAttempts,isolatedRetainSuccesses;
+    private readonly Dictionary<string,int> isolatedRetentionRefusals=new(StringComparer.Ordinal);
     private Task? initialization;
     public bool PublicationPending=>pending;
+    internal Func<int,IDisposable?>? RetainIsolatedPresentationOverride {get;set;}
     public Button CoverageCheckButton=>checkCoverage;
     public CheckBox ExperimentalOverlapCheckBox=>experimental;
     public CheckBox StoredRootMotionCheckBox=>storedRoot;
@@ -454,15 +457,18 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         bool showRig=sharedRig.IsChecked==true&&rigSource!=null;
         bool meshes=showRig&&solidActors.IsChecked==true;
         bool materials=meshes&&nativeMaterials.IsChecked==true;
-        // Keep a complete frozen mesh group on screen between playback ticks. Manual
-        // seeks and mode switches still cover the old frame until all actors are ready.
+        // Keep the last fully published isolated actor set during ordinary
+        // sampling; explicit seeks, mode switches and incomplete receipts
+        // still use the existing full shield.
+        bool retainIsolated=!showRig&&!rigRequested&&materialView is null&&!pending&&
+            controller.IsPlaying&&!controller.FramePending&&shield.Visibility==Visibility.Collapsed&&PublishedTimelineSeconds is not null;
+        using var held=new IsolatedPresentationRetention(retainIsolated?CoverForUpdate:null);
         pending=true;
-        if(!meshes||sharedMeshes==null&&!materialReady||!controller.IsPlaying||controller.FramePending)
+        if(!retainIsolated)
         {
-            shield.Visibility=Visibility.Visible;shieldText.Text="Preparing actor frames…";
-            status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
+            if(!meshes||sharedMeshes==null&&!materialReady||!controller.IsPlaying||controller.FramePending)CoverForUpdate();
+            else ClearPublication();
         }
-        ClearPublication();
         if(!materials&&(materialView!=null||materialScene!=null))await ReleaseMaterialsAsync();
         if(materials&&sharedMeshes!=null&&materialRefusal==null)ClearRigVisual();
         bool useExperimental=experimentalEnabled&&!showRig;
@@ -531,6 +537,23 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         }
         else
         {
+            if(retainIsolated)
+            {
+                // Only currently visible tiles that will mutate need a rendered
+                // snapshot. Prior unavailable tiles remain covered; slots
+                // becoming unavailable stay at their old pose until commit.
+                for(int i=0;i<viewports.Length;i++)
+                {
+                    if(frame.Slots[i] is null||TileIsBlank(i))continue;
+                    string refusal="override unavailable";isolatedRetainAttempts++;
+                    var lease=RetainIsolatedPresentationOverride is {} retain?retain(i):viewports[i].TryRetainPosePresentation(out refusal);
+                    if(lease is not null){isolatedRetainSuccesses++;held.Add(lease);continue;}
+                    isolatedRetentionRefusals[refusal]=isolatedRetentionRefusals.GetValueOrDefault(refusal)+1;
+                    // An optional capture failure must not expose one changing
+                    // actor beside other old ones. Cover before dropping leases.
+                    CoverForUpdate();held.Release();break;
+                }
+            }
             var uploads=Enumerable.Range(0,viewports.Length).Where(i=>frame.Slots[i] is not null).Select(UploadAsync).ToArray();
             var accepted=await Task.WhenAll(uploads);token.ThrowIfCancellationRequested();
             if(accepted.Any(a=>!a)||current!=serial)throw new InvalidOperationException("Not all actor tiles accepted the shared frame.");
@@ -548,7 +571,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         publishedShotFrame=frame.Stored;
         ApplyCamera();
         if(coverageSession is not null&&shownAlternateCount!=coverageSession.VerifiedAlternateActionCount)RefreshCoverage();
-        LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;
+        LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;held.Commit();
         string ActorStatus(int index)
         {
             if(frame.Slots[index] is not {} slot)return frame.UnavailableReasons[index]??"Unavailable";
@@ -559,6 +582,29 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             return slot.Pose.StoredRootMotionRefusal is {} reason?$"{times} · In place. {reason}":times+" · Stored root (isolated)";
         }
         async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
+    }
+    private void CoverForUpdate()
+    {
+        pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preparing actor frames.";
+        status.Text="Updating synchronized preview.";camera.Text="Camera values pending.";
+        ClearPublication();
+    }
+    private sealed class IsolatedPresentationRetention(Action? abort):IDisposable
+    {
+        private readonly List<IDisposable> leases=[];
+        private bool committed;
+        public void Add(IDisposable lease)=>leases.Add(lease);
+        public void Commit()=>committed=true;
+        public void Release()
+        {
+            foreach(var lease in leases)lease.Dispose();
+            leases.Clear();
+        }
+        public void Dispose()
+        {
+            try{if(!committed)abort?.Invoke();}
+            finally{Release();}
+        }
     }
     private void ApplyCamera()
     {
@@ -606,8 +652,19 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        if(disposed)return;disposed=true;lifetime.Cancel();
+        if(disposed)return;disposed=true;lifetime.Cancel();CoverForUpdate();
         try{try{coverageCancellation?.Cancel();if(coverageTask is {} checking)await checking;if(initializing&&initialization is {} init)await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}finally{await controller.DisposeAsync();}}
-        finally{try{await ReleaseMaterialsAsync();ClearRigVisual();PublishedRigLayout=null;if(rigRequested)rigSource?.ReleaseRigLayout();LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
+        finally{try{await ReleaseMaterialsAsync();ClearRigVisual();PublishedRigLayout=null;if(rigRequested)rigSource?.ReleaseRigLayout();LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally
+        {
+            closeRegistration.Dispose();lifetime.Dispose();
+            if(isolatedRetainAttempts>0)
+            {
+                using var diagnostic=WorkflowDiagnostics.Begin("Animation.IsolatedPresentation");
+                var fallbacks=string.Join(", ",isolatedRetentionRefusals.OrderBy(p=>p.Key).Select(p=>$"{p.Key}: {p.Value}"));
+                diagnostic?.Progress("Previous actor captures; fallbacks: "+(fallbacks.Length==0?"none":fallbacks),
+                    isolatedRetainSuccesses,isolatedRetainAttempts,"tiles");
+                diagnostic?.Complete();
+            }
+        }}
     }
 }
