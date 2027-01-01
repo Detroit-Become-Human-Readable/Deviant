@@ -8,13 +8,14 @@ using Deviant.Browser;
 
 namespace Deviant.Desktop;
 
-/// <summary>One exact common stored clock, two independently framed source spaces.</summary>
+/// <summary>One exact common stored clock, one actor and independently framed rigid items.</summary>
 public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
 {
-    private readonly CinematicMixedPreviewPlan plan;
+    private readonly CinematicMixedPreviewGroupPlan plan;
+    private readonly CinematicMixedPreviewPlan? pair;
     private readonly AssetViewport actorView=new();
     private readonly Func<CancellationToken,Task> load;
-    private readonly Func<double,CancellationToken,CinematicMixedPreviewFrame> sample;
+    private readonly Func<double,CancellationToken,IDisposable> sample;
     private readonly Func<ViewportPoseFrame,CancellationToken,Task<bool>> upload;
     private readonly Action ensureCurrent;
     private readonly CancellationTokenSource lifetime;
@@ -25,8 +26,13 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     private readonly TextBlock status,shieldText;
     private readonly Slider slider;
     private readonly Button play;
-    private readonly PerspectiveCamera camera=new(){FieldOfView=38};
-    private readonly Dictionary<string,(MeshPrimitive Part,GeometryModel3D Model)> itemModels=new(StringComparer.Ordinal);
+    private sealed class ItemTile(CinematicMixedItemPlan source)
+    {
+        public CinematicMixedItemPlan Source {get;}=source;
+        public Viewport3D View {get;}=new();
+        public Dictionary<string,(MeshPrimitive Part,GeometryModel3D Model)> Models {get;}=new(StringComparer.Ordinal);
+    }
+    private readonly ItemTile[] items;
     private readonly AssetMemoryBudget.Reservation renderMemory;
     private bool disposed,refreshing,cameraFitted;
     private Task? initialization,disposal;
@@ -40,30 +46,56 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     public bool PublicationBlank=>shield.Visibility==Visibility.Visible;
     public double? PublishedTimelineSeconds{get;private set;}
     public float? PublishedActorSeconds{get;private set;}
-    public float? PublishedItemSeconds{get;private set;}
+    public IReadOnlyList<float> PublishedItemSourceSeconds{get;private set;}=[];
+    public float? PublishedItemSeconds=>PublishedItemSourceSeconds.Count==1?PublishedItemSourceSeconds[0]:null;
     public string? LastFailure{get;private set;}
     internal Func<IDisposable?>? RetainPresentationOverride {get;set;}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
+    public MixedCutscenePreviewWindow(CinematicMixedPreviewGroupSession source,AssetViewportService service,CancellationToken token=default)
+        :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token){}
     // The existing actor tile supports the same detached load/upload overrides.
     public MixedCutscenePreviewWindow(CinematicMixedPreviewPlan plan,RenderAssetSnapshot actorModel,GeometryAsset itemGeometry,
         Func<double,CancellationToken,CinematicMixedPreviewFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
         Func<CancellationToken,Task>? loadOverride=null,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride=null)
+        :this(plan,AsGroup(plan),actorModel,[itemGeometry],sample,ensureCurrent,service,token,loadOverride,uploadOverride){}
+
+    private static CinematicMixedPreviewGroupPlan AsGroup(CinematicMixedPreviewPlan plan)
     {
-        ArgumentNullException.ThrowIfNull(plan);ArgumentNullException.ThrowIfNull(actorModel);ArgumentNullException.ThrowIfNull(itemGeometry);
+        ArgumentNullException.ThrowIfNull(plan);
+        return new(plan.Entry,plan.Actor,plan.ActorBinding,[new(plan.Item,plan.ItemLink)],plan.Start,plan.End);
+    }
+
+    internal MixedCutscenePreviewWindow(CinematicMixedPreviewGroupPlan plan,RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> itemGeometries,
+        Func<double,CancellationToken,CinematicMixedPreviewGroupFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
+        Func<CancellationToken,Task>? loadOverride=null,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride=null)
+        :this(null,plan,actorModel,itemGeometries,sample,ensureCurrent,service,token,loadOverride,uploadOverride){}
+
+    private MixedCutscenePreviewWindow(CinematicMixedPreviewPlan? pair,CinematicMixedPreviewGroupPlan plan,
+        RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> itemGeometries,Func<double,CancellationToken,IDisposable> sample,
+        Action ensureCurrent,AssetViewportService? service,CancellationToken token,
+        Func<CancellationToken,Task>? loadOverride,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride)
+    {
+        ArgumentNullException.ThrowIfNull(plan);ArgumentNullException.ThrowIfNull(actorModel);ArgumentNullException.ThrowIfNull(itemGeometries);
+        ArgumentNullException.ThrowIfNull(sample);ArgumentNullException.ThrowIfNull(ensureCurrent);
+        token.ThrowIfCancellationRequested();
         if(!double.IsFinite(plan.Start)||!double.IsFinite(plan.End)||plan.End<=plan.Start||!double.IsFinite(plan.End-plan.Start)||
-            actorModel.Revision!=plan.Entry.Revision||itemGeometry.Primitives.Count is <1 or >8192||
+            actorModel.Revision!=plan.Entry.Revision||plan.Items.Count is <1 or >CinematicMixedPreviewPlanner.MaximumGroupItems||
+            itemGeometries.Count!=plan.Items.Count||itemGeometries.Any(g=>g is null||g.Primitives.Count is <1 or >8192)||
             service is null&&(loadOverride is null||uploadOverride is null))throw new ArgumentException("Invalid mixed preview source.");
+        this.pair=pair;
+        items=plan.Items.Select(item=>new ItemTile(item)).ToArray();
         this.plan=plan;this.sample=sample;this.ensureCurrent=ensureCurrent;displayedTime=plan.Start;
         if(service is not null)actorView.SetService(service);
         load=loadOverride??(ct=>actorView.LoadSnapshotAsync(actorModel,ct));
         upload=uploadOverride??((pose,ct)=>actorView.UpdatePoseAsync(pose,ct));
-        Title=$"Actor + item preview - {plan.Entry.DisplayName}";Width=1080;Height=700;MinWidth=650;MinHeight=460;
+        Title=$"Actor + {(items.Length==1?"item":items.Length+" items")} preview - {plan.Entry.DisplayName}";
+        Width=items.Length==1?1080:1160;Height=items.Length==1?700:760;MinWidth=650;MinHeight=items.Length==1?460:560;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ThemePalette.ApplyWindow(this);
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,9)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
-        head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold});
-        head.Children.Add(new TextBlock{Text=$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Isolated source-local motion only; runtime retargeting and animation offsets are not applied. Not a shared scene, attachment, camera or full cutscene.",TextWrapping=TextWrapping.Wrap});
+        head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
+        head.Children.Add(new TextBlock{Text=$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Each source is framed independently. Items show geometry only. Scene placement, attachments, runtime retargeting and animation offsets are omitted.",TextWrapping=TextWrapping.Wrap});
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};
         foot.Children.Add(play);
@@ -71,33 +103,42 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         System.Windows.Automation.AutomationProperties.SetName(slider,"Stored cutscene time (seconds)");foot.Children.Add(slider);
         status=new TextBlock{Text="Preparing exact source poses.",TextWrapping=TextWrapping.Wrap};foot.Children.Add(status);
         var viewGrid=new Grid();root.Children.Add(viewGrid);viewGrid.Children.Add(tiles);
-        tiles.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
-        tiles.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
-        var rigidView=new Viewport3D{Camera=camera};
-        AddTile(actorView,Label(plan.Actor.ExactRow?.RoleName,"Character")+" (isolated, in place)",0);
-        AddTile(rigidView,Label(plan.Item.ExactRow?.RoleName,"Rigid item")+(plan.ItemLink.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback?" (stored fallback; isolated, geometry only)":" (isolated, geometry only)"),1);
-        var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
-        group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
-        group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
+        AddTile(actorView,Label(plan.Actor.ExactRow?.RoleName,"Character")+" (isolated, in place)");
         var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));mat.Freeze();
-        renderMemory=actorModel.MemoryBudget.Reserve(checked(itemGeometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536),"mixed rigid WPF mesh data");
+        long bytes=itemGeometries.Sum(g=>checked(g.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536));
+        renderMemory=actorModel.MemoryBudget.Reserve(bytes,"mixed rigid WPF mesh data");
         try
         {
-            foreach(var part in itemGeometry.Primitives)
+            for(int i=0;i<items.Length;i++)
             {
-                var mesh=new MeshGeometry3D{Positions=new Point3DCollection(part.Positions.Select(v=>new Point3D(v.X,v.Y,v.Z))),
-                    TriangleIndices=new Int32Collection(part.Indices.Select(v=>checked((int)v)))};
-                if(part.Normals is {} normals)mesh.Normals=new Vector3DCollection(normals.Select(v=>new Vector3D(v.X,v.Y,v.Z)));
-                mesh.Freeze();var model=new GeometryModel3D(mesh,mat){BackMaterial=mat};
-                itemModels.Add(part.Key,(part,model));group.Children.Add(model);
+                var tile=items[i];var target=tile.Source.ItemLink.Target;
+                bool fallback=target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback;
+                string label=Label(tile.Source.Item.ExactRow?.RoleName,Label(target.StoredObjectLabel,"Rigid item"));
+                AddTile(tile.View,items.Length==1
+                    ? label+(fallback?" (stored fallback; isolated, geometry only)":" (isolated, geometry only)")
+                    : $"Item {i+1} · {(fallback?"stored fallback · ":"")}{label}");
+                var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
+                group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
+                group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
+                foreach(var part in itemGeometries[i].Primitives)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var mesh=new MeshGeometry3D{Positions=new Point3DCollection(part.Positions.Select(v=>new Point3D(v.X,v.Y,v.Z))),
+                        TriangleIndices=new Int32Collection(part.Indices.Select(v=>checked((int)v)))};
+                    if(part.Normals is {} normals)mesh.Normals=new Vector3DCollection(normals.Select(v=>new Vector3D(v.X,v.Y,v.Z)));
+                    mesh.Freeze();var model=new GeometryModel3D(mesh,mat){BackMaterial=mat};
+                    tile.Models.Add(part.Key,(part,model));group.Children.Add(model);
+                }
+                tile.View.Children.Add(new ModelVisual3D{Content=group});
             }
-            rigidView.Children.Add(new ModelVisual3D{Content=group});
+            ArrangeTiles(Width-24);
+            tiles.SizeChanged+=(_,e)=>ArrangeTiles(e.NewSize.Width);
         }
         catch{renderMemory.Dispose();throw;}
-        shieldText=new TextBlock{Text="Preparing both preview tiles.",TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,
+        shieldText=new TextBlock{TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,
             HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(20)};
         shield=new Border{Child=shieldText};shield.SetResourceReference(Border.BackgroundProperty,"WindowBackground");viewGrid.Children.Add(shield);
-        Hide("Preparing both preview tiles.");
+        Hide("Preparing preview tiles.");
         lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         controller=new AnimationPlaybackController(Dispatcher,plan.End-plan.Start,UpdateAsync){Loop=false};
         play.Click+=(_,_)=>{if(disposed||LastFailure is not null)return;if(controller.IsPlaying)controller.Pause();else controller.Play();};
@@ -106,14 +147,33 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         controller.Failed+=(_,error)=>Fail(error);
         Loaded+=async(_,_)=>{try{await InitializeAsync();}catch(OperationCanceledException){}catch(Exception error){Fail(error);}};
         Closing+=(_,_)=>{if(!disposed){lifetime.Cancel();Hide("Preview closed.");}};
-        closeRegistration=token.Register(()=>Dispatcher.BeginInvoke(()=>{if(!disposed&&IsVisible)Close();}));
-        void AddTile(UIElement view,string name,int column)
+        closeRegistration=token.Register(()=>Dispatcher.BeginInvoke(()=>{if(!disposed){Hide("Preview closed.");if(IsVisible)Close();}}));
+        void AddTile(UIElement view,string name)
         {
-            var tile=new DockPanel{Margin=new Thickness(column==0?0:6,0,column==0?6:0,0)};
-            Grid.SetColumn(tile,column);tiles.Children.Add(tile);
-            var label=new TextBlock{Text=name,FontSize=15,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,5)};
+            var tile=new DockPanel{Margin=new Thickness(5)};
+            tiles.Children.Add(tile);
+            var label=new TextBlock{Text=name,ToolTip=name,FontSize=15,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis,Margin=new Thickness(0,0,0,5)};
+            System.Windows.Automation.AutomationProperties.SetName(view,name);
             DockPanel.SetDock(label,Dock.Top);tile.Children.Add(label);
             var b=new Border{Child=view,BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BorderBrushProperty,"ControlBorder");tile.Children.Add(b);
+        }
+    }
+    private void ArrangeTiles(double width)
+    {
+        int count=items.Length+1;
+        int columns=count==2||width<count*310?2:count;
+        if(tiles.ColumnDefinitions.Count==columns)return;
+        tiles.ColumnDefinitions.Clear();tiles.RowDefinitions.Clear();
+        for(int col=0;col<columns;col++)tiles.ColumnDefinitions.Add(new());
+        int rows=count>columns?2:1;
+        for(int row=0;row<rows;row++)tiles.RowDefinitions.Add(new());
+        bool spanActor=count==3&&rows==2;
+        for(int i=0;i<count;i++)
+        {
+            var tile=tiles.Children[i];
+            Grid.SetColumn(tile,spanActor&&i>0?1:i%columns);
+            Grid.SetRow(tile,spanActor&&i>0?i-1:i/columns);
+            Grid.SetRowSpan(tile,spanActor&&i==0?2:1);
         }
     }
     private static string Label(string? value,string fallback)=>string.IsNullOrWhiteSpace(value)||value.Any(char.IsControl)?fallback:value.Length<=128?value:value[..128]+".";
@@ -137,9 +197,24 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         if(!double.IsFinite(absoluteSeconds)||absoluteSeconds<plan.Start||absoluteSeconds>plan.End)throw new ArgumentOutOfRangeException(nameof(absoluteSeconds));
         double elapsed=absoluteSeconds==plan.End?controller.Duration:absoluteSeconds-plan.Start;
         explicitSeek=(elapsed,absoluteSeconds);
+        // The superseded upload may still be draining under a retained image.
+        Hide("Preparing preview tiles.");
         try{await controller.SeekAsync(elapsed);}
         catch(Exception error)when(error is not OperationCanceledException){Fail(error);throw;}
     }
+    // Borrow the original frame until upload and the last source check complete. The
+    // caller owns exactly one disposable even when identity or ordering is rejected.
+    private readonly record struct FrameView(double TimelineSeconds,float ActorSourceSeconds,
+        ModelAnimationFrame ActorPose,IReadOnlyList<CinematicMixedItemFrame> Items);
+    private FrameView Inspect(IDisposable receipt)=>receipt switch
+    {
+        CinematicMixedPreviewFrame p when pair!=null&&ReferenceEquals(p.Plan,pair)=>
+            new(p.TimelineSeconds,p.ActorSourceSeconds,p.ActorPose,[new(items[0].Source,p.ItemSourceSeconds,p.ItemPrimitiveTransforms)]),
+        CinematicMixedPreviewGroupFrame g when pair==null&&ReferenceEquals(g.Plan,plan)=>
+            new(g.TimelineSeconds,g.ActorSourceSeconds,g.ActorPose,g.Items),
+        _=>throw new InvalidOperationException("Mixed frame source changed.")
+    };
+
     private async Task UpdateAsync(double elapsed,bool _,CancellationToken token)
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);var ct=linked.Token;
@@ -149,50 +224,69 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         bool explicitRequest=request is {} requested&&requested.Elapsed==elapsed;
         double at=explicitRequest?request!.Value.Absolute:ToAbsolute(elapsed);
         explicitSeek=null;ct.ThrowIfCancellationRequested();
-        if(at==plan.End){displayedTime=at;Hide("End of the common interval. Both source poses are unavailable at this exclusive boundary.");status.Text=$"Stored time {at:0.###} s (end).";return;}
-        // Normal playback can retain the last complete pair and its timestamp while
+        if(at==plan.End){displayedTime=at;Hide("End of the common interval. All source poses stop at this exclusive boundary.");status.Text=$"Stored time {at:0.###} s (end).";return;}
+        // Normal playback can retain the last complete group and its timestamp while
         // preparing immutable data. An explicit seek still clears the visual receipt.
-        if(explicitRequest||!controller.IsPlaying)Hide("Preparing both preview tiles.");
+        if(explicitRequest||!controller.IsPlaying)Hide("Preparing preview tiles.");
         using var preparation=AssetLoadDiagnostics.Measure("MixedPosePreparation");
-        using var frame=await Task.Run(()=>sample(at,ct),ct);
+        using var receipt=await Task.Run(()=>sample(at,ct),ct);
         ct.ThrowIfCancellationRequested();
-        if(!ReferenceEquals(frame.Plan,plan)||frame.TimelineSeconds!=at||frame.ActorPose.Revision!=plan.Entry.Revision||
-            frame.ItemPrimitiveTransforms.Count!=itemModels.Count)throw new InvalidOperationException("Mixed frame source changed.");
-        var transforms=new Dictionary<string,MatrixTransform3D>(StringComparer.Ordinal);
-        foreach(var key in itemModels.Keys)
+        var frame=Inspect(receipt);
+        if(frame.TimelineSeconds!=at||frame.ActorPose.Revision!=plan.Entry.Revision||frame.ActorPose.Primitives.Count==0||
+            !float.IsFinite(frame.ActorSourceSeconds)||frame.ActorSourceSeconds<0||frame.Items.Count!=items.Length)
+            throw new InvalidOperationException("Mixed frame source changed.");
+        var transforms=new List<(GeometryModel3D Model,MatrixTransform3D Transform)>();
+        var cameras=cameraFitted?null:new PerspectiveCamera[items.Length];
+        var clocks=new float[items.Length];
+        for(int i=0;i<items.Length;i++)
         {
-            ct.ThrowIfCancellationRequested();
-            if(!frame.ItemPrimitiveTransforms.TryGetValue(key,out var m))throw new InvalidOperationException("Mixed item primitive unavailable.");
-            var transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));transform.Freeze();transforms.Add(key,transform);
+            var item=frame.Items[i];var tile=items[i];
+            if(!ReferenceEquals(item.Plan,tile.Source)||!float.IsFinite(item.SourceSeconds)||item.SourceSeconds<0||
+                item.PrimitiveTransforms.Count!=tile.Models.Count)throw new InvalidOperationException("Mixed item source changed.");
+            clocks[i]=item.SourceSeconds;
+            foreach(var (key,part) in tile.Models)
+            {
+                ct.ThrowIfCancellationRequested();
+                if(!item.PrimitiveTransforms.TryGetValue(key,out var m)||!Valid(m))
+                    throw new InvalidOperationException("Mixed item primitive unavailable.");
+                var transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
+                transform.Freeze();transforms.Add((part.Model,transform));
+            }
+            if(cameras!=null)cameras[i]=FitItem(tile,item.PrimitiveTransforms,ct);
         }
-        if(!cameraFitted)FitItem(frame.ItemPrimitiveTransforms,ct);
+        var published=Array.AsReadOnly(clocks);
+        string itemTimes=items.Length==1?$"Item source {clocks[0]:0.###} s":
+            string.Join(" | ",clocks.Select((time,i)=>$"Item {i+1} source {time:0.###} s"));
+        string message=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | {itemTimes}";
         preparation?.Dispose();
         ct.ThrowIfCancellationRequested();
         // The live actor mutates before its render receipt. During ordinary
         // playback, retain a real copy of its previous rendered output while
-        // the item stays at the old transform. If capture cannot be admitted,
-        // use the existing opaque pair shield instead of showing mixed poses.
+        // every item stays at its old transform. If capture cannot be admitted,
+        // use the opaque shield instead of showing mixed poses.
         using var commitTiming=AssetLoadDiagnostics.Measure("MixedPoseShieldedCommit");
         using var retained=!explicitRequest&&controller.IsPlaying&&!PublicationBlank&&PublishedTimelineSeconds is not null
             ? RetainPreviousPresentation()
             : null;
-        if(retained is null)Hide("Preparing both preview tiles.");
+        if(retained is null)Hide("Preparing preview tiles.");
         try
         {
             if(!await upload(new(frame.ActorPose.Revision,++serial,frame.ActorPose.Primitives),ct)||actorView.LastRenderException is not null)
                 throw new InvalidOperationException("Actor pose upload was unavailable.");
             await Task.Run(()=>{ct.ThrowIfCancellationRequested();ensureCurrent();},ct);
             ct.ThrowIfCancellationRequested();
-            foreach(var (key,transform) in transforms)itemModels[key].Model.Transform=transform;
-            cameraFitted=true;displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;PublishedItemSeconds=frame.ItemSourceSeconds;
-            status.Text=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | Item source {frame.ItemSourceSeconds:0.###} s";
+            // Single dispatcher commit. No awaits or cancellation points between tiles.
+            if(cameras!=null)for(int i=0;i<items.Length;i++)items[i].View.Camera=cameras[i];
+            foreach(var (model,transform) in transforms)model.Transform=transform;
+            cameraFitted=true;displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;
+            PublishedItemSourceSeconds=published;status.Text=message;
             HasPublished=true;shield.Visibility=Visibility.Collapsed;
         }
         catch
         {
             // Do not uncover a partially mutated renderer on fault, close,
             // or an explicit seek that superseded this upload.
-            Hide("Preparing both preview tiles.");
+            Hide("Preparing preview tiles.");
             throw;
         }
     }
@@ -214,10 +308,16 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
             retentionTotalMs+=elapsed;retentionMaxMs=Math.Max(retentionMaxMs,elapsed);
         }
     }
-    private void FitItem(IReadOnlyDictionary<string,Matrix4x4> transforms,CancellationToken ct)
+    private static bool Valid(Matrix4x4 m)=>m.M14==0&&m.M24==0&&m.M34==0&&m.M44==1&&
+        float.IsFinite(m.M11)&&float.IsFinite(m.M12)&&float.IsFinite(m.M13)&&
+        float.IsFinite(m.M21)&&float.IsFinite(m.M22)&&float.IsFinite(m.M23)&&
+        float.IsFinite(m.M31)&&float.IsFinite(m.M32)&&float.IsFinite(m.M33)&&
+        float.IsFinite(m.M41)&&float.IsFinite(m.M42)&&float.IsFinite(m.M43);
+
+    private static PerspectiveCamera FitItem(ItemTile tile,IReadOnlyDictionary<string,Matrix4x4> transforms,CancellationToken ct)
     {
         var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
-        foreach(var (key,part) in itemModels)
+        foreach(var (key,part) in tile.Models)
         {
             ct.ThrowIfCancellationRequested();var m=transforms[key];int n=0;
             foreach(var vertex in part.Part.Positions)
@@ -229,18 +329,18 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         var center=(min+max)/2;double d=Math.Max(.1,(max-min).Length());
         if(!double.IsFinite(d)||!float.IsFinite(center.X)||!float.IsFinite(center.Y)||!float.IsFinite(center.Z))throw new InvalidOperationException("Rigid tile framing unavailable.");
         var c=new Point3D(center.X,center.Y,center.Z);var offset=new Vector3D(d*.95,d*.36,d*1.9);
-        camera.Position=c+offset;camera.LookDirection=-offset;camera.UpDirection=new Vector3D(0,1,0);
-        camera.NearPlaneDistance=Math.Max(.001,d*.01);camera.FarPlaneDistance=Math.Max(10,d*12);
+        return new PerspectiveCamera(c+offset,-offset,new Vector3D(0,1,0),38)
+            {NearPlaneDistance=Math.Max(.001,d*.01),FarPlaneDistance=Math.Max(10,d*12)};
     }
     private void Hide(string message)
     {
-        shield.Visibility=Visibility.Visible;shieldText.Text=message;
-        PublishedTimelineSeconds=null;PublishedActorSeconds=null;PublishedItemSeconds=null;
+        shield.Visibility=Visibility.Visible;shieldText.Text=message;status.Text="";
+        PublishedTimelineSeconds=null;PublishedActorSeconds=null;PublishedItemSourceSeconds=[];
     }
     private void Fail(Exception error)
     {
         if(disposed||lifetime.IsCancellationRequested)return;
-        controller.Pause();LastFailure=error.Message;Hide("Actor + item preview unavailable.");status.Text=error.Message;
+        controller.Pause();LastFailure=error.Message;Hide("Mixed preview unavailable.");status.Text=error.Message;
         play.IsEnabled=slider.IsEnabled=false;
     }
     public ValueTask DisposeAsync()

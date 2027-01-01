@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Deviant.Assets;
 using Deviant.Browser;
@@ -235,6 +236,182 @@ internal static class MixedPreviewUiChecks
             }
             finally{hold=false;release.TrySetResult();}
         }
+        await CheckGroupsAsync(plan,snapshot,geometry,actorCtor,ct);
         Check(Application.Current.Windows.Cast<Window>().All(w=>!w.IsVisible),"all preview fixtures remained unshown");
+    }
+
+    private static async Task CheckGroupsAsync(CinematicMixedPreviewPlan pair,RenderAssetSnapshot snapshot,
+        GeometryAsset geometry,ConstructorInfo actorCtor,CancellationToken ct)
+    {
+        Check(typeof(MixedCutscenePreviewWindow).GetConstructor([typeof(CinematicMixedPreviewGroupSession),
+            typeof(AssetViewportService),typeof(CancellationToken)])!=null,"window accepts the actual group session");
+        var frameCtor=typeof(CinematicMixedPreviewGroupFrame).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var budget=snapshot.MemoryBudget;
+        var revision=snapshot.Revision;
+        var part=geometry.Primitives.Single();
+        var items=Enumerable.Range(0,3).Select(i=>
+        {
+            ulong role=(ulong)(i+2);
+            var target=pair.ItemLink.Target with{AliasKey=role,ObjectGuid=(ulong)(20+i),StoredObjectLabel="Apple"};
+            return new CinematicMixedItemPlan(pair.Item with{ActionIndex=i+1,RoleKey=role,End=6.3},
+                pair.ItemLink with{Target=target});
+        }).ToArray();
+        var geometries=items.Select((_,i)=>geometry with
+        {
+            Primitives=[part with{Positions=part.Positions.Select(v=>v*(i+1)).ToArray()}]
+        }).ToArray();
+        CinematicMixedPreviewGroupPlan Plan(int n)=>new(pair.Entry,pair.Actor with{End=6.3},pair.ActorBinding,
+            Array.AsReadOnly(items[..n]),pair.Start,6.3);
+        var plan=Plan(3);
+        int samples=0,uploads=0,loads=0,retained=0,released=0;
+        bool stale=false,uploadFailure=false;
+        string invalid="";
+        TaskCompletionSource? sampling=null,preparing=null,uploading=null,finish=null;
+        static TaskCompletionSource Signal()=>new(TaskCreationOptions.RunContinuationsAsynchronously);
+        static float Seconds(double at,int i)=>(float)(at*(i+1)+i);
+        static float Offset(double at,int i)=>i==1?17:Seconds(at,i);
+        CinematicMixedPreviewGroupFrame Sample(double at,CancellationToken token)
+        {
+            samples++;
+            if(sampling is {} signal){signal.TrySetResult();preparing!.Task.WaitAsync(token).GetAwaiter().GetResult();}
+            var props=plan.Items.Select((p,i)=>new CinematicMixedItemFrame(p,Seconds(at,i),
+                new Dictionary<string,Matrix4x4>{{"item",Matrix4x4.CreateTranslation(Offset(at,i),i,0)}})).ToArray();
+            switch(invalid)
+            {
+                case "count": props=props[..^1];break;
+                case "identity": props[^1]=props[^1] with{Plan=props[^1].Plan with{}};break;
+                case "order": Array.Reverse(props);break;
+                case "keys": props[^1]=props[^1] with{PrimitiveTransforms=new Dictionary<string,Matrix4x4>{{"different",Matrix4x4.Identity}}};break;
+                case "matrix": props[^1]=props[^1] with{PrimitiveTransforms=new Dictionary<string,Matrix4x4>{{"item",Matrix4x4.Identity with{M41=float.NaN}}}};break;
+                case "perspective": props[^1]=props[^1] with{PrimitiveTransforms=new Dictionary<string,Matrix4x4>{{"item",Matrix4x4.Identity with{M14=.1f}}}};break;
+                case "clock": props[^1]=props[^1] with{SourceSeconds=float.NaN};break;
+            }
+            var actor=(ModelAnimationFrame)actorCtor.Invoke([invalid=="actor"?revision with{PhysicalSourceStamp="foreign"}:revision,
+                new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor"}}},
+                budget.Reserve(1024,"fixture group actor")]);
+            return (CinematicMixedPreviewGroupFrame)frameCtor.Invoke([invalid=="plan"?plan with{}:plan,at,(float)(at*.5),actor,
+                Array.AsReadOnly(props),budget.Reserve(1024,"fixture group frame")]);
+        }
+        void Ensure(){if(stale)throw new InvalidDataException("fixture stale group");}
+        Task Load(CancellationToken token){loads++;return Task.CompletedTask;}
+        async Task<bool> Upload(ViewportPoseFrame pose,CancellationToken token)
+        {
+            uploads++;
+            if(uploading is {} signal){signal.TrySetResult();await finish!.Task.WaitAsync(ct);}
+            token.ThrowIfCancellationRequested();
+            return !uploadFailure;
+        }
+        MixedCutscenePreviewWindow Open()=>new(plan,snapshot,geometries[..plan.Items.Count],Sample,Ensure,null,ct,Load,Upload);
+        static Viewport3D[] Views(Window window)=>Descendants(window).OfType<Viewport3D>().ToArray();
+        static GeometryModel3D Model(Viewport3D v)=>((Model3DGroup)((ModelVisual3D)v.Children[0]).Content).Children.OfType<GeometryModel3D>().Single();
+        static bool Hidden(MixedCutscenePreviewWindow w)=>w.PublicationBlank&&w.PublishedTimelineSeconds==null&&
+            w.PublishedActorSeconds==null&&w.PublishedItemSeconds==null&&w.PublishedItemSourceSeconds.Count==0;
+        bool Published(MixedCutscenePreviewWindow w,double at)=>!w.PublicationBlank&&w.PublishedTimelineSeconds==at&&
+            w.PublishedActorSeconds==(float)(at*.5)&&w.PublishedItemSourceSeconds.SequenceEqual(Enumerable.Range(0,plan.Items.Count).Select(i=>Seconds(at,i)))&&
+            Views(w).Select(v=>Model(v).Transform.Value.OffsetX).SequenceEqual(Enumerable.Range(0,plan.Items.Count).Select(i=>(double)Offset(at,i)));
+
+        try
+        {
+            await using var wrong=new MixedCutscenePreviewWindow(plan,snapshot,geometries[..2],Sample,Ensure,null,ct,Load,Upload);
+            throw new InvalidOperationException("Admitted wrong geometry count.");
+        }
+        catch(ArgumentException){Check(budget.UsedBytes==0,"wrong geometry count refused before allocation");}
+        using(var pressure=budget.Reserve(budget.MaximumBytes-120_000,"detached group pressure"))
+        {
+            try{await using var rejected=Open();throw new InvalidOperationException("Group ignored aggregate budget.");}
+            catch(Deviant.Core.ArchiveException e)when(e.Code=="AssetMemoryLimit")
+            {Check(budget.UsedBytes==pressure.Bytes,"all rigid tiles admitted against one budget or none allocated");}
+        }
+
+        foreach(int count in new[]{1,2,3})
+        {
+            plan=Plan(count);int loaded=loads;
+            await using(var w=Open())
+            {
+                Check(!w.IsVisible&&Hidden(w)&&Views(w).Length==count,$"{count} detached prop views start completely hidden");
+                await w.InitializeAsync();
+                var views=Views(w);
+                Check(Published(w,plan.Start)&&views.Select(v=>v.Camera).Distinct().Count()==count&&
+                    views.Select(v=>((MeshGeometry3D)Model(v).Geometry).Positions[1].X).SequenceEqual(Enumerable.Range(1,count).Select(i=>(double)i)),
+                    $"{count} independent geometries and cameras with identical primitive keys");
+                if(count>1)Check(Enumerable.Range(1,count).All(i=>Descendants(w).OfType<TextBlock>().Any(t=>t.Text.Contains($"Item {i}"))),
+                    "same-catalog item labels are unambiguous");
+                var root=(FrameworkElement)w.Content;
+                foreach(int width in new[]{680,1400,680})
+                {
+                    var size=new Size(width,560);
+                    root.Measure(size);root.Arrange(new Rect(size));root.UpdateLayout();
+                    var all=views.Cast<FrameworkElement>().Append(Descendants(w).OfType<AssetViewport>().Single()).ToArray();
+                    var bounds=all.Select(v=>v.TransformToAncestor(root).TransformBounds(new Rect(v.RenderSize))).ToArray();
+                    Check(bounds.All(b=>b.Width>=240&&b.Height>=100&&new Rect(size).Contains(b))&&
+                        !bounds.Where((b,i)=>bounds.Skip(i+1).Any(b.IntersectsWith)).Any()&&
+                        bounds.Select(b=>b.Left).Distinct().Count()==(width==680?2:count+1),
+                        $"{count} item arrangement at {width}px fits without overlap");
+                }
+                await w.SeekAsync(4.125);await w.SeekAsync(.75);
+                Check(Published(w,.75)&&loads==loaded+1,$"{count} clocks survive reverse seek, stored static item stays static");
+                int before=samples;await w.SeekAsync(plan.End);
+                Check(Hidden(w)&&samples==before,"exclusive group endpoint clears every clock without sampling");
+                await w.SeekAsync(Math.BitDecrement(plan.End));
+                Check(Published(w,Math.BitDecrement(plan.End)),"exact group predecessor survives elapsed-time rounding");
+            }
+            Check(budget.UsedBytes==0,$"{count} items release all render and frame reservations");
+        }
+
+        foreach(string fault in new[]{"count","plan","identity","order","keys","matrix","perspective","clock","actor","stale","upload"})
+        {
+            await using(var w=Open())
+            {
+                await w.InitializeAsync();
+                var old=Views(w).Select(v=>Model(v).Transform).ToArray();
+                int before=uploads;
+                invalid=fault;stale=fault=="stale";uploadFailure=fault=="upload";
+                try{await w.SeekAsync(2.3);throw new Exception("Invalid group admitted: "+fault);}
+                catch(Exception)when(w.LastFailure!=null){}
+                finally{invalid="";stale=uploadFailure=false;}
+                Check(Hidden(w)&&Views(w).Select(v=>Model(v).Transform).SequenceEqual(old)&&
+                    uploads-before==(fault is "stale" or "upload"?1:0),$"group {fault} refusal cannot mutate a subset or publish clocks");
+            }
+            Check(budget.UsedBytes==0,$"group {fault} rejection releases its owner");
+        }
+
+        foreach(string end in new[]{"publish","seek","close"})
+        {
+            await using var w=Open();
+            await w.InitializeAsync();
+            long held=budget.UsedBytes;
+            w.RetainPresentationOverride=()=>{retained++;return new CallbackLease(()=>released++);};
+            sampling=Signal();preparing=Signal();uploading=Signal();finish=Signal();
+            var play=Descendants(w).OfType<Button>().Single(b=>Equals(b.Content,"Play"));
+            try
+            {
+                play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await sampling.Task.WaitAsync(ct);
+                Check(Published(w,plan.Start)&&retained==released,"group preparation keeps the prior complete presentation");
+                sampling=null;preparing.TrySetResult();
+                await uploading.Task.WaitAsync(ct);
+                Check(Published(w,plan.Start)&&retained==released+1&&budget.UsedBytes==held+2048,
+                    "actor mutation retains prior image, all original item poses, clocks and frame owner");
+                play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(end=="publish")
+                {
+                    uploading=null;finish.TrySetResult();
+                    while(retained!=released)await Task.Delay(5,ct);
+                    Check(w.PublishedTimelineSeconds is {} at&&at>plan.Start&&Published(w,at)&&budget.UsedBytes==held,
+                        "retained image hands off to one qualified group and releases its frame");
+                }
+                else
+                {
+                    bool close=end=="close";
+                    var next=close?w.DisposeAsync().AsTask():w.SeekAsync(2.25);
+                    Check(Hidden(w)&&!next.IsCompleted,"explicit seek or close immediately shields a pending group");
+                    uploading=null;finish.TrySetResult();await next.WaitAsync(ct);
+                    Check(retained==released&&(close?Hidden(w)&&budget.UsedBytes==0:Published(w,2.25)&&budget.UsedBytes==held),
+                        close?"group close drains retained presentation and source":"superseded group upload cannot publish over a seek");
+                }
+            }
+            finally{sampling=uploading=null;preparing.TrySetResult();finish.TrySetResult();}
+        }
+        Check(budget.UsedBytes==0,"all group transactions settled");
     }
 }

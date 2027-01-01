@@ -16,7 +16,7 @@ public partial class AudioWindow
         await using var catalog=new TextureCatalogSession(owner.Snapshot,entry.Revision,referenceProvider:refs);
         using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
         var models=new NativeModelSession(texture,budget);
-        using var mixed=await Task.Run(()=>CinematicMixedPreviewSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
+        using var mixed=await Task.Run(()=>CinematicMixedPreviewGroupSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
         Verify();await EnsureViewportServiceAsync(token);Verify();
         await using var window=new MixedCutscenePreviewWindow(mixed,viewportService!,token){Owner=this};
         window.ShowDialog();

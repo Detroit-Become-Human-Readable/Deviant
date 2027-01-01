@@ -153,6 +153,18 @@ internal static class MixedPreviewPlannerChecks
             "group ends before any selected same-role ambiguity without bridging");
         var tooMany=Clock(4,55,1,4,item with{Target=target with{AliasKey=55,ObjectGuid=505}});
         Check(Group(Entry(actor,rigid,second,third,tooMany)) is null,"bounded group refuses more than three roles");
+        var groupEntry=Entry(actor,rigid,second,third);
+        var groupCensus=CinematicMixedPreviewCensus.Scan([groupEntry,entry],Bind,censusBudget,includeGroups:true);
+        Check(groupCensus.Complete&&groupCensus.Candidates.SequenceEqual([groupEntry,entry])&&groupCensus.GroupPlans.Count==2&&
+            ReferenceEquals(groupCensus.GroupPlans[0].Entry,groupEntry)&&groupCensus.GroupPlans[0].Items.Count==3&&
+            ReferenceEquals(groupCensus.GroupPlans[1].Entry,entry)&&groupCensus.GroupPlans[1].Items.Count==1,
+            "explicit group census retains all selected roles in candidate order");
+        var legacyCensus=CinematicMixedPreviewCensus.Scan([groupEntry,entry],Bind,censusBudget);
+        Check(legacyCensus.Candidates.SequenceEqual([entry])&&legacyCensus.GroupPlans.Count==0&&censusBudget.UsedBytes==0,
+            "legacy census remains single item and scratch is released");
+        var cappedGroup=CinematicMixedPreviewCensus.Scan([groupEntry,entry],Bind,censusBudget,maximumLists:1,includeGroups:true);
+        Check(!cappedGroup.Complete&&cappedGroup.GroupPlans.Count==1&&cappedGroup.GroupPlans[0].Items.Count==3,
+            "group census cap preserves complete observed groups");
         Check(Group(Entry(actor,rigid,second) with{Complete=false}) is null&&Group(Entry(actor,rigid,second with{End=double.NaN})) is null,
             "group retains complete clock/provenance gate");
         Check(CinematicMixedPreviewPlanner.TryPlan(entry,_=>actorBinding) is null,"same row cannot be both a character and item source");

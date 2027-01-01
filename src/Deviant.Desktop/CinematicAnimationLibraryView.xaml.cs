@@ -282,7 +282,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     private bool HasMixedPreview(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
     {
         if(mixedCandidate is {} cached&&ReferenceEquals(cached.Entry,entry)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility))return cached.Candidate;
-        bool result=CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility) is not null;
+        bool result=CinematicMixedPreviewPlanner.TryPlanGroup(entry,registry,compatibility) is not null;
         mixedCandidate=(entry,registry,compatibility,result);return result;
     }
     private async void PreviewMixedCutscene_Click(object sender,RoutedEventArgs e)

@@ -10,22 +10,23 @@ public static class CinematicMixedPreviewCensus
     public sealed record Result(IReadOnlyList<CinematicCutsceneEntry> Candidates,int Visited,int Matches)
     {
         public bool Complete=>Visited==Matches;
+        public IReadOnlyList<CinematicMixedPreviewGroupPlan> GroupPlans {get;init;}=[];
     }
 
     public static Result Scan(IReadOnlyList<CinematicCutsceneEntry> entries,CinematicRegistryRoleIndex registry,
-        CinematicRigCompatibilityIndex compatibility,AssetMemoryBudget memory,CancellationToken token=default)=>
+        CinematicRigCompatibilityIndex compatibility,AssetMemoryBudget memory,CancellationToken token=default,bool includeGroups=false)=>
         Scan(entries,row=>CinematicOverlapCensus.FromRetained(row,registry,compatibility),memory,token,
-            eligible:e=>e.Revision==registry.Revision&&e.Revision==compatibility.Revision);
+            eligible:e=>e.Revision==registry.Revision&&e.Revision==compatibility.Revision,includeGroups:includeGroups);
 
     public static Result Scan(IReadOnlyList<CinematicCutsceneEntry> entries,
         Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,AssetMemoryBudget memory,CancellationToken token=default,
-        int maximumLists=MaximumLists,long maximumWork=MaximumWork,Func<CinematicCutsceneEntry,bool>? eligible=null)
+        int maximumLists=MaximumLists,long maximumWork=MaximumWork,Func<CinematicCutsceneEntry,bool>? eligible=null,bool includeGroups=false)
     {
         ArgumentNullException.ThrowIfNull(entries);ArgumentNullException.ThrowIfNull(bind);ArgumentNullException.ThrowIfNull(memory);
         if(maximumLists is <1 or >MaximumLists||maximumWork is <1 or >MaximumWork)throw new ArgumentOutOfRangeException(nameof(maximumLists));
         token.ThrowIfCancellationRequested();
         using var scratch=memory.Reserve(8L*1024*1024,"bounded retained mixed actor/item census");
-        var hits=new List<CinematicCutsceneEntry>();long work=0;int visited=0;
+        var hits=new List<CinematicCutsceneEntry>();var groups=new List<CinematicMixedPreviewGroupPlan>();long work=0;int visited=0;
         foreach(var entry in entries)
         {
             token.ThrowIfCancellationRequested();
@@ -50,9 +51,13 @@ public static class CinematicMixedPreviewCensus
             if(!hasItem){visited++;continue;}
             if(cost>maximumWork-work)break;
             work+=cost;
-            if(CinematicMixedPreviewPlanner.TryPlan(entry,bind,token) is not null)hits.Add(entry);
+            if(includeGroups)
+            {
+                if(CinematicMixedPreviewPlanner.TryPlanGroup(entry,bind,token) is {} group){hits.Add(entry);groups.Add(group);}
+            }
+            else if(CinematicMixedPreviewPlanner.TryPlan(entry,bind,token) is not null)hits.Add(entry);
             visited++;
         }
-        return new(hits.ToArray(),visited,entries.Count);
+        return new(hits.ToArray(),visited,entries.Count){GroupPlans=groups.ToArray()};
     }
 }

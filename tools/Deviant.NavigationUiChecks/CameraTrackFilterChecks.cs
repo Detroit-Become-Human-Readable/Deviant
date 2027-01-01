@@ -89,6 +89,25 @@ internal static class CameraTrackFilterChecks
         Check(entries.Single(e=>e.DisplayName=="C partial") is {Complete:false,CameraTracks:{ObservedActions:1,Complete:false}},"decoded partial list retains proven camera action");
         Check(entries.Single(e=>e.DisplayName=="D malformed") is {Complete:false,CameraTracks:{ObservedActions:0,Complete:false}},"malformed key never a positive");
         Check(entries.Single(e=>e.DisplayName=="E unknown").CameraTracks==new CinematicCameraTrackSummary(0,true),"unknown optional channel not treated as known camera");
+        var roleRow=new CinematicActionReference(script,hash,10,20,hash,"action",new(11,0),new(2033,1),script,
+            new(true,14,"fixture"),MovieAliasResolutionStatus.Unique,new MovieAliasEntry(11,"Orchard gatherer",0),null,null,null,bytes.Length,trailer);
+        var target=new MovieStoredObjectTarget(22,MovieStoredObjectTargetKind.Fallback,22,"Apple fruit",new(MovieAliasTargetContextStatus.Text,0,"",100),19,1,2,3,4);
+        var model=new CinematicStoredCatalogSource(script,hash,script,0,1,0,0,1,[],"fixture");
+        var link=new CinematicStoredItemLink(target,model,new(hash,1,[0u],"fixture"),[]);
+        var itemRow=roleRow with{Keys=new(22,0),PrimaryRole=new MovieAliasEntry(22,"Prop role",0),StoredItems=[link]};
+        var mixedEntry=entries[0] with{ExactIndexedAnimations=[roleRow,itemRow]};
+        Check(CinematicAnimationLibraryView.MatchesCutsceneFilter(mixedEntry,"orchard",false,true)&&
+            CinematicAnimationLibraryView.MatchesCutsceneFilter(mixedEntry,"APPLE",false,true)&&
+            !CinematicAnimationLibraryView.MatchesCutsceneFilter(mixedEntry,"orchard",false)&&
+            !CinematicAnimationLibraryView.MatchesCutsceneFilter(mixedEntry with{CameraTracks=null},"apple",true,true)&&
+            !CinematicAnimationLibraryView.MatchesCutsceneFilter(mixedEntry with{ExactIndexedAnimations=[roleRow]},"orchard",false,true),
+            "mixed search includes stored actor and item names only for item-bearing lists and respects camera intersection");
+        var actorClock=new CinematicCutsceneActionClock(0,11,0,1,true,roleRow);
+        var itemClock=new CinematicCutsceneActionClock(1,22,0,1,true,itemRow);
+        var mixedPlan=new CinematicMixedPreviewGroupPlan(mixedEntry,actorClock,new CinematicOverlapCensus.Binding(11,script,script,script,script,true),[new(itemClock,link)],0,1);
+        var mixedChoice=new CinematicAnimationLibraryView.CutsceneChoice(mixedEntry,2,4){MixedGroup=mixedPlan};
+        Check(mixedChoice.DisplayLabel.StartsWith("Orchard gatherer + 1 item | ",StringComparison.Ordinal)&&mixedChoice.DisplayLabel.EndsWith(" v2",StringComparison.Ordinal),
+            "mixed candidate labels lead with actor and item count before the generic cutscene name");
         long held=budget.UsedBytes;
         using(var capped=new CinematicCutsceneCatalog(budget,0))
         {
