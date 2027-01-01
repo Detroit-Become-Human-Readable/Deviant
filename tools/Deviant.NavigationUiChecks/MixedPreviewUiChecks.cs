@@ -266,6 +266,7 @@ internal static class MixedPreviewUiChecks
         var plan=Plan(3);
         int samples=0,uploads=0,loads=0,retained=0,released=0;
         bool stale=false,uploadFailure=false;
+        int secondUploadCount=0;
         string invalid="";
         TaskCompletionSource? sampling=null,preparing=null,uploading=null,finish=null;
         static TaskCompletionSource Signal()=>new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -290,8 +291,16 @@ internal static class MixedPreviewUiChecks
             var actor=(ModelAnimationFrame)actorCtor.Invoke([invalid=="actor"?revision with{PhysicalSourceStamp="foreign"}:revision,
                 new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor",Positions=part.Positions.Select(v=>v+new Vector3(0,(float)at,0)).ToArray(),Bounds=new(new Vector3(0,(float)at,0),new Vector3(1,1+(float)at,0))}}},
                 budget.Reserve(1024,"fixture group actor")]);
+            CinematicMixedActorFrame? second=null;
+            if(plan.SecondActor is {} companion&&invalid!="missingSecond")
+            {
+                var pose=(ModelAnimationFrame)actorCtor.Invoke([invalid=="foreignSecond"?revision with{PhysicalSourceStamp="other"}:revision,
+                    new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor",Bounds=new(Vector3.Zero,Vector3.One)}}},
+                    budget.Reserve(1024,"second actor")]);
+                second=new(invalid=="wrongSecond"?companion with{}:companion,(float)(at*2),pose);
+            }
             return (CinematicMixedPreviewGroupFrame)frameCtor.Invoke([invalid=="plan"?plan with{}:plan,at,(float)(at*.5),actor,
-                Array.AsReadOnly(props),budget.Reserve(1024,"fixture group frame")]);
+                Array.AsReadOnly(props),budget.Reserve(1024,"fixture group frame"),second]);
         }
         void Ensure(){if(stale)throw new InvalidDataException("fixture stale group");}
         Task Load(CancellationToken token){loads++;return Task.CompletedTask;}
@@ -300,9 +309,11 @@ internal static class MixedPreviewUiChecks
             uploads++;
             if(uploading is {} signal){signal.TrySetResult();await finish!.Task.WaitAsync(ct);}
             token.ThrowIfCancellationRequested();
+            if(invalid=="secondUpload"&&++secondUploadCount==2)return false;
             return !uploadFailure;
         }
-        MixedCutscenePreviewWindow Open()=>new(plan,snapshot,geometries[..plan.Items.Count],Sample,Ensure,null,ct,Load,Upload);
+        MixedCutscenePreviewWindow Open()=>new(plan,snapshot,geometries[..plan.Items.Count],Sample,Ensure,null,ct,Load,Upload,
+            plan.SecondActor==null?null:snapshot);
         static Viewport3D[] Views(Window window)=>Descendants(window).OfType<Viewport3D>().ToArray();
         static GeometryModel3D Model(Viewport3D v)=>((Model3DGroup)((ModelVisual3D)v.Children[0]).Content).Children.OfType<GeometryModel3D>().Single();
         static bool Hidden(MixedCutscenePreviewWindow w)=>w.PublicationBlank&&w.PublishedTimelineSeconds==null&&
@@ -387,8 +398,11 @@ internal static class MixedPreviewUiChecks
             requests++;
             if(pending is {} started){started.TrySetResult();await Task.Delay(Timeout.Infinite,token);}
             if(refuse)throw new InvalidDataException("Unresolved moving reference.");
-            return (CinematicMixedStoredLayout)layoutCtor.Invoke([pin,anchor,Matrix4x4.CreateTranslation(2,0,0)*anchor,
+            var layout=(CinematicMixedStoredLayout)layoutCtor.Invoke([pin,anchor,Matrix4x4.CreateTranslation(2,0,0)*anchor,
                 frame.Items.Select(i=>i.PrimitiveTransforms["item"]*anchor).ToArray(),frame.TimelineSeconds]);
+            if(frame.SecondActor!=null)typeof(CinematicMixedStoredLayout).GetProperty("SecondActorFromInPlace")!
+                .SetValue(layout,Matrix4x4.CreateTranslation(3,0,0)*anchor);
+            return layout;
         }
         async Task SetMode(MixedCutscenePreviewWindow window,bool enabled)
         {
@@ -448,6 +462,164 @@ internal static class MixedPreviewUiChecks
             Check(budget.UsedBytes==0,"shared view releases its mesh and frame reservations");
         }
 
+        var actorTwo=new CinematicMixedActorPlan(pair.Actor with{ActionIndex=5,RoleKey=90,End=6.3},pair.ActorBinding);
+        // Use the actual nested client grid. Helix's perspective projection is
+        // read from its camera core, WPF's item FieldOfView is horizontal.
+        async Task CheckFits(int propCount,bool two)
+        {
+            plan=Plan(propCount) with{SecondActor=two?actorTwo:null,OmittedRoles=two?["unmatched bottle"]:[]};
+            static Vector3[] Box(float w,float h,float d)=>Enumerable.Range(0,8).Select(i=>
+                new Vector3((i&1)==0?-w:w,(i&2)==0?0:h,(i&4)==0?-d:d)).ToArray();
+            var tall=Box(.012f,.44f,.012f);
+            var wide=Box(.45f,.045f,.03f);
+            var shaped=geometries[..propCount].Select((g,i)=>g with{Primitives=[part with{Positions=i%2==0?tall:wide}]}).ToArray();
+            var people=Box(.195f,1.76f,.135f);
+            CinematicMixedPreviewGroupFrame SampleFit(double at,CancellationToken token)
+            {
+                using var source=Sample(at,token);
+                ModelAnimationFrame Person()=>(ModelAnimationFrame)actorCtor.Invoke([revision,
+                    new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor",Positions=people,
+                        Bounds=new(new(-.195f,0,-.135f),new(.195f,1.76f,.135f))}}},budget.Reserve(1024,"tall actor")]);
+                var second=plan.SecondActor==null?null:new CinematicMixedActorFrame(plan.SecondActor,(float)at,Person());
+                return (CinematicMixedPreviewGroupFrame)frameCtor.Invoke([plan,at,(float)at,Person(),source.Items,
+                    budget.Reserve(1024,"fit frame"),second]);
+            }
+            await using var window=new MixedCutscenePreviewWindow(plan,snapshot,shaped,SampleFit,Ensure,null,ct,Load,Upload,two?snapshot:null);
+            var root=(FrameworkElement)window.Content;
+            var actorViews=Descendants(window).OfType<AssetViewport>().ToArray();
+            var props=Views(window);
+            async Task SizeTo(double width,double height)
+            {
+                var size=new Size(width,height);root.Measure(size);root.Arrange(new Rect(size));root.UpdateLayout();
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            }
+            await SizeTo(1144,721);
+            await window.InitializeAsync();
+            foreach(var size in new[]{new Size(1144,721),new Size(670,610),new Size(0,0),new Size(1570,730),new Size(1144,721)})
+            {
+                await SizeTo(size.Width,size.Height);
+                if(size.Width==0)continue;
+                foreach(var view in actorViews)
+                {
+                    var v=view.Viewport;var camera=(HelixToolkit.SharpDX.ICamera)v.CameraCore!;
+                    double aspect=v.ActualWidth/v.ActualHeight;
+                    var projection=camera.CreateViewMatrix()*camera.CreateProjectionMatrix((float)aspect);
+                    var points=people.Select(p=>Vector4.Transform(new Vector4(p,1),projection)).ToArray();
+                    var toolbar=(FrameworkElement)((FrameworkElement)((FrameworkElement)view.FindName("InspectionMode")).Parent).Parent;
+                    double inset=toolbar.ActualHeight+toolbar.Margin.Top;
+                    double y0=points.Min(p=>(1-p.Y/p.W)*.5*v.ActualHeight),y1=points.Max(p=>(1-p.Y/p.W)*.5*v.ActualHeight);
+                    double fill=(y1-y0)/(v.ActualHeight-inset);
+                    Console.WriteLine($"ACTOR FIT {plan.ActorCount}+{propCount} {size} tile={v.ActualWidth:F0}x{v.ActualHeight:F0} top={inset:F0} y={y0:F1}..{y1:F1} fill={fill:P1}");
+                    Check(points.All(p=>p.W>0&&Math.Abs(p.X/p.W)<1)&&y0>=inset&&y1<v.ActualHeight&&fill is >=.50 and <=.81,
+                        "character fills usable height below the toolbar without clipping");
+                }
+                for(int i=0;i<props.Length;i++)
+                {
+                    var v=props[i];var model=Model(v);
+                    var camera=(PerspectiveCamera)v.Camera;
+                    var f=camera.LookDirection;f.Normalize();var right=Vector3D.CrossProduct(f,camera.UpDirection);right.Normalize();
+                    var up=Vector3D.CrossProduct(right,f);
+                    double tx=Math.Tan(camera.FieldOfView*Math.PI/360),ty=tx*v.ActualHeight/v.ActualWidth;
+                    double fit=0;
+                    foreach(var point in ((MeshGeometry3D)model.Geometry).Positions)
+                    {
+                        var q=model.Transform.Transform(point)-camera.Position;
+                        double z=Vector3D.DotProduct(q,f);
+                        if(z<=camera.NearPlaneDistance||z>=camera.FarPlaneDistance)throw new Exception("Prop outside depth bounds.");
+                        fit=Math.Max(fit,Math.Max(Math.Abs(Vector3D.DotProduct(q,right)/(tx*z)),Math.Abs(Vector3D.DotProduct(q,up)/(ty*z))));
+                    }
+                    Check(fit is >.38 and <.96,$"WPF {i} fits both axes at {v.ActualWidth:F0}x{v.ActualHeight:F0}, limiting projected fraction {fit:F3}");
+                }
+            }
+            var subject=actorViews[0];
+            var broad=Box(2.5f,.35f,.1f);
+            subject.FrameIsolatedPose(new Dictionary<string,MeshPrimitive>{{"wide",part with{
+                Positions=broad,Bounds=new(new(-2.5f,0,-.1f),new(2.5f,.35f,.1f))}}},mixed:true);
+            var lens=(HelixToolkit.SharpDX.ICamera)subject.Viewport.CameraCore!;
+            var viewProjection=lens.CreateViewMatrix()*lens.CreateProjectionMatrix(
+                (float)(subject.Viewport.ActualWidth/subject.Viewport.ActualHeight));
+            var corners=broad.Select(p=>Vector4.Transform(new Vector4(p,1),viewProjection)).ToArray();
+            Check(corners.All(p=>p.W>0&&Math.Abs(p.X/p.W)<.86&&Math.Abs(p.Y/p.W)<1),
+                "wide actor pose also fits the horizontal field of view");
+            var manual=(HelixToolkit.Wpf.SharpDX.PerspectiveCamera)actorViews[0].Viewport.Camera!;
+            actorViews[0].RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,120)
+                {RoutedEvent=System.Windows.Input.Mouse.PreviewMouseWheelEvent});
+            manual.Position=new(8,3,2);manual.LookDirection=new(-5,-2,-1);
+            var propCamera=(PerspectiveCamera)props[0].Camera;propCamera.Position=new(10,0,0);
+            await SizeTo(690,650);await window.SeekAsync(3.2);
+            Check(manual.Position==new Point3D(8,3,2)&&manual.LookDirection==new Vector3D(-5,-2,-1)&&
+                props[0].Camera==propCamera&&propCamera.Position==new Point3D(10,0,0),"manual camera survives tile resize and seek");
+            actorViews[0].FrameRegion();
+            var direction=manual.LookDirection;direction.Normalize();var desired=new Vector3D(-5,-2,-1);desired.Normalize();
+            Check(manual.Position!=new Point3D(8,3,2)&&(direction-desired).Length<.0001,"explicit Frame resumes fitting along the chosen heading");
+        }
+        await CheckFits(2,true);
+        await CheckFits(3,false);
+        await CheckFits(1,false);
+        Check(budget.UsedBytes==0,"resized and restored cameras retain no frame or mesh leases");
+        foreach(int count in new[]{1,2,3})
+        {
+            plan=Plan(count) with{SecondActor=actorTwo,OmittedRoles=["Another object (unmatched key)"]};
+            int beforeLoads=loads;
+            await using(var window=Open())
+            {
+                window.EnableStoredView(Project);
+                await window.InitializeAsync();
+                Check(loads==beforeLoads+2&&window.PublishedSecondActorSeconds==(float)(plan.Start*2)&&Published(window,plan.Start),
+                    $"two actors and {count} items start in independent cameras with separate clocks");
+                Check(new CinematicAnimationLibraryView.CutsceneChoice(plan.Entry,1,1){MixedGroup=plan}.DisplayLabel
+                    .Contains($"Partial roles · {2+count} of {3+count} | 2 characters"),"browser counts both visible characters");
+                var root=(FrameworkElement)window.Content;
+                foreach(double width in new[]{680d,1024,1620,680})
+                {
+                    var size=new Size(width,700);
+                    root.Measure(size);root.Arrange(new Rect(size));root.UpdateLayout();
+                    var bounds=Descendants(window).Where(d=>d is Viewport3D or AssetViewport).Cast<FrameworkElement>()
+                        .Select(v=>v.TransformToAncestor(root).TransformBounds(new Rect(v.RenderSize))).ToArray();
+                    Check(bounds.Length==count+2&&bounds.All(b=>b.Width>185&&b.Height>70&&new Rect(size).Contains(b))&&
+                        !bounds.Where((b,i)=>bounds.Skip(i+1).Any(b.IntersectsWith)).Any(),
+                        $"two actor and {count} item tiles fit at width {width}");
+                }
+                await SetMode(window,true);
+                await window.SeekAsync(4.1);await window.SeekAsync(.78);
+                var canvas=Descendants(window).OfType<CinematicRigCanvas>().Single();
+                var view=Descendants(canvas).OfType<Viewport3D>().Single();
+                var models=(Model3DGroup)((ModelVisual3D)view.Children[1]).Content;
+                Check(models.IsFrozen&&models.Children.Count==2+count&&
+                    Math.Abs(models.Children[0].Transform.Value.OffsetY-22)<1e-5&&
+                    Math.Abs(models.Children[1].Transform.Value.OffsetY-23)<1e-5&&
+                    window.PublishedSecondActorSeconds==(float)(.78*2)&&window.PublishedStoredLayout?.SecondActorFromInPlace!=null,
+                    $"two same-key actor meshes and {count} items apply distinct placements in one shared camera");
+                root.Measure(new Size(1100,700));root.Arrange(new Rect(0,0,1100,700));root.UpdateLayout();
+                var lens=(OrthographicCamera)view.Camera;
+                double widthBefore=lens.Width;
+                canvas.PresentMixed(1,models,(new(-50,-1,0),new(80,1,1)));
+                Check(lens.Width>widthBefore&&lens.Width>130&&ReferenceEquals(((ModelVisual3D)view.Children[1]).Content,models),
+                    "camera lead widens framing without replacing the visible meshes");
+                await SetMode(window,false);
+                Check(Published(window,.78)&&window.PublishedSecondActorSeconds==(float)(.78*2),
+                    "two independent character clocks survive view changes");
+                await window.SeekAsync(plan.End);
+                Check(Hidden(window)&&window.PublishedSecondActorSeconds==null,"second actor clears at exclusive end");
+            }
+            Check(budget.UsedBytes==0,"both character view leases released");
+        }
+        foreach(string failure in new[]{"missingSecond","wrongSecond","foreignSecond","secondUpload"})
+        {
+            await using(var w=Open())
+            {
+                await w.InitializeAsync();
+                int before=uploads;
+                invalid=failure;
+                try{await w.SeekAsync(2);throw new Exception("Invalid second actor published.");}
+                catch(InvalidOperationException)when(w.LastFailure!=null){}
+                finally{invalid="";}
+                Check(Hidden(w)&&w.PublishedSecondActorSeconds==null&&uploads-before==(failure=="secondUpload"?2:0),
+                    $"two-character receipt refused and fully shielded on {failure}");
+            }
+            Check(budget.UsedBytes==0,"second actor failure releases both frames and all props");
+        }
+        plan=Plan(3);
         foreach(string fault in new[]{"count","plan","identity","order","keys","matrix","perspective","clock","actor","stale","upload"})
         {
             await using(var w=Open())
@@ -465,8 +637,10 @@ internal static class MixedPreviewUiChecks
             Check(budget.UsedBytes==0,$"group {fault} rejection releases its owner");
         }
 
+        foreach(bool dual in new[]{false,true})
         foreach(string end in new[]{"publish","seek","close"})
         {
+            plan=Plan(3) with{SecondActor=dual?actorTwo:null};
             await using var w=Open();
             await w.InitializeAsync();
             long held=budget.UsedBytes;
@@ -480,14 +654,16 @@ internal static class MixedPreviewUiChecks
                 Check(Published(w,plan.Start)&&retained==released,"group preparation keeps the prior complete presentation");
                 sampling=null;preparing.TrySetResult();
                 await uploading.Task.WaitAsync(ct);
-                Check(Published(w,plan.Start)&&retained==released+1&&budget.UsedBytes==held+2048,
+                Check(Published(w,plan.Start)&&retained==released+plan.ActorCount&&budget.UsedBytes==held+(1+plan.ActorCount)*1024&&
+                    (!dual||w.PublishedSecondActorSeconds==(float)(plan.Start*2)),
                     "actor mutation retains prior image, all original item poses, clocks and frame owner");
                 play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if(end=="publish")
                 {
                     uploading=null;finish.TrySetResult();
                     while(retained!=released)await Task.Delay(5,ct);
-                    Check(w.PublishedTimelineSeconds is {} at&&at>plan.Start&&Published(w,at)&&budget.UsedBytes==held,
+                    Check(w.PublishedTimelineSeconds is {} at&&at>plan.Start&&Published(w,at)&&budget.UsedBytes==held&&
+                        (!dual||w.PublishedSecondActorSeconds==(float)(at*2)),
                         "retained image hands off to one qualified group and releases its frame");
                 }
                 else

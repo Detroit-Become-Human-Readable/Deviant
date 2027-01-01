@@ -13,7 +13,10 @@ public sealed class CinematicMixedStoredLayout
     public ulong AddressId {get;}
     public Matrix4x4 Address {get;}
     public Matrix4x4 ActorFromInPlace {get;}
+    public Matrix4x4? SecondActorFromInPlace {get;internal init;}
     public IReadOnlyList<Matrix4x4> ItemOwners {get;}
+    // Extra camera padding only, never a pose, a placement or an authored camera.
+    public (Vector3 Minimum,Vector3 Maximum)? CameraLeadBounds {get;internal init;}
     public double TimelineSeconds {get;}
     public ResourceIdentity AddressSource {get;}
     public ResourceIdentity? Group=>Collection==null?null:AddressSource;
@@ -60,7 +63,7 @@ public sealed class CinematicMixedStoredLayout
 public sealed partial class CinematicMixedPreviewGroupSession
 {
     private sealed record PlacementSource(ArchiveSnapshot Source,CinematicRegistryRoleIndex.AddressPin? Pin,
-        CinematicSequenceSession.Actor Actor,NativeRigidItemAnimationSession[] Items,AssetMemoryBudget Budget);
+        CinematicSequenceSession.Actor Actor,CinematicSequenceSession.Actor? Second,NativeRigidItemAnimationSession[] Items,AssetMemoryBudget Budget);
     private readonly PlacementSource placement;
     private readonly SemaphoreSlim loadingAddress=new(1,1);
     private Matrix4x4? admittedAddress;
@@ -75,6 +78,7 @@ public sealed partial class CinematicMixedPreviewGroupSession
         if(!ReferenceEquals(frame.Plan,Plan)||!Plan.Contains(frame.TimelineSeconds)||frame.Items.Count!=Plan.Items.Count)
             throw new InvalidDataException("The frame does not belong to this mixed preview.");
         var actorRow=Plan.Actor.ExactRow!;
+        if(!ReferenceEquals(frame.SecondActor?.Plan,Plan.SecondActor))throw new InvalidDataException("Second character source changed.");
         if(actorRow.Keys.Secondary==0||Plan.Items.Any(i=>i.Item.ExactRow!.Keys.Secondary!=actorRow.Keys.Secondary))
             throw new InvalidDataException("These roles use different or moving references. Use the separate views.");
         if(placement.Pin is not {} pin)
@@ -122,16 +126,21 @@ public sealed partial class CinematicMixedPreviewGroupSession
                 extent,[actor,relative],items,token);
             else
             {
-                var key=(role.Keys.Primary,role.Keys.Secondary);
+                var roles=Plan.SecondActor is {} second?new[]{role,second.Clock.ExactRow!}:[role];
+                var keys=roles.Select(a=>(a.Keys.Primary,a.Keys.Secondary)).ToArray();
                 var confirmed=MovieAddressEvidenceReader.ReadLocalCharacters(bytes,script,entry.Script,entry.Revision,
-                    extent,[key],items,token);
-                if(!confirmed.TryGetValue(key,out var current)||current!=local)
-                    throw new ArchiveException("SourceChanged","Stored local character or address changed.");
+                    extent,keys,items,token);
+                for(int i=0;i<roles.Length;i++)
+                    if(!confirmed.TryGetValue(keys[i],out var current)||current!=roles[i].LocalCharacter||
+                        current.Address!=local.Address||roles[i].RelativeRole!=relative)
+                        throw new ArchiveException("SourceChanged","Stored local character or address changed.");
             }
             var doc=new MovieTimelineReader().DecodePrefix(4288,bytes,entry.ListStart,entry.ListEnd,token);
             if(!doc.Complete||doc.ListEnd!=entry.ListEnd||doc.ListSha256!=entry.ListSha256)
                 throw new InvalidDataException("The stored list changed.");
-            foreach(var clock in Plan.Items.Select(i=>i.Item).Prepend(Plan.Actor))
+            var clocks=Plan.Items.Select(i=>i.Item).Prepend(Plan.Actor);
+            if(Plan.SecondActor!=null)clocks=clocks.Prepend(Plan.SecondActor.Clock);
+            foreach(var clock in clocks)
             {
                 token.ThrowIfCancellationRequested();
                 var action=doc.Actions[clock.ActionIndex];
@@ -160,16 +169,21 @@ public sealed partial class CinematicMixedPreviewGroupSession
     private CinematicMixedStoredLayout Project(CinematicMixedPreviewGroupFrame frame,CinematicRegistryRoleIndex.AddressPin pin,
         Matrix4x4 anchor,CancellationToken token)
     {
-        var actor=placement.Actor;var binding=actor.Clip.Binding;var seconds=frame.ActorSourceSeconds;
-        if(frame.ActorPose.Revision!=Plan.Entry.Revision||frame.ActorPose.StoredRootMotionSource!=null||
-            frame.ActorPose.StoredRootMotionRefusal!=null||binding.ClipIdentity!=frame.ActorClip||
-            binding.Revision!=frame.ActorPose.Revision||actor.Clip.Skin.Skeleton.Skins.Count!=frame.ActorPose.Primitives.Count||
-            actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart)!=seconds||
-            !binding.HasRigidOwnerSample(0)||!binding.HasRigidOwnerSample(seconds)||
-            !float.IsFinite(binding.TranslationScale)||binding.TranslationScale<=0)
-            throw new InvalidDataException("Shared view needs a fully skinned actor and a qualified rigid owner.");
-        var actorOwner=CinematicRigLayout.RelativeOwner(binding,binding.RootLocalAt(seconds));
-        var placed=CinematicMixedStoredLayout.Place(actorOwner,anchor);
+        Matrix4x4 ProjectActor(CinematicSequenceSession.Actor actor,ModelAnimationFrame pose,ResourceIdentity clip,float seconds)
+        {
+            var binding=actor.Clip.Binding;
+            if(pose.Revision!=Plan.Entry.Revision||pose.StoredRootMotionSource!=null||pose.StoredRootMotionRefusal!=null||
+                binding.ClipIdentity!=clip||binding.Revision!=pose.Revision||actor.Clip.Skin.Skeleton.Skins.Count!=pose.Primitives.Count||
+                actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart)!=seconds||
+                !binding.HasRigidOwnerSample(0)||!binding.HasRigidOwnerSample(seconds)||
+                !float.IsFinite(binding.TranslationScale)||binding.TranslationScale<=0)
+                throw new InvalidDataException("Every shared character needs complete skinning and a qualified rigid owner.");
+            var owner=CinematicRigLayout.RelativeOwner(binding,binding.RootLocalAt(seconds));
+            return CinematicMixedStoredLayout.Place(owner,anchor);
+        }
+        var placed=ProjectActor(placement.Actor,frame.ActorPose,frame.ActorClip,frame.ActorSourceSeconds);
+        Matrix4x4? secondPlaced=frame.SecondActor is {} second?
+            ProjectActor(placement.Second!,second.Pose,second.Clip,second.SourceSeconds):null;
         var owners=new Matrix4x4[Plan.Items.Count];
         for(int i=0;i<owners.Length;i++)
         {
@@ -187,6 +201,43 @@ public sealed partial class CinematicMixedPreviewGroupSession
                 _=CinematicMixedStoredLayout.Place(matrix,anchor);
             }
         }
-        return new(pin,anchor,placed,owners,frame.TimelineSeconds);
+        return new(pin,anchor,placed,owners,frame.TimelineSeconds)
+        {
+            SecondActorFromInPlace=secondPlaced,
+            CameraLeadBounds=secondPlaced==null?null:CameraLead(frame.TimelineSeconds,owners,anchor,token)
+        };
+    }
+
+    // Anticipate a departing prop over one second, using only decoded owner samples.
+    // Fading the padding to zero at the horizon keeps a future jump from moving the
+    // camera abruptly. No history is kept, so a reverse seek gives the same padding.
+    private (Vector3 Minimum,Vector3 Maximum)? CameraLead(double timeline,Matrix4x4[] owners,
+        Matrix4x4 address,CancellationToken token)
+    {
+        var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
+        double end=Math.BitDecrement(Plan.End);
+        for(int i=0;i<owners.Length;i++)
+        {
+            var item=placement.Items[i];var segment=item.PreviewSegment!;
+            var current=owners[i].Translation;
+            for(int step=1;step<10;step++)
+            {
+                token.ThrowIfCancellationRequested();
+                double at=Math.Min(end,timeline+step*.1);
+                if(at<=timeline)break;
+                float seconds=segment.SourceSeconds(at-segment.TimelineStart);
+                Vector3 future;
+                try{future=CinematicMixedStoredLayout.Place(item.StoredOwner(seconds),address).Translation;}
+                catch(InvalidDataException){break;} // No padding from unsupported future samples.
+                if(future!=current)
+                {
+                    float t=(float)(at-timeline);
+                    var hint=Vector3.Lerp(current,future,1-t*t);
+                    min=Vector3.Min(min,hint);max=Vector3.Max(max,hint);
+                }
+                if(at==end)break;
+            }
+        }
+        return min.X<=max.X?(min,max):null;
     }
 }

@@ -14,13 +14,16 @@ public sealed record CinematicMixedPreviewPlan(CinematicCutsceneEntry Entry,Cine
 
 
 public sealed record CinematicMixedItemPlan(CinematicCutsceneActionClock Item,CinematicStoredItemLink ItemLink);
-/// <summary>One retained character occurrence and the exact selected set of independently declared rigid items.
+public sealed record CinematicMixedActorPlan(CinematicCutsceneActionClock Clock,CinematicOverlapCensus.Binding Binding);
+/// <summary>One or two retained characters and the exact selected set of independently declared rigid items.
 /// Common half-open clock only; no placement or runtime attachment claim.</summary>
 public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry,CinematicCutsceneActionClock Actor,
     CinematicOverlapCensus.Binding ActorBinding,IReadOnlyList<CinematicMixedItemPlan> Items,double Start,double End)
 {
+    public CinematicMixedActorPlan? SecondActor {get;init;}
+    public int ActorCount=>SecondActor==null?1:2;
     public IReadOnlyList<string> OmittedRoles {get;init;}=[];
-    public string CoverageLabel=>OmittedRoles.Count==0?"":$"Partial roles · {1+Items.Count} of {1+Items.Count+OmittedRoles.Count}";
+    public string CoverageLabel=>OmittedRoles.Count==0?"":$"Partial roles · {ActorCount+Items.Count} of {ActorCount+Items.Count+OmittedRoles.Count}";
     public bool Contains(double timelineSeconds)=>double.IsFinite(timelineSeconds)&&Start<=timelineSeconds&&timelineSeconds<End;
 }
 /// <summary>Pure bounded conservative candidate discovery. Payload and actual direct animation/rig
@@ -131,12 +134,13 @@ public static class CinematicMixedPreviewPlanner
             previousEnd=row.ActionEnd;
         }
 
+        CinematicMixedActorPlan? secondActor=null;
         var omitted=new List<string>();
         if(entry.ExactIndexedAnimations.Any(r=>r.LocalCharacter!=null))
         {
-            // Local fallback groups are a single exact take. A first-in-list character is
-            // a display choice only, never a claim that any shared prop belongs to them.
-            if(maximumItems!=MaximumGroupItems||actorCandidates.Count==0||activity.Actions.Count>MovieAddressEvidenceReader.MaximumLocalRoles||
+            // A second actor is only eligible within a fully checked local take.
+            // Action order is for display and never assigns props to a character.
+            if(maximumItems!=MaximumGroupItems||actorCandidates.Count is <1 or >2||activity.Actions.Count>MovieAddressEvidenceReader.MaximumLocalRoles||
                 activity.Actions.Select(a=>a.RoleKey).Distinct().Count()!=activity.Actions.Count)return null;
             var first=actorCandidates.Values.MinBy(v=>v.Clock.ActionIndex);
             if(first.Clock.ExactRow?.LocalCharacter is not {} anchor||anchor.AddressAlias==0||
@@ -163,11 +167,7 @@ public static class CinematicMixedPreviewPlanner
                         !actorCandidates.TryGetValue(clock.ActionIndex,out var candidate)||candidate.Binding.ObjectGuid!=actor.ObjectGuid)
                         return null;
                     if(clock.ActionIndex!=first.Clock.ActionIndex)
-                    {
-                        string actorLabel=actor.Label;
-                        if(actorLabel.Length>64||actorLabel.Any(char.IsControl))actorLabel=$"Character at action {clock.ActionIndex+1}";
-                        omitted.Add($"{actorLabel} (one-character view)");
-                    }
+                        secondActor=new(clock,candidate.Binding);
                     continue;
                 }
                 if(row.StoredItems.Count!=1||row.StoredItems[0] is not {Target.Kind:MovieStoredObjectTargetKind.Fallback} item||
@@ -197,7 +197,7 @@ public static class CinematicMixedPreviewPlanner
                 omitted.Add($"{name} (unmatched key 0x{missing:X8})");
             }
             if(omitted.Count>3)return null; // Bound retained omission text per browse hit.
-            actorCandidates.Clear();actorCandidates.Add(first.Clock.ActionIndex,first);
+            if(secondActor!=null)actorCandidates.Remove(secondActor.Clock.ActionIndex);
         }
         // The opt-in group path retains every distinct qualified item role.
         // A shared mesh/catalog is not a shared performer: each declaration
@@ -213,7 +213,9 @@ public static class CinematicMixedPreviewPlanner
         if(uniqueItems.Select(a=>a.Link.Target.ObjectGuid).Distinct().Count()!=uniqueItems.Length||
             uniqueItems.Any(a=>a.Clock.RoleKey==uniqueActor.Clock.RoleKey||
                 a.Link.Target.ObjectGuid==uniqueActor.Binding.ObjectGuid||a.Link.Model.Catalog==uniqueActor.Binding.Catalog||
-                a.Link.Model.Container==uniqueActor.Binding.Container))return null;
+                a.Link.Model.Container==uniqueActor.Binding.Container||
+                secondActor!=null&&(a.Link.Model.Container==secondActor.Binding.Container||
+                    a.Link.Model.Catalog==secondActor.Binding.Catalog)))return null;
         foreach(var sameCatalog in uniqueItems.GroupBy(a=>a.Link.Model.Catalog))
             if(sameCatalog.Select(a=>(a.Link.Model.Container,a.Link.Model.CatalogSha256)).Distinct().Count()!=1)return null;
         foreach(var sameContainer in uniqueItems.GroupBy(a=>a.Link.Model.Container))
@@ -235,6 +237,8 @@ public static class CinematicMixedPreviewPlanner
                     !interval.UniqueActions.TryGetValue(uniqueActor.Clock.RoleKey,out int actorIndex)||
                     !actorCandidates.TryGetValue(actorIndex,out var actorCandidate))
                 {if(result is not null)break;continue;}
+                if(secondActor!=null&&interval.UniqueActions.GetValueOrDefault(secondActor.Clock.RoleKey,-1)!=secondActor.Clock.ActionIndex)
+                    return null;
                 var selected=new List<CinematicMixedItemPlan>(uniqueItems.Length);
                 foreach(var item in uniqueItems)
                 {
@@ -252,7 +256,7 @@ public static class CinematicMixedPreviewPlanner
                         !result.Items.Select(i=>i.Item.ActionIndex).SequenceEqual(selected.Select(i=>i.Item.ActionIndex)))break;
                     result=result with{End=interval.End};
                 }
-                else result=new(entry,actorCandidate.Clock,actorCandidate.Binding,selected.AsReadOnly(),interval.Start,interval.End);
+                else result=new(entry,actorCandidate.Clock,actorCandidate.Binding,selected.AsReadOnly(),interval.Start,interval.End){SecondActor=secondActor};
             }
             return result==null||omitted.Count==0?result:result with{OmittedRoles=omitted.AsReadOnly()};
         }

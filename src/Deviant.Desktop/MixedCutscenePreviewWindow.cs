@@ -8,12 +8,14 @@ using Deviant.Browser;
 
 namespace Deviant.Desktop;
 
-/// <summary>One exact common stored clock, one actor and independently framed rigid items.</summary>
+/// <summary>One exact common stored clock, one or two characters and independently framed rigid items.</summary>
 public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
 {
     private readonly CinematicMixedPreviewGroupPlan plan;
     private readonly CinematicMixedPreviewPlan? pair;
     private readonly AssetViewport actorView=new();
+    private readonly AssetViewport? secondView;
+    private readonly Func<ViewportPoseFrame,CancellationToken,Task<bool>>? secondUpload;
     private readonly Func<CancellationToken,Task> load;
     private readonly Func<double,CancellationToken,IDisposable> sample;
     private readonly Func<ViewportPoseFrame,CancellationToken,Task<bool>> upload;
@@ -30,11 +32,30 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     {
         public CinematicMixedItemPlan Source {get;}=source;
         public Viewport3D View {get;}=new();
+        private GeometryBounds? bounds;
+        internal bool HasBounds=>bounds!=null;
+        private PerspectiveCamera? automatic;
+        private Point3D position;
+        private Vector3D look;
+        internal void Fit(GeometryBounds? next=null)
+        {
+            if(next!=null)bounds=next;
+            if(bounds is not {} box)return;
+            if(automatic!=null&&(!ReferenceEquals(View.Camera,automatic)||automatic.Position!=position||
+                automatic.LookDirection!=look||automatic.UpDirection!=new Vector3D(0,1,0)||automatic.FieldOfView!=38))return;
+            double width=View.ActualWidth,height=View.ActualHeight;
+            if(automatic==null&&(width<2||height<2)){width=960;height=540;}
+            if(!MixedTileFit.TryFit(box,new(-.95,-.36,-1.9),new(0,1,0),38,true,width,height,0,0,out var fit))return;
+            if(automatic==null)View.Camera=automatic=new PerspectiveCamera{FieldOfView=38,UpDirection=new(0,1,0)};
+            automatic.Position=position=fit.Position;
+            automatic.LookDirection=look=fit.Look;
+            automatic.NearPlaneDistance=fit.Near;automatic.FarPlaneDistance=fit.Far;
+        }
         public Dictionary<string,(MeshPrimitive Part,GeometryModel3D Model)> Models {get;}=new(StringComparer.Ordinal);
     }
     private readonly ItemTile[] items;
     private readonly AssetMemoryBudget.Reservation renderMemory;
-    private bool disposed,refreshing,cameraFitted;
+    private bool disposed,refreshing;
     private Task? initialization,disposal;
     private ulong serial;
     private (double Elapsed,double Absolute)? explicitSeek;
@@ -46,6 +67,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     public bool PublicationBlank=>shield.Visibility==Visibility.Visible;
     public double? PublishedTimelineSeconds{get;private set;}
     public float? PublishedActorSeconds{get;private set;}
+    public float? PublishedSecondActorSeconds{get;private set;}
     public IReadOnlyList<float> PublishedItemSourceSeconds{get;private set;}=[];
     public float? PublishedItemSeconds=>PublishedItemSourceSeconds.Count==1?PublishedItemSourceSeconds[0]:null;
     public string? LastFailure{get;private set;}
@@ -53,13 +75,13 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     public MixedCutscenePreviewWindow(CinematicMixedPreviewSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewGroupSession source,AssetViewportService service,CancellationToken token=default)
-        :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token)
+        :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token,secondModel:source.SecondActorModel)
     {EnableStoredView(source.GetStoredLayoutAsync);}
     // The existing actor tile supports the same detached load/upload overrides.
     public MixedCutscenePreviewWindow(CinematicMixedPreviewPlan plan,RenderAssetSnapshot actorModel,GeometryAsset itemGeometry,
         Func<double,CancellationToken,CinematicMixedPreviewFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
         Func<CancellationToken,Task>? loadOverride=null,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride=null)
-        :this(plan,AsGroup(plan),actorModel,[itemGeometry],sample,ensureCurrent,service,token,loadOverride,uploadOverride){}
+        :this(plan,AsGroup(plan),actorModel,[itemGeometry],sample,ensureCurrent,service,token,loadOverride,uploadOverride,null){}
 
     private static CinematicMixedPreviewGroupPlan AsGroup(CinematicMixedPreviewPlan plan)
     {
@@ -69,18 +91,22 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
 
     internal MixedCutscenePreviewWindow(CinematicMixedPreviewGroupPlan plan,RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> itemGeometries,
         Func<double,CancellationToken,CinematicMixedPreviewGroupFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
-        Func<CancellationToken,Task>? loadOverride=null,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride=null)
-        :this(null,plan,actorModel,itemGeometries,sample,ensureCurrent,service,token,loadOverride,uploadOverride){}
+        Func<CancellationToken,Task>? loadOverride=null,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride=null,
+        RenderAssetSnapshot? secondModel=null)
+        :this(null,plan,actorModel,itemGeometries,sample,ensureCurrent,service,token,loadOverride,uploadOverride,secondModel){}
 
     private MixedCutscenePreviewWindow(CinematicMixedPreviewPlan? pair,CinematicMixedPreviewGroupPlan plan,
         RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> itemGeometries,Func<double,CancellationToken,IDisposable> sample,
         Action ensureCurrent,AssetViewportService? service,CancellationToken token,
-        Func<CancellationToken,Task>? loadOverride,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride)
+        Func<CancellationToken,Task>? loadOverride,Func<ViewportPoseFrame,CancellationToken,Task<bool>>? uploadOverride,
+        RenderAssetSnapshot? secondModel)
     {
         ArgumentNullException.ThrowIfNull(plan);ArgumentNullException.ThrowIfNull(actorModel);ArgumentNullException.ThrowIfNull(itemGeometries);
         ArgumentNullException.ThrowIfNull(sample);ArgumentNullException.ThrowIfNull(ensureCurrent);
         token.ThrowIfCancellationRequested();
         if(!double.IsFinite(plan.Start)||!double.IsFinite(plan.End)||plan.End<=plan.Start||!double.IsFinite(plan.End-plan.Start)||
+            (plan.SecondActor==null)!=(secondModel==null)||secondModel!=null&&
+                (secondModel.Revision!=plan.Entry.Revision||!ReferenceEquals(secondModel.MemoryBudget,actorModel.MemoryBudget))||
             actorModel.Revision!=plan.Entry.Revision||plan.Items.Count is <1 or >CinematicMixedPreviewPlanner.MaximumGroupItems||
             itemGeometries.Count!=plan.Items.Count||itemGeometries.Any(g=>g is null||g.Primitives.Count is <1 or >8192)||
             service is null&&(loadOverride is null||uploadOverride is null))throw new ArgumentException("Invalid mixed preview source.");
@@ -88,10 +114,26 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         items=plan.Items.Select(item=>new ItemTile(item)).ToArray();
         this.plan=plan;this.sample=sample;this.ensureCurrent=ensureCurrent;displayedTime=plan.Start;
         if(service is not null)actorView.SetService(service);
-        load=loadOverride??(ct=>actorView.LoadSnapshotAsync(actorModel,ct));
+        if(secondModel!=null)
+        {
+            secondView=new AssetViewport();
+            if(service!=null)secondView.SetService(service);
+            secondUpload=uploadOverride??((pose,ct)=>secondView.UpdatePoseAsync(pose,ct));
+        }
+        load=async ct=>
+        {
+            if(loadOverride!=null)await loadOverride(ct);
+            else await actorView.LoadSnapshotAsync(actorModel,ct);
+            if(secondModel!=null)
+            {
+                ct.ThrowIfCancellationRequested();
+                if(loadOverride!=null)await loadOverride(ct);
+                else await secondView!.LoadSnapshotAsync(secondModel,ct);
+            }
+        };
         upload=uploadOverride??((pose,ct)=>actorView.UpdatePoseAsync(pose,ct));
-        Title=$"Actor + {(items.Length==1?"item":items.Length+" items")} preview - {plan.Entry.DisplayName}";
-        Width=items.Length==1?1080:1160;Height=items.Length==1?700:760;MinWidth=650;MinHeight=items.Length==1?460:560;
+        Title=$"{(secondView==null?"Actor":"Two characters")} + {(items.Length==1?"item":items.Length+" items")} preview - {plan.Entry.DisplayName}";
+        Width=items.Length==1?1080:1160;Height=items.Length==1?700:760;MinWidth=650;MinHeight=secondView!=null&&items.Length==3?680:items.Length==1?460:560;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ThemePalette.ApplyWindow(this);
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,9)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
@@ -100,7 +142,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(viewDescription);
         if(plan.OmittedRoles.Count!=0)
         {
-            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing the first stored character and matched items.",
+            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing verified characters and matched items.",
                 FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)};
             head.Children.Add(coverage);
             string reasons="Omitted · "+string.Join(" · ",plan.OmittedRoles);
@@ -116,6 +158,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         status=new TextBlock{Text="Preparing exact source poses.",TextWrapping=TextWrapping.Wrap};foot.Children.Add(status);
         root.Children.Add(viewGrid);viewGrid.Children.Add(tiles);
         AddTile(actorView,Label(plan.Actor.ExactRow?.RoleName,"Character")+" (isolated, in place)");
+        if(secondView!=null)AddTile(secondView,Label(plan.SecondActor!.Clock.ExactRow?.RoleName,"Second character")+" (isolated, in place)");
         var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));mat.Freeze();
         long bytes=itemGeometries.Sum(g=>checked(g.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536));
         renderMemory=actorModel.MemoryBudget.Reserve(bytes,"mixed rigid WPF mesh data");
@@ -142,6 +185,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                     tile.Models.Add(part.Key,(part,model));group.Children.Add(model);
                 }
                 tile.View.Children.Add(new ModelVisual3D{Content=group});
+                tile.View.SizeChanged+=(_,_)=>{if(!disposed)tile.Fit();};
             }
             ArrangeTiles(Width-24);
             tiles.SizeChanged+=(_,e)=>ArrangeTiles(e.NewSize.Width);
@@ -172,20 +216,21 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     }
     private void ArrangeTiles(double width)
     {
-        int count=items.Length+1;
-        int columns=count==2||width<count*310?2:count;
+        int count=items.Length+plan.ActorCount;
+        int columns=width>=count*310?count:count==5&&width>=930?3:2;
         if(tiles.ColumnDefinitions.Count==columns)return;
         tiles.ColumnDefinitions.Clear();tiles.RowDefinitions.Clear();
         for(int col=0;col<columns;col++)tiles.ColumnDefinitions.Add(new());
-        int rows=count>columns?2:1;
+        int rows=(count+columns-1)/columns;
         for(int row=0;row<rows;row++)tiles.RowDefinitions.Add(new());
-        bool spanActor=count==3&&rows==2;
+        bool spanActor=count==3&&rows==2&&secondView==null;
         for(int i=0;i<count;i++)
         {
             var tile=tiles.Children[i];
             Grid.SetColumn(tile,spanActor&&i>0?1:i%columns);
             Grid.SetRow(tile,spanActor&&i>0?i-1:i/columns);
             Grid.SetRowSpan(tile,spanActor&&i==0?2:1);
+            Grid.SetColumnSpan(tile,i==count-1&&i%columns!=columns-1&&!spanActor?columns-i%columns:1);
         }
     }
     private static string Label(string? value,string fallback)=>string.IsNullOrWhiteSpace(value)||value.Any(char.IsControl)?fallback:value.Length<=128?value:value[..128]+".";
@@ -218,13 +263,13 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     // Borrow the original frame until upload and the last source check complete. The
     // caller owns exactly one disposable even when identity or ordering is rejected.
     private readonly record struct FrameView(double TimelineSeconds,float ActorSourceSeconds,
-        ModelAnimationFrame ActorPose,IReadOnlyList<CinematicMixedItemFrame> Items);
+        ModelAnimationFrame ActorPose,IReadOnlyList<CinematicMixedItemFrame> Items,CinematicMixedActorFrame? Second=null);
     private FrameView Inspect(IDisposable receipt)=>receipt switch
     {
         CinematicMixedPreviewFrame p when pair!=null&&ReferenceEquals(p.Plan,pair)=>
             new(p.TimelineSeconds,p.ActorSourceSeconds,p.ActorPose,[new(items[0].Source,p.ItemSourceSeconds,p.ItemPrimitiveTransforms)]),
         CinematicMixedPreviewGroupFrame g when pair==null&&ReferenceEquals(g.Plan,plan)=>
-            new(g.TimelineSeconds,g.ActorSourceSeconds,g.ActorPose,g.Items),
+            new(g.TimelineSeconds,g.ActorSourceSeconds,g.ActorPose,g.Items,g.SecondActor),
         _=>throw new InvalidOperationException("Mixed frame source changed.")
     };
 
@@ -248,8 +293,13 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         if(frame.TimelineSeconds!=at||frame.ActorPose.Revision!=plan.Entry.Revision||frame.ActorPose.Primitives.Count==0||
             !float.IsFinite(frame.ActorSourceSeconds)||frame.ActorSourceSeconds<0||frame.Items.Count!=items.Length)
             throw new InvalidOperationException("Mixed frame source changed.");
+        if(!ReferenceEquals(frame.Second?.Plan,plan.SecondActor)||frame.Second is {} companion&&
+            (!float.IsFinite(companion.SourceSeconds)||companion.SourceSeconds<0||
+             companion.Pose.Revision!=plan.Entry.Revision||companion.Pose.Primitives.Count==0||
+             ReferenceEquals(companion.Pose,frame.ActorPose)))
+            throw new InvalidOperationException("Second character source changed.");
         var transforms=new List<(GeometryModel3D Model,MatrixTransform3D Transform)>();
-        var cameras=cameraFitted?null:new PerspectiveCamera[items.Length];
+        int changedItems=0;
         var clocks=new float[items.Length];
         for(int i=0;i<items.Length;i++)
         {
@@ -263,25 +313,33 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                 if(!item.PrimitiveTransforms.TryGetValue(key,out var m)||!Valid(m))
                     throw new InvalidOperationException("Mixed item primitive unavailable.");
                 var transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
+                if(!tile.HasBounds||part.Model.Transform.Value!=transform.Value)changedItems|=1<<i;
                 transform.Freeze();transforms.Add((part.Model,transform));
             }
-            if(cameras!=null)cameras[i]=FitItem(tile,item.PrimitiveTransforms,ct);
+
         }
         var published=Array.AsReadOnly(clocks);
         string itemTimes=items.Length==1?$"Item source {clocks[0]:0.###} s":
             string.Join(" | ",clocks.Select((time,i)=>$"Item {i+1} source {time:0.###} s"));
-        string message=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | {itemTimes}";
+        string actorTimes=frame.Second is {} second?$"Characters {frame.ActorSourceSeconds:0.###} s / {second.SourceSeconds:0.###} s":
+            $"Character source {frame.ActorSourceSeconds:0.###} s";
+        string message=$"Stored time {at:0.###} s | {actorTimes} | {itemTimes}";
         preparation?.Dispose();
         ct.ThrowIfCancellationRequested();
         if(StoredView.IsChecked==true&&receipt is CinematicMixedPreviewGroupFrame group)
         {
             if(await PresentStoredAsync(group,ct))
             {
-                displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;
+                displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;PublishedSecondActorSeconds=frame.Second?.SourceSeconds;
                 PublishedItemSourceSeconds=published;status.Text=message;HasPublished=true;
                 shield.Visibility=Visibility.Collapsed;return;
             }
         }
+        // Prepare bounds from this exact pose. Keep the last complete fit on
+        // each tile until both actor uploads and the final source check succeed.
+        var bounds=changedItems==0?null:new GeometryBounds?[items.Length];
+        if(bounds!=null)for(int i=0;i<items.Length;i++)
+            if((changedItems&(1<<i))!=0)bounds[i]=ItemBounds(items[i],frame.Items[i].PrimitiveTransforms,ct);
         if(storedCanvas!=null)
         {
             Hide("Restoring separate views.");
@@ -293,23 +351,28 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         // use the opaque shield instead of showing mixed poses.
         using var commitTiming=AssetLoadDiagnostics.Measure("MixedPoseShieldedCommit");
         using var retained=!explicitRequest&&controller.IsPlaying&&!PublicationBlank&&PublishedTimelineSeconds is not null
-            ? RetainPreviousPresentation()
+            ? RetainPreviousPresentation(actorView)
             : null;
-        if(retained is null)Hide("Preparing preview tiles.");
+        using var retainedSecond=retained!=null&&secondView!=null?RetainPreviousPresentation(secondView):null;
+        if(retained==null||secondView!=null&&retainedSecond==null)Hide("Preparing preview tiles.");
         try
         {
             if(!await upload(new(frame.ActorPose.Revision,++serial,frame.ActorPose.Primitives),ct)||actorView.LastRenderException is not null)
                 throw new InvalidOperationException("Actor pose upload was unavailable.");
+            ct.ThrowIfCancellationRequested();
+            if(frame.Second is {} next&&(!await secondUpload!(new(next.Pose.Revision,++serial,next.Pose.Primitives),ct)||
+                secondView!.LastRenderException!=null))throw new InvalidOperationException("Second character pose upload was unavailable.");
             await Task.Run(()=>{ct.ThrowIfCancellationRequested();ensureCurrent();},ct);
             ct.ThrowIfCancellationRequested();
             // Follow the admitted skinned pose rather than the original model's bind bounds.
             // The retained actor image remains in place until this whole group is published;
             // an explicit user camera edit still overrides the optional automatic framing.
-            actorView.FrameIsolatedPose(frame.ActorPose.Primitives);
+            actorView.FrameIsolatedPose(frame.ActorPose.Primitives,mixed:true);
+            if(frame.Second!=null)secondView!.FrameIsolatedPose(frame.Second.Pose.Primitives,mixed:true);
             // Single dispatcher commit. No awaits or cancellation points between tiles.
-            if(cameras!=null)for(int i=0;i<items.Length;i++)items[i].View.Camera=cameras[i];
+            if(bounds!=null)for(int i=0;i<items.Length;i++)if(bounds[i] is {} box)items[i].Fit(box);
             foreach(var (model,transform) in transforms)model.Transform=transform;
-            cameraFitted=true;displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;
+            displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;PublishedSecondActorSeconds=frame.Second?.SourceSeconds;
             PublishedItemSourceSeconds=published;status.Text=message;
             HasPublished=true;shield.Visibility=Visibility.Collapsed;
         }
@@ -321,14 +384,14 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
             throw;
         }
     }
-    private IDisposable? RetainPreviousPresentation()
+    private IDisposable? RetainPreviousPresentation(AssetViewport view)
     {
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
         retentionAttempts++;
         try
         {
             string refusal="override unavailable";
-            var lease=RetainPresentationOverride is {} retain?retain():actorView.TryRetainPosePresentation(out refusal);
+            var lease=RetainPresentationOverride is {} retain?retain():view.TryRetainPosePresentation(out refusal);
             if(lease is not null)retentionSuccesses++;
             else retentionRefusals[refusal]=retentionRefusals.GetValueOrDefault(refusal)+1;
             return lease;
@@ -345,7 +408,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         float.IsFinite(m.M31)&&float.IsFinite(m.M32)&&float.IsFinite(m.M33)&&
         float.IsFinite(m.M41)&&float.IsFinite(m.M42)&&float.IsFinite(m.M43);
 
-    private static PerspectiveCamera FitItem(ItemTile tile,IReadOnlyDictionary<string,Matrix4x4> transforms,CancellationToken ct)
+    private static GeometryBounds ItemBounds(ItemTile tile,IReadOnlyDictionary<string,Matrix4x4> transforms,CancellationToken ct)
     {
         var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
         foreach(var (key,part) in tile.Models)
@@ -357,16 +420,14 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                 var v=Vector3.Transform(vertex,m);min=Vector3.Min(min,v);max=Vector3.Max(max,v);
             }
         }
-        var center=(min+max)/2;double d=Math.Max(.1,(max-min).Length());
-        if(!double.IsFinite(d)||!float.IsFinite(center.X)||!float.IsFinite(center.Y)||!float.IsFinite(center.Z))throw new InvalidOperationException("Rigid tile framing unavailable.");
-        var c=new Point3D(center.X,center.Y,center.Z);var offset=new Vector3D(d*.95,d*.36,d*1.9);
-        return new PerspectiveCamera(c+offset,-offset,new Vector3D(0,1,0),38)
-            {NearPlaneDistance=Math.Max(.001,d*.01),FarPlaneDistance=Math.Max(10,d*12)};
+        if(!float.IsFinite(min.LengthSquared())||!float.IsFinite(max.LengthSquared()))
+            throw new InvalidOperationException("Rigid tile framing unavailable.");
+        return new(min,max);
     }
     private void Hide(string message)
     {
         shield.Visibility=Visibility.Visible;shieldText.Text=message;status.Text="";
-        PublishedTimelineSeconds=null;PublishedActorSeconds=null;PublishedItemSourceSeconds=[];
+        PublishedTimelineSeconds=null;PublishedActorSeconds=null;PublishedSecondActorSeconds=null;PublishedItemSourceSeconds=[];
     }
     private void Fail(Exception error)
     {
@@ -397,7 +458,11 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                 diagnostic?.Complete();
             }
             ReleaseStoredView();
-            try{await actorView.DisposeAsync();}
+            try
+            {
+                try{await actorView.DisposeAsync();}
+                finally{if(secondView!=null)await secondView.DisposeAsync();}
+            }
             finally{renderMemory.Dispose();closeRegistration.Dispose();lifetime.Dispose();}
         }
     }

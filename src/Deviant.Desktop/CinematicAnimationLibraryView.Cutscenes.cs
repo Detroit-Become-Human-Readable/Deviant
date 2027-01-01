@@ -16,7 +16,7 @@ public partial class CinematicAnimationLibraryView
     {
         public bool ShowCameraTracks {get;init;}
         public CinematicMixedPreviewGroupPlan? MixedGroup {get;init;}
-        public string MixedLabel=>MixedGroup is {} group?(group.OmittedRoles.Count>0?group.CoverageLabel+" | ":"")+$"{SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character")} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{(Versions>1?$" v{Version}":"")}":"";
+        public string MixedLabel=>MixedGroup is {} group?(group.OmittedRoles.Count>0?group.CoverageLabel+" | ":"")+$"{(group.ActorCount==2?"2 characters":SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character"))} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{(Versions>1?$" v{Version}":"")}":"";
         public string CameraLabel=>ShowCameraTracks&&Entry.CameraTracks is {ObservedActions:>0} c?$" | {c.ObservedActions:N0} camera {(c.ObservedActions==1?"action":"actions")}{(c.Complete?"":" (partial census)") }":"";
         public string DisplayLabel=>MixedGroup is not null?MixedLabel+CameraLabel:$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
     }
@@ -367,7 +367,7 @@ public partial class CinematicAnimationLibraryView
             bool old=updating;updating=true;try{CutsceneList.ItemsSource=cutscenePage;CutsceneList.SelectedItem=preferred is null?null:cutscenePage.SingleOrDefault(e=>ReferenceEquals(e.Entry,preferred));}finally{updating=old;}
             if(CutsceneList.SelectedItem is CutsceneChoice)RefreshCutsceneActions(true);
             if(mixedResult is {} census)
-                CutsceneCount.Text=$"{sorted.Length:N0} actor + item {(sorted.Length==1?"candidate":"candidates")} from {census.Visited:N0}/{census.Matches:N0} matching retained lists checked. One character and up to three stored items; source and motion validated when opened."+
+                CutsceneCount.Text=$"{sorted.Length:N0} actor + item {(sorted.Length==1?"candidate":"candidates")} from {census.Visited:N0}/{census.Matches:N0} matching retained lists checked. Up to two characters and three stored items. Source and motion are validated when opened."+
                     (!census.Complete?" Partial scan reached its work limit; narrow the cutscene, role or item search.":"");
             else if(sequential)CutsceneCount.Text=sorted.Length==0?"No single actor sequences match the retained timing and rig data."
                 :$"{sorted.Length:N0} single actor {(sorted.Length==1?"candidate":"candidates")}. Preview checks each clip on demand.";

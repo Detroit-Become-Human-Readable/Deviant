@@ -155,9 +155,14 @@ internal static class MixedPreviewPlannerChecks
         CinematicMixedPreviewGroupPlan? LocalPlan(params CinematicCutsceneActionClock[] clocks)=>
             CinematicMixedPreviewPlanner.TryPlanGroup(Entry(clocks),MixedBind);
         var subset=LocalPlan(alternate,visible,absent,primary);
-        Check(subset is {Items.Count:1,Actor.ActionIndex:0,OmittedRoles.Count:2}&&subset.Items[0].Item==visible&&
-            subset.OmittedRoles[0].Contains("00000008")&&subset.OmittedRoles[1].Contains("second"),
-            "partial fallback view selects the first stored action and explains the other actor and missing key");
+        Check(subset is {Items.Count:1,Actor.ActionIndex:0,SecondActor.Clock.ActionIndex:2,OmittedRoles.Count:1}&&subset.Items[0].Item==visible&&
+            subset.OmittedRoles[0].Contains("00000008")&&subset.CoverageLabel=="Partial roles · 3 of 4",
+            "partial fallback retains both characters and the matched item with only the missing key omitted");
+        var extraActor=LocalClock(Clock(1,88,1,4),local with{AliasKey=88,ObjectGuid=808,Label="third"});
+        Check(LocalPlan(primary,alternate,visible,extraActor)==null&&
+            LocalPlan(primary,visible,alternate with{ExactRow=alternate.ExactRow! with{
+                LocalCharacter=alternate.ExactRow.LocalCharacter! with{ObjectGuid=local.ObjectGuid}}})==null,
+            "a third character or repeated character GUID cannot be silently omitted");
         Check(CinematicMixedPreviewPlanner.TryPlan(Entry(primary,visible,absent,alternate),MixedBind)==null&&
             LocalPlan(primary,absent)==null,"no implicit legacy subset and no preview without a matched prop");
         Check(LocalPlan(primary,visible,alternate with{ExactRow=alternate.ExactRow! with{

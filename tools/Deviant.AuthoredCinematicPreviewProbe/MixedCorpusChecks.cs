@@ -11,6 +11,53 @@ internal static class MixedCorpusChecks
 {
     private const long MaximumBytes=2L*1024*1024*1024;
 
+    private static async Task CheckFramingAsync(CinematicMixedPreviewGroupSession group,CancellationToken token)
+    {
+        // Compare the visible all-mesh envelope across the throw. Never infer attachment
+        // or drop a remote prop to keep either character close to the camera.
+        var ranges=new List<string>();
+        float rawStart=0,leadStart=0,previous=0,previousLead=0,peakStep=0,peakLeadStep=0;
+        for(int i=0;i<=78;i+=i==0?50:1)
+        {
+            double at=i/10d;
+            using var frame=group.SampleAt(at,token);
+            var layout=await group.GetStoredLayoutAsync(frame,token);
+            Vector3 lo=new(float.PositiveInfinity),hi=new(float.NegativeInfinity);
+            void Include(MeshPrimitive mesh,Matrix4x4 matrix)
+            {
+                foreach(var p in mesh.Positions)
+                {
+                    var v=Vector3.Transform(p,matrix);
+                    lo=Vector3.Min(lo,v);hi=Vector3.Max(hi,v);
+                }
+            }
+            foreach(var part in frame.ActorPose.Primitives.Values)Include(part,layout.ActorFromInPlace);
+            foreach(var part in frame.SecondActor!.Pose.Primitives.Values)Include(part,layout.SecondActorFromInPlace!.Value);
+            for(int j=0;j<frame.Items.Count;j++)
+                foreach(var part in group.ItemGeometries[j].Primitives)
+                    Include(part,layout.FromRigidHierarchy(frame.Items[j].PrimitiveTransforms[part.Key]));
+            float radius=Vector3.Distance(lo,hi)*.5f;
+            if(!float.IsFinite(radius)||radius<=0)throw new InvalidDataException("Invalid all-mesh framing extent.");
+            if(layout.CameraLeadBounds is {} padding)
+            {
+                lo=Vector3.Min(lo,padding.Minimum);hi=Vector3.Max(hi,padding.Maximum);
+            }
+            float lead=Vector3.Distance(lo,hi)*.5f;
+            if(!float.IsFinite(lead)||lead<radius)throw new InvalidDataException("Camera padding lost current geometry.");
+            if(i==0){rawStart=radius*1.08f;leadStart=lead*1.08f;}
+            radius=Math.Max(rawStart,radius);lead=Math.Max(leadStart,lead);
+            if(i>50)
+            {
+                peakStep=Math.Max(peakStep,Math.Abs(radius-previous));
+                peakLeadStep=Math.Max(peakLeadStep,Math.Abs(lead-previousLead));
+            }
+            previous=radius;previousLead=lead;
+            ranges.Add($"{at:F1}={radius:F2}/{lead:F2}");
+        }
+        Console.WriteLine($"FRAMING {group.Plan.Entry.Script.Ordinal} peakStep={peakStep:F4} leadStep={peakLeadStep:F4} {string.Join(" ",ranges)}");
+    }
+
+
     // Independent expected origins from the pinned sparse registry and inline stream probes.
     // Match fixture identities, never picker order, role display text or a shared catalog.
     private static async Task VerifyStoredAsync(CinematicMixedPreviewGroupSession group,CinematicMixedPreviewGroupFrame first,
@@ -270,7 +317,7 @@ internal static class MixedCorpusChecks
                 }
                 var census=CinematicMixedPreviewCensus.Scan(localEntries,registry,compatibility,budget,token,includeGroups:true);
                 if(localEntries.Length!=2||census.GroupPlans.Count!=2||
-                    census.GroupPlans.Any(p=>p.Items.Count!=2||p.OmittedRoles.Count!=2||!p.OmittedRoles.Any(s=>s.Contains("6E638B19"))))
+                    census.GroupPlans.Any(p=>p.Items.Count!=2||p.SecondActor==null||p.OmittedRoles.Count!=1||!p.OmittedRoles.Any(s=>s.Contains("6E638B19"))))
                     throw new InvalidDataException("Missing bounded local fallback groups or omitted roles.");
                 foreach(var e in rows.Where(e=>e.Script.Ordinal==262966||e.Script.Ordinal==240469&&e.ListStart==9768))
                     if(CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token)!=null)
@@ -298,14 +345,44 @@ internal static class MixedCorpusChecks
                     if(plan.Actor.ExactRow!.LocalCharacter is {} local)
                     {
                         bool one=entry.Script.Ordinal==262345;
+                        await CheckFramingAsync(group,ct);
                         if(local.Catalog.CatalogId!=150||plan.ActorBinding.Skeleton.MemberPath?.EndsWith("/2013/32")!=true||
                             plan.ActorBinding.NodeArray.MemberPath?.EndsWith("/2138/32")!=true||
                             !plan.Items.Select(i=>i.Item.ExactRow!.RawClip.Id).SequenceEqual(new uint[]{22516,23217}))
                             throw new InvalidDataException("Local cast changed.");
+                        if(plan.SecondActor is not {} companion||companion.Clock.ExactRow!.LocalCharacter?.Catalog.CatalogId!=473||
+                            companion.Binding.Skeleton.MemberPath?.EndsWith("/2013/193")!=true||
+                            companion.Binding.NodeArray.MemberPath?.EndsWith("/2138/193")!=true||
+                            first.SecondActor is not {} priorActor||later.SecondActor is not {} secondMid||reverse.SecondActor is not {} reverseSecond||
+                            priorActor.Clip!=companion.Clock.ExactRow.Clip||priorActor.SourceSeconds!=reverseSecond.SourceSeconds||
+                            priorActor.Pose.Revision!=entry.Revision||!ReferenceEquals(priorActor.Plan,companion)||
+                            group.SecondActorModel?.MemoryBudget!=budget||group.ActorModel.MemoryBudget!=budget)
+                            throw new InvalidDataException("Second exact character proof is absent.");
+                        int moving=0,total=0;
+                        foreach(var (key,part) in priorActor.Pose.Primitives)
+                        {
+                            if(!part.Positions.SequenceEqual(reverseSecond.Pose.Primitives[key].Positions)||
+                                part.Positions.Count!=secondMid.Pose.Primitives[key].Positions.Count)
+                                throw new InvalidDataException("Second actor failed reverse seek.");
+                            foreach(var (a,b) in part.Positions.Zip(secondMid.Pose.Primitives[key].Positions))
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                if(!float.IsFinite(a.LengthSquared())||!float.IsFinite(b.LengthSquared()))throw new InvalidDataException("Nonfinite second actor.");
+                                total++;if(Vector3.DistanceSquared(a,b)>1e-10f)moving++;
+                            }
+                        }
+                        if(moving==0)throw new InvalidDataException("Second character did not move.");
                         var startPose=await group.GetStoredLayoutAsync(first,ct);
                         var mid=await group.GetStoredLayoutAsync(later,ct);
                         var last=await group.GetStoredLayoutAsync(predecessor,ct);
                         var back=await group.GetStoredLayoutAsync(reverse,ct);
+                        var secondOrigin=one?new Vector3(-9.251123f,.115596f,25.543406f):new Vector3(-25.123365f,.111239f,21.237455f);
+                        if(startPose.SecondActorFromInPlace is not {} matrix||
+                            !(Vector3.Distance(matrix.Translation,secondOrigin)<.0001f)||matrix!=back.SecondActorFromInPlace||startPose.CameraLeadBounds!=back.CameraLeadBounds||
+                            mid.SecondActorFromInPlace==null||mid.SecondActorFromInPlace==matrix||last.SecondActorFromInPlace==null||
+                            startPose.ActorFromInPlace==matrix||plan.CoverageLabel!="Partial roles · 4 of 5")
+                            throw new InvalidDataException("Second origin/clock or reverse pose is unqualified.");
+                        Console.WriteLine($"PASS SECOND {entry.Script.Ordinal}/{entry.ListStart} start={matrix.Translation} later={mid.SecondActorFromInPlace.Value.Translation} vertices={moving}/{total} {plan.CoverageLabel}");
                         Vector3[] expected=one?[new(-13.24834f,.115577f,24.89691f),new(-13.23466f,.954332f,25.18820f),new(-13.24835f,.988390f,24.89691f)]:
                             [new(-26.25595f,.111257f,17.34992f),new(-26.51308f,.950035f,17.48734f),new(-26.25588f,.984069f,17.34990f)];
                         var origins=startPose.ItemOwners.Prepend(startPose.ActorFromInPlace).Select(m=>m.Translation).ToArray();

@@ -76,10 +76,16 @@ public sealed partial class MixedCutscenePreviewWindow
             if(layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=items.Length||
                 layout.AddressSource.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId)
                 throw new InvalidOperationException("Stored view source changed.");
-            var actor=frame.ActorPose.Primitives.Values;
-            long vertices=actor.Sum(p=>(long)p.Positions.Count);
-            long indices=actor.Sum(p=>(long)p.Indices.Count);
-            int parts=frame.ActorPose.Primitives.Count;
+            if((frame.SecondActor==null)!=(layout.SecondActorFromInPlace==null))
+                throw new InvalidOperationException("Shared character count changed.");
+            var actors=new List<(ModelAnimationFrame Pose,Matrix4x4 Transform,string Label)>
+                {(frame.ActorPose,layout.ActorFromInPlace,Label(plan.Actor.ExactRow?.RoleName,"Character"))};
+            if(frame.SecondActor is {} second)
+                actors.Add((second.Pose,layout.SecondActorFromInPlace!.Value,Label(second.Plan.Clock.ExactRow?.RoleName,"Second character")));
+            var partsToDraw=actors.SelectMany(a=>a.Pose.Primitives.Values);
+            long vertices=partsToDraw.Sum(p=>(long)p.Positions.Count);
+            long indices=partsToDraw.Sum(p=>(long)p.Indices.Count);
+            int parts=actors.Sum(a=>a.Pose.Primitives.Count);
             foreach(var tile in items)
             {
                 parts+=tile.Models.Count;
@@ -97,7 +103,7 @@ public sealed partial class MixedCutscenePreviewWindow
                 foreach(var (key,part) in items[i].Models)
                 {
                     token.ThrowIfCancellationRequested();
-                    props.Add((part.Model.Geometry,layout.FromRigidHierarchy(frame.Items[i].PrimitiveTransforms[key]),i+1));
+                    props.Add((part.Model.Geometry,layout.FromRigidHierarchy(frame.Items[i].PrimitiveTransforms[key]),i+actors.Count));
                 }
             var models=await Task.Run(()=>
             {
@@ -107,7 +113,8 @@ public sealed partial class MixedCutscenePreviewWindow
                     var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(color));
                     group.Children.Add(new GeometryModel3D(geometry,material){BackMaterial=material,Transform=Transform(matrix)});
                 }
-                foreach(var part in actor)
+                for(int i=0;i<actors.Count;i++)
+                foreach(var part in actors[i].Pose.Primitives.Values)
                 {
                     token.ThrowIfCancellationRequested();
                     if(part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count==0||part.Indices.Count==0||
@@ -134,7 +141,7 @@ public sealed partial class MixedCutscenePreviewWindow
                         if(index>=positions.Count)throw new InvalidDataException("Invalid actor triangle.");
                         indices3D.Add((int)index);
                     }
-                    Add(new MeshGeometry3D{Positions=positions,Normals=normals,TriangleIndices=indices3D},layout.ActorFromInPlace,0);
+                    Add(new MeshGeometry3D{Positions=positions,Normals=normals,TriangleIndices=indices3D},actors[i].Transform,i);
                 }
                 foreach(var prop in props){token.ThrowIfCancellationRequested();Add(prop.Geometry,prop.Matrix,prop.Color);}
                 group.Freeze();return group;
@@ -145,16 +152,16 @@ public sealed partial class MixedCutscenePreviewWindow
             token.ThrowIfCancellationRequested();
             if(storedCanvas==null)
             {
-                storedCanvas=new CinematicRigCanvas(items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")
-                    .Prepend(Label(plan.Actor.ExactRow?.RoleName,"Character")));
+                storedCanvas=new CinematicRigCanvas(actors.Select(a=>a.Label).Concat(
+                    items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")));
                 viewGrid.Children.Insert(1,storedCanvas);
             }
-            storedCanvas.PresentMixed(layout.AddressId,models);
+            storedCanvas.PresentMixed(layout.AddressId,models,layout.CameraLeadBounds);
             publishedLayout=layout;
             tiles.Visibility=Visibility.Hidden;
             storedCpu?.Dispose();storedGpu?.Dispose();
             storedCpu=cpu;storedGpu=gpu;cpu=gpu=null;
-            viewDescription.Text="Stored address estimate · Character and items share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
+            viewDescription.Text="Stored address estimate · All displayed roles share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
             return true;
         }
         catch(Exception error)when(!checkingSource&&error is InvalidDataException or ViewportGpuBudgetException or ArchiveException {Code:"AssetMemoryLimit"})

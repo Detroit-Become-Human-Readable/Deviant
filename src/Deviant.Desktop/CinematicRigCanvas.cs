@@ -13,7 +13,7 @@ namespace Deviant.Desktop;
 public sealed class CinematicRigCanvas : Grid
 {
     private static readonly Brush BackgroundBrush=Tone(17,24,34),Muted=Tone(173,194,211);
-    private static readonly Brush[] ColorsByActor=[Tone(99,218,255),Tone(255,189,106),Tone(204,162,255),Tone(125,227,153)];
+    private static readonly Brush[] ColorsByActor=[Tone(99,218,255),Tone(255,189,106),Tone(204,162,255),Tone(125,227,153),Tone(255,155,176)];
     internal static Brush ActorBrush(int index)=>ColorsByActor[index];
     private static Brush Tone(byte r,byte g,byte b)
     {
@@ -106,11 +106,16 @@ public sealed class CinematicRigCanvas : Grid
     }
 
     // Reuse the orbit camera without inventing joints for rigid objects.
-    internal void PresentMixed(ulong addressId,Model3DGroup models)
+    internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead)
     {
-        if(!models.IsFrozen||addressId==0||labels.Length is <2 or >4)
+        if(!models.IsFrozen||addressId==0||labels.Length is <2 or >5)
             throw new System.IO.InvalidDataException("Invalid shared mixed mesh frame.");
         var b=models.Bounds;
+        if(lead is {} padding)
+        {
+            b.Union(new Point3D(padding.Minimum.X,padding.Minimum.Y,padding.Minimum.Z));
+            b.Union(new Point3D(padding.Maximum.X,padding.Maximum.Y,padding.Maximum.Z));
+        }
         var midpoint=new Vector3((float)(b.X+b.SizeX*.5),(float)(b.Y+b.SizeY*.5),(float)(b.Z+b.SizeZ*.5));
         double extent=Math.Sqrt(b.SizeX*b.SizeX+b.SizeY*b.SizeY+b.SizeZ*b.SizeZ)*.5;
         if(!float.IsFinite(midpoint.LengthSquared())||!double.IsFinite(extent)||extent<1e-6)

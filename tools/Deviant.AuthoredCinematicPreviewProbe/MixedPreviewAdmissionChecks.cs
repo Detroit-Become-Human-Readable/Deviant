@@ -202,6 +202,7 @@ internal static class MixedPreviewAdmissionChecks
         var groupCtor=groupSamplerType.GetConstructors(Private).Single();
         var sampleGroup=groupSamplerType.GetMethod("SampleAt",Private)!;
         var segCtor=typeof(AuthoredCinematicSegment).GetConstructors(Private).Single();
+        foreach(bool twoActors in new[]{false,true})
         for(int count=1;count<=3;count++)
         {
             var itemPlans=Enumerable.Range(0,count).Select(i=>
@@ -213,6 +214,8 @@ internal static class MixedPreviewAdmissionChecks
                 return new CinematicMixedItemPlan(clock,link);
             }).ToArray();
             var groupPlan=new CinematicMixedPreviewGroupPlan(plan.Entry,plan.Actor,plan.ActorBinding,itemPlans,plan.Start,plan.End);
+            var otherClock=plan.Actor with{RoleKey=99,ActionIndex=5,ExactRow=plan.Actor.ExactRow! with{Keys=new(99,0),Clip=Id(501)}};
+            if(twoActors)groupPlan=groupPlan with{SecondActor=new(otherClock,plan.ActorBinding with{ObjectGuid=909})};
             var segments=itemPlans.Select(i=>(AuthoredCinematicSegment)segCtor.Invoke([i.Item.Start!.Value,i.Item.End!.Value,0f,1f,0f,4f,0d])).ToArray();
             int sourceChecks=0,actorSamples=0,ownerReleases=0;var itemSamples=new int[count];
             bool failLast=false,staleLate=false,badKey=false,badMatrix=false,nonAffineLast=false,foreign=false;
@@ -230,11 +233,19 @@ internal static class MixedPreviewAdmissionChecks
                 return (ModelAnimationFrame)frameCtor.Invoke([foreign?new SourceRevision("foreign","stamp"):Revision,
                     new Dictionary<string,MeshPrimitive>{{"actor",part}},budget.Reserve(1024,"fixture group actor")]);
             };
+            bool rejectSecond=false;int secondSamples=0;
+            Func<float,CancellationToken,ModelAnimationFrame> sampleSecond=(seconds,ct)=>
+            {
+                secondSamples++;ct.ThrowIfCancellationRequested();
+                if(rejectSecond)throw fault;
+                return (ModelAnimationFrame)frameCtor.Invoke([Revision,
+                    new Dictionary<string,MeshPrimitive>{{"actor",part}},budget.Reserve(1024,"second group actor")]);
+            };
             var groupOwners=new IDisposable[]{budget.Reserve(512,"fixture group owner"),new CountDispose(()=>ownerReleases++)};
             using var groupSampler=(IDisposable)groupCtor.Invoke([groupPlan,actorSegment,segments,
                 Enumerable.Range(0,count).Select(_=>new[]{"item"}).ToArray(),Enumerable.Repeat(2,count).ToArray(),
                 budget,(Action)(()=>{sourceChecks++;if(staleLate&&sourceChecks==2)throw new ArchiveException("SourceChanged","fixture late stale");}),
-                groupActor,itemFunctions,groupOwners]);
+                groupActor,itemFunctions,groupOwners,twoActors?actorSegment:null,twoActors?sampleSecond:null]);
             CinematicMixedPreviewGroupFrame? Group(double seconds,CancellationToken ct=default)=>
                 (CinematicMixedPreviewGroupFrame?)Invoke(sampleGroup,groupSampler,seconds,ct);
             long groupHeld=budget.UsedBytes;
@@ -243,12 +254,23 @@ internal static class MixedPreviewAdmissionChecks
                 Check(all is not null&&all.TimelineSeconds==groupPlan.Start&&all.ActorClip==plan.Actor.ExactRow!.Clip&&
                     all.ActorPose.Revision==Revision&&all.Items.Count==count&&all.Items.Select(i=>i.Plan.Item.ActionIndex).SequenceEqual(Enumerable.Range(1,count)),
                     $"group {count}: exact actor and every selected item published together");
+                Check(twoActors?all!.SecondActor is {} other&&ReferenceEquals(other.Plan,groupPlan.SecondActor)&&
+                    other.Clip==Id(501)&&!ReferenceEquals(other.Pose,all.ActorPose)&&other.SourceSeconds==all.ActorSourceSeconds&&secondSamples==1:
+                    all!.SecondActor==null&&secondSamples==0,"independent character frame and clip identity");
                 Check(all!.Items.Select((i,j)=>i.Clip==itemPlans[j].Item.ExactRow!.Clip&&
                     i.SourceSeconds==segments[j].SourceSeconds(groupPlan.Start-segments[j].TimelineStart)&&
                     i.PrimitiveTransforms["item"]==Matrix4x4.CreateTranslation(i.SourceSeconds,j,0)).All(x=>x)&&
                     sourceChecks==2&&actorSamples==1&&itemSamples.All(n=>n==1),$"group {count}: independent clocks, same primitive key and source checks");
             }
             Check(budget.UsedBytes==groupHeld,$"group {count}: whole frame memory released");
+            if(twoActors)
+            {
+                rejectSecond=true;
+                try{using var invalid=Group(groupPlan.Start);throw new InvalidOperationException("second failure hidden");}
+                catch(InvalidDataException error)when(ReferenceEquals(error,fault))
+                {Check(budget.UsedBytes==groupHeld&&itemSamples.All(n=>n==1),"second actor failure releases first and samples no props");}
+                rejectSecond=false;
+            }
             using(var last=Group(Math.BitDecrement(groupPlan.End)))Check(last!.TimelineSeconds==Math.BitDecrement(groupPlan.End),$"group {count}: exact terminal predecessor");
             try{using var invalid=Group(groupPlan.End);throw new InvalidOperationException("group endpoint admitted");}
             catch(ArgumentOutOfRangeException){Check(true,$"group {count}: exclusive endpoint publishes nothing");}

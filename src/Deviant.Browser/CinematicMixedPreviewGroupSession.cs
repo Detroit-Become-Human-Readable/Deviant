@@ -6,13 +6,14 @@ using Deviant.Formats.Narrative;
 
 namespace Deviant.Browser;
 
-/// <summary>One isolated character with one to three independently declared rigid items.
+/// <summary>One or two isolated characters with one to three independently declared rigid items.
 /// All selected sources must qualify together. No attachment or shared world placement is inferred.</summary>
 public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
 {
     private readonly MixedGroupFrameSampler sampler;
     public CinematicMixedPreviewGroupPlan Plan=>sampler.Plan;
     public RenderAssetSnapshot ActorModel{get;}
+    public RenderAssetSnapshot? SecondActorModel=>placement.Second?.Model;
     public IReadOnlyList<GeometryAsset> ItemGeometries{get;}
     private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler,PlacementSource placement)
     {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;this.placement=placement;}
@@ -30,7 +31,9 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
             throw new InvalidDataException("No exact mixed character and complete stored item group interval is retained.");
         index.EnsureCurrent(source);registry.EnsureCurrent(source);
         var actorRow=plan.Actor.ExactRow!;
+        var secondRow=plan.SecondActor?.Clock.ExactRow;
         if(!index.Rows.Any(r=>ReferenceEquals(r,actorRow))||
+            plan.SecondActor!=null&&(secondRow==null||!index.Rows.Any(r=>ReferenceEquals(r,secondRow)))||
             plan.Items.Any(i=>!index.Rows.Any(r=>ReferenceEquals(r,i.Item.ExactRow))||
                 !i.Item.ExactRow!.StoredItems.Any(link=>ReferenceEquals(link,i.ItemLink))))
             throw new InvalidDataException("Mixed group source membership changed.");
@@ -49,6 +52,7 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
         // One exact stored script buffer. The existing pair proof verifies
         // every retained list action, and each selected role on the common
         // group interval; no additional archive read or inferred clock.
+        CinematicMixedPreviewSession.MixedFreshProof? secondProof=null;
         var proofs=new List<CinematicMixedPreviewSession.MixedFreshProof>(plan.Items.Count);
         using(var scratch=budget.Reserve(checked(script.StoredSize*4L+16L*1024*1024),"mixed group exact list clock proof"))
         {
@@ -58,18 +62,37 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
                 token.ThrowIfCancellationRequested();
                 var pair=new CinematicMixedPreviewPlan(entry,plan.Actor,plan.ActorBinding,selected.Item,selected.ItemLink,plan.Start,plan.End);
                 proofs.Add(CinematicMixedPreviewSession.RevalidateStoredList(pair,raw,token));
+                if(secondProof==null&&plan.SecondActor is {} other)
+                    secondProof=CinematicMixedPreviewSession.RevalidateStoredList(
+                        pair with{Actor=other.Clock,ActorBinding=other.Binding},raw,token);
             }
         }
         var actorRequest=AuthoredCinematicClipRequest.CreateMixed(source,index,registry,compatibility,actorRow,entry);
         var owned=new List<IDisposable>();T Own<T>(T value) where T:IDisposable{owned.Add(value);return value;}
         try
         {
-            Own(budget.Reserve(checked(64L*1024*(1+plan.Items.Count)),"mixed group preview metadata"));
+            Own(budget.Reserve(checked(64L*1024*(plan.ActorCount+plan.Items.Count)),"mixed group preview metadata"));
             var verifier=Own(await new SourceExtentVerifier().AcquireAsync(source,extents.Distinct().ToArray(),token,32L*1024*1024).ConfigureAwait(false));
             var actor=Own(await CinematicSequenceSession.OpenActorAsync(source,actorRequest,provider,models,budget,token).ConfigureAwait(false));
             if(!ReferenceEquals(actor.Request.Action,actorRow)||actor.Clip.Descriptor.Identity!=actorRow.Clip||
                 proofs.Any(p=>actor.Segment.TimelineStart!=p.Actor.Clock.StartSeconds||actor.Segment.TimelineEnd!=p.Actor.Clock.EndSeconds))
                 throw new InvalidDataException("Mixed group exact actor source or bound clock changed.");
+            CinematicSequenceSession.Actor? second=null;
+            if(secondRow!=null)
+            {
+                var request=AuthoredCinematicClipRequest.CreateMixed(source,index,registry,compatibility,secondRow,entry);
+                var secondBinding=plan.SecondActor!.Binding;
+                if(secondProof==null||request.SourceRig!=secondBinding.Skeleton||request.Evidence.NodeArrayIdentity!=secondBinding.NodeArray||
+                    request.Catalog!=secondBinding.Catalog||request.Evidence.Pair.Container!=secondBinding.Container||
+                    request.Role.ObjectGuid!=secondBinding.ObjectGuid||secondRow.LocalCharacter is not {} localActor||
+                    localActor.Address!=actorRow.LocalCharacter?.Address||secondRow.Keys.Secondary!=actorRow.Keys.Secondary)
+                    throw new InvalidDataException("The second character's stored role or rig differs.");
+                second=Own(await CinematicSequenceSession.OpenActorAsync(source,request,provider,models,budget,token).ConfigureAwait(false));
+                if(!ReferenceEquals(second.Request.Action,secondRow)||second.Clip.Descriptor.Identity!=secondRow.Clip||
+                    second.Segment.TimelineStart!=secondProof.Actor.Clock.StartSeconds||second.Segment.TimelineEnd!=secondProof.Actor.Clock.EndSeconds||
+                    !ReferenceEquals(second.Model.MemoryBudget,budget))
+                    throw new InvalidDataException("The second character's exact clip, clock or memory scope changed.");
+            }
             int count=plan.Items.Count;
             var rigidSources=new NativeRigidItemAnimationSession[count];
             var itemSegments=new AuthoredCinematicSegment[count];var keys=new string[count][];var nodes=new int[count];
@@ -95,10 +118,12 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
             void EnsureCurrent()
             {
                 verifier.EnsureUnchanged();actor.Request.EnsureCurrent(source);actor.Clip.EnsureUnchanged();
+                if(second!=null){second.Request.EnsureCurrent(source);second.Clip.EnsureUnchanged();}
                 foreach(var rigid in rigidSources)rigid.EnsureUnchanged();
             }
             var sampled=new MixedGroupFrameSampler(plan,actor.Segment,itemSegments,keys,nodes,budget,
-                EnsureCurrent,(seconds,ct)=>actor.Clip.CreateIsolatedFrame(seconds,ct,inPlace:true),itemSamplers,owned.ToArray());
+                EnsureCurrent,(seconds,ct)=>actor.Clip.CreateIsolatedFrame(seconds,ct,inPlace:true),itemSamplers,owned.ToArray(),
+                second?.Segment,second==null?null:(seconds,ct)=>second.Clip.CreateIsolatedFrame(seconds,ct,inPlace:true));
             owned.Clear();
             try
             {
@@ -112,7 +137,7 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
                     new CinematicRegistryRoleIndex.AddressPin(local.Address.ObjectGuid,new(entry.Script,local.Address.GuidOffset,8),null,extents[0]):
                     actorRow.RelativeRole?.NestedKey.Key is ulong guid?registry.FindMixedAddress(guid):null;
                 return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled,
-                    new(source,pin,actor,rigidSources,budget));
+                    new(source,pin,actor,second,rigidSources,budget));
             }
             catch{sampled.Dispose();throw;}
         }
@@ -140,10 +165,17 @@ public sealed record CinematicMixedItemFrame(CinematicMixedItemPlan Plan,float S
     public ResourceIdentity Clip=>Plan.Item.ExactRow!.Clip!;
 }
 
-/// <summary>One atomically admitted actor and complete ordered item set; caller owns the frame.</summary>
+public sealed record CinematicMixedActorFrame(CinematicMixedActorPlan Plan,float SourceSeconds,ModelAnimationFrame Pose)
+{
+    public ResourceIdentity Clip=>Plan.Clock.ExactRow!.Clip!;
+}
+
+/// <summary>All displayed characters and the ordered item set share one frame owner.</summary>
 public sealed class CinematicMixedPreviewGroupFrame : IDisposable
 {
     private ModelAnimationFrame? actor;
+    private CinematicMixedActorFrame? second;
+    public CinematicMixedActorFrame? SecondActor=>actor==null?throw new ObjectDisposedException(nameof(CinematicMixedPreviewGroupFrame)):second;
     private IReadOnlyList<CinematicMixedItemFrame>? items;
     private IDisposable? reservation;
     public CinematicMixedPreviewGroupPlan Plan{get;}
@@ -153,9 +185,18 @@ public sealed class CinematicMixedPreviewGroupFrame : IDisposable
     public ModelAnimationFrame ActorPose=>actor??throw new ObjectDisposedException(nameof(CinematicMixedPreviewGroupFrame));
     public IReadOnlyList<CinematicMixedItemFrame> Items=>items??throw new ObjectDisposedException(nameof(CinematicMixedPreviewGroupFrame));
     internal CinematicMixedPreviewGroupFrame(CinematicMixedPreviewGroupPlan plan,double timeline,float actorSeconds,
-        ModelAnimationFrame actor,IReadOnlyList<CinematicMixedItemFrame> items,IDisposable reservation)
-    {Plan=plan;TimelineSeconds=timeline;ActorSourceSeconds=actorSeconds;this.actor=actor;this.items=items;this.reservation=reservation;}
-    public void Dispose(){items=null;try{Interlocked.Exchange(ref actor,null)?.Dispose();}finally{Interlocked.Exchange(ref reservation,null)?.Dispose();}}
+        ModelAnimationFrame actor,IReadOnlyList<CinematicMixedItemFrame> items,IDisposable reservation,CinematicMixedActorFrame? second)
+    {Plan=plan;TimelineSeconds=timeline;ActorSourceSeconds=actorSeconds;this.actor=actor;this.items=items;this.reservation=reservation;this.second=second;}
+    public void Dispose()
+    {
+        items=null;
+        try{Interlocked.Exchange(ref actor,null)?.Dispose();}
+        finally
+        {
+            try{Interlocked.Exchange(ref second,null)?.Pose.Dispose();}
+            finally{Interlocked.Exchange(ref reservation,null)?.Dispose();}
+        }
+    }
 }
 
 internal sealed class MixedGroupFrameSampler : IDisposable
@@ -163,6 +204,8 @@ internal sealed class MixedGroupFrameSampler : IDisposable
     private readonly CinematicMixedPreviewGroupPlan plan;
     internal CinematicMixedPreviewGroupPlan Plan=>plan;
     private readonly AuthoredCinematicSegment actorSegment;
+    private readonly AuthoredCinematicSegment? secondSegment;
+    private readonly Func<float,CancellationToken,ModelAnimationFrame>? secondSampler;
     private readonly AuthoredCinematicSegment[] itemSegments;
     private readonly string[][] keys;
     private readonly AssetMemoryBudget budget;
@@ -176,7 +219,8 @@ internal sealed class MixedGroupFrameSampler : IDisposable
     internal MixedGroupFrameSampler(CinematicMixedPreviewGroupPlan plan,AuthoredCinematicSegment actorSegment,
         AuthoredCinematicSegment[] itemSegments,string[][] keys,int[] nodes,AssetMemoryBudget budget,Action ensureCurrent,
         Func<float,CancellationToken,ModelAnimationFrame> actor,
-        Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>[] items,IDisposable[] owned)
+        Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>[] items,IDisposable[] owned,
+        AuthoredCinematicSegment? secondSegment,Func<float,CancellationToken,ModelAnimationFrame>? secondSampler)
     {
         int count=plan.Items.Count;
         if(count is <1 or >CinematicMixedPreviewPlanner.MaximumGroupItems||itemSegments.Length!=count||keys.Length!=count||
@@ -187,6 +231,17 @@ internal sealed class MixedGroupFrameSampler : IDisposable
             plan.Items.Select(i=>i.Item.ActionIndex).Append(plan.Actor.ActionIndex).Distinct().Count()!=count+1||
             plan.Items.Select(i=>i.ItemLink.Target.ObjectGuid).Append(plan.ActorBinding.ObjectGuid).Distinct().Count()!=count+1)
             throw new InvalidDataException("Mixed group source frame admission has invalid clocks or role scope.");
+        if((plan.SecondActor==null)!=(secondSegment==null)||(plan.SecondActor==null)!=(secondSampler==null))
+            throw new InvalidDataException("Incomplete second character source.");
+        if(plan.SecondActor is {} second&&
+            (secondSegment!.TimelineStart!=second.Clock.Start||secondSegment.TimelineEnd!=second.Clock.End||
+             plan.Start<secondSegment.TimelineStart||plan.End>secondSegment.TimelineEnd||
+             second.Clock.RoleKey==plan.Actor.RoleKey||second.Clock.ActionIndex==plan.Actor.ActionIndex||
+             !second.Binding.StrictAnchor||second.Binding.ObjectGuid==plan.ActorBinding.ObjectGuid||
+             plan.Items.Any(i=>i.Item.RoleKey==second.Clock.RoleKey||i.Item.ActionIndex==second.Clock.ActionIndex||
+                 i.ItemLink.Target.ObjectGuid==second.Binding.ObjectGuid)))
+            throw new InvalidDataException("The second character has an invalid clock or duplicate role.");
+        this.secondSegment=secondSegment;this.secondSampler=secondSampler;
         long bytes=4096;
         for(int i=0;i<count;i++)
         {
@@ -212,13 +267,22 @@ internal sealed class MixedGroupFrameSampler : IDisposable
             if(!plan.Contains(timeline))throw new ArgumentOutOfRangeException(nameof(timeline));
             ensureCurrent();
             float actorSeconds=actorSegment.SourceSeconds(timeline-actorSegment.TimelineStart);
-            ModelAnimationFrame? pose=null;
+            ModelAnimationFrame? pose=null,secondPose=null;
             IDisposable? reservation=budget.Reserve(frameBytes,"mixed group rigid frame transforms");
             try
             {
                 pose=actor(actorSeconds,token);token.ThrowIfCancellationRequested();
                 if(pose.Revision!=plan.Entry.Revision||pose.Primitives.Count==0)
                     throw new InvalidDataException("Mixed group actor pose unavailable or foreign.");
+                CinematicMixedActorFrame? companion=null;
+                if(plan.SecondActor is {} second)
+                {
+                    float seconds=secondSegment!.SourceSeconds(timeline-secondSegment.TimelineStart);
+                    secondPose=secondSampler!(seconds,token);token.ThrowIfCancellationRequested();
+                    if(ReferenceEquals(pose,secondPose)||secondPose.Revision!=plan.Entry.Revision||secondPose.Primitives.Count==0)
+                        throw new InvalidDataException("Second character pose unavailable or foreign.");
+                    companion=new(second,seconds,secondPose);
+                }
                 var results=new CinematicMixedItemFrame[items.Length];
                 for(int i=0;i<items.Length;i++)
                 {
@@ -237,10 +301,10 @@ internal sealed class MixedGroupFrameSampler : IDisposable
                     results[i]=new(plan.Items[i],seconds,new ReadOnlyDictionary<string,Matrix4x4>(exact));
                 }
                 ensureCurrent();token.ThrowIfCancellationRequested();
-                var frame=new CinematicMixedPreviewGroupFrame(plan,timeline,actorSeconds,pose,Array.AsReadOnly(results),reservation);
-                pose=null;reservation=null;return frame;
+                var frame=new CinematicMixedPreviewGroupFrame(plan,timeline,actorSeconds,pose,Array.AsReadOnly(results),reservation,companion);
+                pose=secondPose=null;reservation=null;return frame;
             }
-            finally{try{pose?.Dispose();}finally{reservation?.Dispose();}}
+            finally{try{pose?.Dispose();}finally{try{secondPose?.Dispose();}finally{reservation?.Dispose();}}}
         }
     }
 
