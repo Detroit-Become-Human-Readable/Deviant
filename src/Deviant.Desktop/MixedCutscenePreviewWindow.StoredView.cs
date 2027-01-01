@@ -33,7 +33,7 @@ public sealed partial class MixedCutscenePreviewWindow
         if(plan.AbsoluteCandidate)
         {
             StoredView.Content="Shared view (stored absolute roots)";
-            StoredView.ToolTip="Show both stored root tracks in one orbit camera. This does not simulate hand attachments or the game camera.";
+            StoredView.ToolTip="Show the stored root tracks in one orbit camera. This does not simulate hand attachments or the game camera.";
         }
         storedProvider=provider;
         StoredView.Visibility=Visibility.Visible;
@@ -168,7 +168,7 @@ public sealed partial class MixedCutscenePreviewWindow
             storedCpu?.Dispose();storedGpu?.Dispose();
             storedCpu=cpu;storedGpu=gpu;cpu=gpu=null;
             viewDescription.Text=layout.UsesAbsoluteOwners?
-                "Stored absolute roots · Both tracks play in their original coordinates. No scene geometry, hand attachment or game camera is applied.":
+                "Stored absolute roots · All tracks play in their original coordinates. No scene geometry, hand attachment or game camera is applied.":
                 "Stored address estimate · All displayed roles share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
             return true;
         }

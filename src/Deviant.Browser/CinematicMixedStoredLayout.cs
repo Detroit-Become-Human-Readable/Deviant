@@ -104,7 +104,8 @@ public sealed partial class CinematicMixedPreviewGroupSession
                 throw new InvalidDataException("These roles use different or moving references. Use the separate views.");
             if(pin==null)throw new InvalidDataException("No unique registry address is available for these roles.");
         }
-        else if(pin!=null||placement.Second!=null||placement.Items is not [{OwnerOnly:true}])
+        else if(pin!=null||placement.Items is not [{OwnerOnly:true}]||
+            (placement.Second!=null)!=(frame.SecondActor?.Mask!=null))
             throw new InvalidDataException("Unexpected reference on an absolute pair.");
         await loadingAddress.WaitAsync(token).ConfigureAwait(false);
         try
@@ -136,8 +137,17 @@ public sealed partial class CinematicMixedPreviewGroupSession
             "absolute mixed owner proof");
         var bytes=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,(int)row.StoredSize,token).ConfigureAwait(false);
         var extent=new SourceExtent(row.VolumeName,row.Offset,row.StoredSize,entry.ScriptSha256);
+        var aliases=new List<MovieAliasEntry>{alias};
+        if(Plan.SecondActor is {} second)
+        {
+            if(second.Clock.ExactRow?.PrimaryRole is not {} extra||extra.NestedKey.Key!=second.Binding.ObjectGuid||
+                second.Binding.ObjectGuid==Plan.ActorBinding.ObjectGuid||placement.Second?.Clip.Binding.HasAbsoluteOwner!=true)
+                throw new InvalidDataException("Missing separate absolute actor identity.");
+            _=CinematicMixedMaskSource.Read(Plan,bytes,token);
+            aliases.Add(extra);
+        }
         MovieAddressEvidenceReader.VerifyExternalReferences(bytes,row,entry.Script,entry.Revision,extent,
-            [alias],[Plan.Items[0].ItemLink.Target],token);
+            aliases,[Plan.Items[0].ItemLink.Target],token);
         var pair=new CinematicMixedPreviewPlan(entry,Plan.Actor,Plan.ActorBinding,Plan.Items[0].Item,
             Plan.Items[0].ItemLink,Plan.Start,Plan.End);
         var proof=CinematicMixedPreviewSession.RevalidateStoredList(pair,bytes,token);

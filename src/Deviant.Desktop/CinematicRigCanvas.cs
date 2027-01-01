@@ -109,7 +109,7 @@ public sealed class CinematicRigCanvas : Grid
     // Reuse the orbit camera without inventing joints for rigid objects.
     internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead,bool absolute=false)
     {
-        if(!models.IsFrozen||absolute!=(addressId==0)||labels.Length is <2 or >5||absolute&&labels.Length!=2)
+        if(!models.IsFrozen||absolute!=(addressId==0)||labels.Length is <2 or >5||absolute&&labels.Length>3)
             throw new System.IO.InvalidDataException("Invalid shared mixed mesh frame.");
         var b=models.Bounds;
         if(lead is {} padding)

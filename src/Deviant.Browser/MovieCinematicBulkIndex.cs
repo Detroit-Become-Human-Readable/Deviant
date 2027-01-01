@@ -18,6 +18,7 @@ public sealed record CinematicActionReference(ResourceIdentity Script,string Scr
     MovieAliasEntry? RelativeRole,MovieAliasEntry? ParentRole,ResourceIdentity? AuxiliaryGraph,int? TrailerStart,string? TrailerSha256)
 {
     public bool PlainStoredOffset {get;init;}
+    public AuthoredCinematicSegmentSpec? MaskTiming {get;init;}
     public CinematicOwnerTiming? OwnerTiming {get;init;}
     public MovieLocalCharacter? LocalCharacter {get;init;}
     public string RoleName=>PrimaryRole?.StoredName??"Unknown role";
@@ -200,6 +201,8 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                             token.ThrowIfCancellationRequested();
                             if(CinematicOwnerTiming.From(found[j]) is {} timing)
                                 compact[j]=compact[j] with{OwnerTiming=timing};
+                            else if(CinematicOwnerTiming.MaskTiming(found[j]) is {} mask)
+                                compact[j]=compact[j] with{MaskTiming=mask};
                         }
                     }
                     // Existing mixed-item scripts only. Reuse this exact buffer and never
@@ -226,7 +229,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                             catch(InvalidDataException){ /* Optional fallback unavailable. Preserve isolated evidence. */ }
                         }
                     }
-                    long retained=checked(1024L+compact.Sum(a=>512L+(a.OwnerTiming==null?0:256L)+(a.LocalCharacter==null?0:4096L)+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
+                    long retained=checked(1024L+compact.Sum(a=>512L+(a.OwnerTiming==null&&a.MaskTiming==null?0:256L)+(a.LocalCharacter==null?0:4096L)+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
                     if(retained>MaximumRetainedBytes-index.RetainedBytes){index.LimitDiagnostic="Retained cinematic metadata bound reached.";break;}
                     var keep=budget.Reserve(retained,"compact cinematic action metadata");
                     try{index.rows.AddRange(compact);index.held.Add(keep);index.RetainedBytes+=retained;}

@@ -11,6 +11,66 @@ internal static class MixedCorpusChecks
 {
     private const long MaximumBytes=2L*1024*1024*1024;
 
+    private static async Task VerifyMaskedAsync(ArchiveSnapshot source,CinematicMixedPreviewGroupSession group,
+        CinematicMixedPreviewGroupFrame initial,CinematicMixedPreviewGroupFrame later,CinematicMixedPreviewGroupFrame reverse,
+        AssetMemoryBudget budget,CancellationToken token)
+    {
+        static void AssertRole(bool ok,string reason){if(!ok)throw new InvalidDataException(reason);}
+        var plan=group.Plan;var actor=plan.SecondActor!;var row=actor.Clock.ExactRow!;
+        bool cycle=plan.Entry.Script.Ordinal==113993;
+        AssertRole(plan.AbsoluteCandidate&&actor.MaskActions.Count==(cycle?2:3)&&actor.Binding.Catalog.Ordinal==84341&&
+            actor.Binding.Skeleton.MemberPath=="dc-object/82/2013/571"&&actor.Binding.NodeArray.MemberPath=="dc-object/83/2138/571"&&
+            row.RawClip.Id==(cycle?40747:38457)&&group.SecondActorModel?.MemoryBudget==budget&&
+            initial.SecondActor!=null&&later.SecondActor!=null&&reverse.SecondActor!=null,"wrong additional actor");
+        using var lease=ArchiveSourceSession.Acquire(source,budget.Reserve);
+        using var sourceBody=await NativeInlineAnimationClipSession.OpenAsync(source,row.Clip!,row.RawClip.Id,budget,
+            cycle?"5310cafebd93d66349dce30deed42a56d35582dff29e3950f159476c7083ac65":
+                "e09c312cb739cec64beeecbb8ac04de4be36bda3b8ae03a93a1d42916cdd5895",token);
+        using var sourceMask=await NativeInlineAnimationClipSession.OpenAsync(source,new(plan.Entry.Script.IndexContentId,9212),14272,budget,
+            "a7a1e6cbb01862a9ed4d341c48c42bfe72935b0a38436459d925892951dfbd9e",token);
+        var primary=sourceBody.Samples;var overlay=sourceMask.Samples;
+        AssertRole(primary.Tracks.Count==79&&overlay.Tracks.Count==58&&
+            !primary.Tracks.Select(t=>t.Key).Intersect(overlay.Tracks.Select(t=>t.Key)).Any(),"intersecting direct keys");
+        var first=initial.SecondActor!;
+        int changed=0,total=0;
+        foreach(var (key,part) in first.Pose.Primitives)
+        {
+            AssertRole(part.Positions.SequenceEqual(reverse.SecondActor!.Pose.Primitives[key].Positions),"mask reverse vertex mismatch");
+            foreach(var (a,b) in part.Positions.Zip(later.SecondActor!.Pose.Primitives[key].Positions))
+            {
+                total++;if(Vector3.DistanceSquared(a,b)>1e-10f)changed++;
+            }
+        }
+        AssertRole(changed>0,"additional character did not move");
+        var boundaries=new List<string>();
+        foreach(var clock in actor.MaskActions)
+        {
+            var start=clock.Start!.Value;var end=clock.End!.Value;
+            foreach(double time in new[]{start,(start+end)*.5,Math.BitDecrement(end),start})
+            {
+                using var frame=group.SampleAt(time,token);
+                var receipt=frame.SecondActor!;
+                var detail=receipt.Mask!;
+                AssertRole(detail.Clip==sourceMask.Identity&&detail.ActionIndex==clock.ActionIndex&&
+                    detail.PrimarySelectors==58&&detail.SecondarySelectors==14&&receipt.Clip==sourceBody.Identity&&
+                    receipt.SourceSeconds==frame.ActorSourceSeconds&&receipt.Pose.StoredRootMotionSource==null&&
+                    detail.SourceSeconds==clock.ExactRow!.MaskTiming!.Bind(overlay.Timing)!.SourceSeconds(time-start),
+                    "mask source, selector or action clock changed");
+                var pose=await group.GetStoredLayoutAsync(frame,token);
+                var value=primary.Sample(receipt.SourceSeconds,0);
+                var q=value.Rotation;
+                var expected=Matrix4x4.CreateFromQuaternion(new(q.X,q.Y,q.Z,q.W))*
+                    Matrix4x4.CreateTranslation(value.Translation.X,value.Translation.Y,value.Translation.Z);
+                AssertRole(pose.UsesAbsoluteOwners&&pose.SecondActorFromInPlace==expected&&
+                    expected!=pose.ActorFromInPlace&&expected!=pose.ItemOwners[0],"wrong actor or owner reused");
+                if(time==start)AssertRole(detail.SourceSeconds==0,"mask did not restart");
+            }
+            boundaries.Add($"{clock.ActionIndex}:[{start:R},{end:R})");
+        }
+        group.EnsureCurrent();lease.Session.EnsureCurrent();
+        Console.WriteLine($"PASS MASKED {plan.Entry.Script.Ordinal} {row.StoredActionName} actor={row.RawClip.Id} mask={sourceMask.NativeId} joints=79+58 scalar=14 (not rendered) changed={changed}/{total} {string.Join(" ",boundaries)}");
+    }
+
     private static async Task CheckFramingAsync(CinematicMixedPreviewGroupSession group,CancellationToken token)
     {
         // Compare the visible all-mesh envelope across the throw. Never infer attachment
@@ -325,7 +385,7 @@ internal static class MixedCorpusChecks
             }
             var ownerEntries=rows.Where(e=>e.ExactIndexedAnimations.Any(a=>a.StoredItems.Any(i=>i.Tracks.OwnerOnly))).ToArray();
             var timed=CinematicMixedPreviewCensus.Scan(ownerEntries,registry,compatibility,budget,token,includeGroups:true);
-            if(!timed.Complete||timed.GroupPlans.Any(p=>p.TimingOnly==p.AbsoluteCandidate||p.SecondActor!=null||p.Items.Count!=1))
+            if(!timed.Complete||timed.GroupPlans.Any(p=>p.TimingOnly==p.AbsoluteCandidate||p.Items.Count!=1))
                 throw new InvalidDataException("Incomplete owner-only candidate scope.");
             if(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")
             {
@@ -334,7 +394,7 @@ internal static class MixedCorpusChecks
                     (113993,326,40746,40748),(114000,341,38458,38456),(240296,2644,42961,42962),
                     (240296,6334,18431,18430),(240469,435,18913,18914),(240534,310,18876,18877),(241774,295,18431,18430)
                 };
-                if(timed.GroupPlans.Count!=expected.Count||timed.GroupPlans.Count(p=>p.AbsoluteCandidate)!=4||!expected.SetEquals(timed.GroupPlans.Select(p=>
+                if(timed.GroupPlans.Count!=expected.Count||timed.GroupPlans.Count(p=>p.AbsoluteCandidate)!=4||timed.GroupPlans.Count(p=>p.SecondActor!=null)!=2||!expected.SetEquals(timed.GroupPlans.Select(p=>
                     (p.Entry.Script.Ordinal,p.Entry.ListStart,p.Actor.ExactRow!.RawClip.Id,p.Items[0].Item.ExactRow!.RawClip.Id))))
                     throw new InvalidDataException("Stored owner timing controls changed.");
             }
@@ -366,6 +426,7 @@ internal static class MixedCorpusChecks
                     if(plan.TimingOnly||plan.AbsoluteCandidate)
                     {
                         await MixedOwnerSpatialChecks.VerifyAsync(source,group,[first,later,predecessor,reverse],budget,ct);
+                        if(plan.SecondActor!=null)await VerifyMaskedAsync(source,group,first,later,reverse,budget,ct);
                         foreach(var sample in new[]{first,later,predecessor,reverse})
                         {
                             if(sample.ActorPose.StoredRootMotionSource!=null||sample.ActorSourceSeconds!=sample.Items[0].SourceSeconds)

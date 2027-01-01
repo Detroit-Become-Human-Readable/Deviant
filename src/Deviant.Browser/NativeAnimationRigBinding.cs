@@ -503,7 +503,32 @@ public sealed class NativeAnimationRigBinding
     /// not runtime layer precedence, authored action offsets, world position or rendering.</summary>
     public static ExperimentalReferenceOverlay? ReconstructExperimentalReferenceOverlay(NativeSkeletonNodeArrayBindingDocument rig,
         NativeNodeArrayBodyDocument body,NativeAnimationReferencePose reference,IReadOnlyList<ExperimentalTimedSource> sources,
-        double timelineSeconds,SourceRevision current,CancellationToken token=default)
+        double timelineSeconds,SourceRevision current,CancellationToken token=default)=>
+        ReconstructCore(rig,body,reference,sources,timelineSeconds,current,false,token);
+
+    // A distinct exact profile for an absolute body and one disjoint head mask.
+    // Absolute changes the owner branch, not selector eligibility. Do not broaden
+    // the experimental overlap API or admit any absent/special/skipped channels.
+    internal static ExperimentalReferenceOverlay? ReconstructAbsoluteMask(NativeSkeletonNodeArrayBindingDocument rig,
+        NativeNodeArrayBodyDocument body,NativeAnimationReferencePose reference,ExperimentalTimedSource primary,
+        ExperimentalTimedSource mask,double timelineSeconds,SourceRevision current,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(CinematicOwnerTiming.From(primary.Action) is not {Absolute:true}||
+            CinematicOwnerTiming.MaskTiming(mask.Action)==null||primary.Source.Identity==mask.Source.Identity||
+            primary.Source.SecondaryTrackCount!=0||primary.Projection.Tracks.Count(t=>t.TargetSelector==0)!=1||
+            mask.Projection.Tracks.Any(t=>t.TargetSelector==0)||
+            primary.Projection.Tracks.Concat(mask.Projection.Tracks).Any(t=>t.Status!=SparseCompactTrackStatus.Eligible)||
+            primary.Action.PhysicalTiming.EndSeconds<=timelineSeconds||mask.Action.PhysicalTiming.EndSeconds<=timelineSeconds)return null;
+        var result=ReconstructCore(rig,body,reference,[primary,mask],timelineSeconds,current,true,token);
+        return result!=null&&result.OwnerSource==primary.Source.Identity&&result.AbsentPrimaryTracks.Count==0&&
+            result.ReplacedScalarOrdinals.Count==mask.Source.SecondaryTrackCount&&
+            result.ReplacedPrimaryOrdinals.Count+1==primary.Projection.Tracks.Count+mask.Projection.Tracks.Count?result:null;
+    }
+
+    private static ExperimentalReferenceOverlay? ReconstructCore(NativeSkeletonNodeArrayBindingDocument rig,
+        NativeNodeArrayBodyDocument body,NativeAnimationReferencePose reference,IReadOnlyList<ExperimentalTimedSource> sources,
+        double timelineSeconds,SourceRevision current,bool absoluteBody,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(rig is null||body is null||reference is null||sources is null||current is null||sources.Count is <1 or >2||
@@ -524,7 +549,7 @@ public sealed class NativeAnimationRigBinding
                     action.StoredAliasKeys?.Primary is not ulong key||key==0||role!=0&&role!=key||!actionIndices.Add(action.Index)||
                     action.AnimationReference is not {Type:2033} clipRef||clipRef.Id!=input.Source.NativeId||
                     action.AnimationPlaybackProfile is not {MetadataQualified:true} profile||
-                    profile.Absolute!=0||profile.HasStoredTransition||profile.HasAdditiveReference||profile.HasGraphReference||
+                    (profile.Absolute!=0&&(!absoluteBody||!ReferenceEquals(input,sources[0])))||profile.HasStoredTransition||profile.HasAdditiveReference||profile.HasGraphReference||
                     profile.EnableBlendMask!=0||profile.BlendToMotionGraph!=0||profile.Mirror!=0||profile.DisableEyes!=0||
                     profile.ResetToStartAtEnd!=0||profile.AttachAtStart!=0||profile.DetachAtStart!=0||profile.AttachAtEnd!=0||profile.DetachAtEnd!=0||
                     input.Projection.Tracks is null||input.Projection.Tracks.Any(r=>r is null||r.Status is SparseCompactTrackStatus.SpecialTableOnly or SparseCompactTrackStatus.OutsideStoredSelectorBound))

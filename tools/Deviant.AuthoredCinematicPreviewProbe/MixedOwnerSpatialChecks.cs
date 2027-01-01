@@ -59,6 +59,8 @@ internal static class MixedOwnerSpatialChecks
             try{_=await group.GetStoredLayoutAsync(frames[0],new CancellationToken(true));throw new Exception("cancel ignored");}
             catch(OperationCanceledException){}
         }
+        var additional=(CinematicSequenceSession.Actor?)receipt.GetType().GetProperty("Second")!.GetValue(receipt);
+        int affected=0;float maxDisplacement=0;
         foreach(var frame in frames)
         {
             token.ThrowIfCancellationRequested();
@@ -73,12 +75,26 @@ internal static class MixedOwnerSpatialChecks
             if(layout!=null)
             {
                 Require(layout.UsesAbsoluteOwners&&layout.AddressId==0&&layout.Address.IsIdentity&&layout.Collection==null&&
-                    layout.Group==null&&layout.AddressSource==plan.Entry.Script&&layout.SecondActorFromInPlace==null&&
+                    layout.Group==null&&layout.AddressSource==plan.Entry.Script&&(layout.SecondActorFromInPlace==null)==(additional==null)&&
                     layout.ActorFromInPlace==a&&layout.ItemOwners.Single()==p&&layout.TimelineSeconds==frame.TimelineSeconds,
                     "extra transform or foreign source on absolute roots");
                 if(start!=null&&frame.TimelineSeconds==plan.Start)
                     Require(start.ActorFromInPlace==layout.ActorFromInPlace&&start.ItemOwners.SequenceEqual(layout.ItemOwners),
                         "absolute roots disagree on reverse seek");
+                if(additional!=null)
+                {
+                    var extra=frame.SecondActor!;
+                    Require(layout.SecondActorFromInPlace==additional.Clip.Binding.RootLocalAt(extra.SourceSeconds)&&
+                        extra.Mask!=null,"additional actor lost its own root or mask");
+                    using var unmasked=additional.Clip.CreateFrame(extra.SourceSeconds,true,token);
+                    foreach(var (key,part) in extra.Pose.Primitives)
+                        foreach(var (x,y) in part.Positions.Zip(unmasked.Primitives[key].Positions))
+                        {
+                            var displacement=Vector3.Distance(x,y);
+                            if(displacement>.00001f)affected++;
+                            maxDisplacement=Math.Max(maxDisplacement,displacement);
+                        }
+                }
                 start??=layout;
             }
             Require(a.Translation==T(rawA)&&p.Translation==T(rawP)&&S(rawA)==Vector3.One&&S(rawP)==Vector3.One,
@@ -125,12 +141,13 @@ internal static class MixedOwnerSpatialChecks
             results.Add(new{seconds,Actor=T(rawA).ToString(),Item=T(rawP).ToString(),RootDistance=Vector3.Distance(a.Translation,p.Translation),
                 ClosestActorVertex=closest,ActorDet=a.GetDeterminant(),ItemDet=p.GetDeterminant()});
         }
+        Require(additional==null||affected>0&&float.IsFinite(maxDisplacement),"masked actor produced no independently changing geometry");
         Require(vertices>0&&peak<.0002f&&propPeak<.0002f,"independent pose disagreement");
         lease.Session.EnsureCurrent();group.EnsureCurrent();token.ThrowIfCancellationRequested();
         Console.WriteLine("SPATIAL "+JsonSerializer.Serialize(new{Script=plan.Entry.Script.Ordinal,plan.Entry.ListStart,
             Actor=actorRow.RawClip.Id,Item=propRow.RawClip.Id,Absolute=actorRow.OwnerTiming?.Absolute,
             SourceHeight=actor.SourceHeight,binding.TranslationScale,SkinCount=character.Clip.Skin.Skeleton.Skins.Count,
             Rendered=frames[0].ActorPose.Primitives.Count,ItemHeight=prop.SourceHeight,ActorHash=rawActor.Extent.PayloadSha256,
-            ItemHash=rawItem.Extent.PayloadSha256,sampled,count,vertices,peak,propPeak,results}));
+            ItemHash=rawItem.Extent.PayloadSha256,sampled,count,vertices,peak,propPeak,affected,maxDisplacement,results}));
     }
 }

@@ -15,7 +15,7 @@ public sealed record CompatibleArchiveClipChoice(CompatibleArchiveClipSelector S
 }
 
 /// <summary>Checks one native container and one selected rig. No archive-wide guessing or actor attribution.</summary>
-public sealed class CompatibleArchiveClipSession : IDisposable
+public sealed partial class CompatibleArchiveClipSession : IDisposable
 {
     private List<IDisposable>? owned;
     private readonly NativeContainerLease rigContainer;

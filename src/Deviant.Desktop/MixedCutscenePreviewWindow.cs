@@ -142,6 +142,9 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
             $"Timing only · [{plan.Start:0.###}, {plan.End:0.###}) s. The character plays in place. The item uses its own stored motion and camera. No shared position or attachment is assumed.":
             SeparateDescription,TextWrapping=TextWrapping.Wrap};
         head.Children.Add(viewDescription);
+        if(plan.SecondActor is {MaskActions.Count:>0})
+            head.Children.Add(new TextBlock{Text="Second character · Separate head and body joint tracks. Facial scalar channels are not rendered.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)});
         if(plan.OmittedRoles.Count!=0)
         {
             var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing only the verified roles.",
@@ -300,6 +303,11 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
              companion.Pose.Revision!=plan.Entry.Revision||companion.Pose.Primitives.Count==0||
              ReferenceEquals(companion.Pose,frame.ActorPose)))
             throw new InvalidOperationException("Second character source changed.");
+        var activeMask=plan.SecondActor?.ActiveMask(at);
+        if((activeMask==null)!=(frame.Second?.Mask==null)||frame.Second?.Mask is {} detail&&
+            (activeMask is not {} selectedMask||selectedMask.ActionIndex!=detail.ActionIndex||selectedMask.ExactRow?.Clip!=detail.Clip||
+             detail.PrimarySelectors<=0||!float.IsFinite(detail.SourceSeconds)||detail.SourceSeconds<0))
+            throw new InvalidOperationException("The additional character's masked action changed.");
         var transforms=new List<(GeometryModel3D Model,MatrixTransform3D Transform)>();
         int changedItems=0;
         var clocks=new float[items.Length];
@@ -325,6 +333,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
             string.Join(" | ",clocks.Select((time,i)=>$"Item {i+1} source {time:0.###} s"));
         string actorTimes=frame.Second is {} second?$"Characters {frame.ActorSourceSeconds:0.###} s / {second.SourceSeconds:0.###} s":
             $"Character source {frame.ActorSourceSeconds:0.###} s";
+        if(frame.Second?.Mask is {} face)actorTimes+=$" | Head track {face.SourceSeconds:0.###} s";
         string message=$"Stored time {at:0.###} s | {actorTimes} | {itemTimes}";
         preparation?.Dispose();
         ct.ThrowIfCancellationRequested();

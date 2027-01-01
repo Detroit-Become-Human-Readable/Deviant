@@ -298,6 +298,9 @@ internal static class MixedPreviewUiChecks
                     new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor",Bounds=new(Vector3.Zero,Vector3.One)}}},
                     budget.Reserve(1024,"second actor")]);
                 second=new(invalid=="wrongSecond"?companion with{}:companion,(float)(at*2),pose);
+                if(companion.ActiveMask(at) is {} active)
+                    second=second with{Mask=new(invalid=="mask"?-1:active.ActionIndex,active.ExactRow!.Clip!,
+                        (float)(at-active.Start!.Value),58,14)};
             }
             return (CinematicMixedPreviewGroupFrame)frameCtor.Invoke([invalid=="plan"?plan with{}:plan,at,(float)(at*.5),actor,
                 Array.AsReadOnly(props),budget.Reserve(1024,"fixture group frame"),second]);
@@ -473,6 +476,38 @@ internal static class MixedPreviewUiChecks
             Check(Published(window,.75)&&window.PublishedStoredLayout==null,"separate views restored after absolute playback");
         }
         Check(budget.UsedBytes==0,"absolute view releases mesh and frame ledger");
+        var bodyClock=plan.Actor with{RoleKey=91,ActionIndex=2,ExactRow=absoluteRow with{Keys=new(91,0),
+            Clip=plan.Entry.Script with{Ordinal=9},PrimaryRole=alias with{Key=91,StoredName="Additional character"}}};
+        var maskRow=bodyClock.ExactRow! with{Clip=plan.Entry.Script with{Ordinal=12}};
+        var a=bodyClock with{Start=.1,End=2,ActionIndex=4,ExactRow=maskRow};
+        var b=bodyClock with{Start=2,End=6.3,ActionIndex=3,ExactRow=maskRow};
+        plan=plan with{SecondActor=new(bodyClock,pair.ActorBinding){MaskActions=[a,b]}};
+        await using(var layered=Open())
+        {
+            layered.EnableStoredView((frame,_)=>
+            {
+                var layout=(CinematicMixedStoredLayout)layoutCtor.Invoke([null,Matrix4x4.Identity,
+                    Matrix4x4.CreateTranslation(2,0,0),new[]{frame.Items[0].PrimitiveTransforms["item"]},frame.TimelineSeconds,plan.Entry.Script]);
+                typeof(CinematicMixedStoredLayout).GetProperty("SecondActorFromInPlace")!.SetValue(layout,Matrix4x4.CreateTranslation(4,0,0));
+                return Task.FromResult(layout);
+            });
+            await layered.InitializeAsync();
+            Check(Published(layered,plan.Start)&&Descendants(layered).OfType<TextBlock>().Any(t=>t.Text.Contains("scalar channels")),
+                "separate view discloses joint-only masked playback");
+            await SetMode(layered,true);
+            await layered.SeekAsync(2.2);await layered.SeekAsync(2);
+            var viewport=Views(layered).Single(v=>v.Camera is OrthographicCamera);
+            var models=(Model3DGroup)((ModelVisual3D)viewport.Children[1]).Content;
+            Check(models.Children.Count==3&&models.Children[1].Transform.Value.OffsetX==4&&
+                Descendants(layered).OfType<TextBlock>().Any(t=>t.Text.Contains("Head track 0 s")),
+                "second absolute actor switches the head clock at the exact boundary");
+            invalid="mask";
+            try{await layered.SeekAsync(1);throw new Exception("Wrong mask published.");}
+            catch(InvalidOperationException)when(layered.LastFailure!=null){}
+            finally{invalid="";}
+            Check(Hidden(layered),"foreign mask receipt shields the entire view");
+        }
+        Check(budget.UsedBytes==0,"masked view releases both characters and items");
         foreach(int n in new[]{1,2,3})
         {
             plan=Plan(n);requests=0;

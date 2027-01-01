@@ -14,7 +14,22 @@ public sealed record CinematicMixedPreviewPlan(CinematicCutsceneEntry Entry,Cine
 
 
 public sealed record CinematicMixedItemPlan(CinematicCutsceneActionClock Item,CinematicStoredItemLink ItemLink);
-public sealed record CinematicMixedActorPlan(CinematicCutsceneActionClock Clock,CinematicOverlapCensus.Binding Binding);
+public sealed record CinematicMixedActorPlan(CinematicCutsceneActionClock Clock,CinematicOverlapCensus.Binding Binding)
+{
+    // Empty for ordinary characters. These intervals are always half-open.
+    public IReadOnlyList<CinematicCutsceneActionClock> MaskActions {get;init;}=[];
+    public CinematicCutsceneActionClock? ActiveMask(double at)
+    {
+        CinematicCutsceneActionClock? active=null;
+        foreach(var mask in MaskActions)
+        {
+            if(!(mask.Start<=at&&at<mask.End))continue;
+            if(active!=null)throw new InvalidDataException("Competing mask actions.");
+            active=mask;
+        }
+        return active;
+    }
+}
 /// <summary>One or two retained characters and the exact selected set of independently declared rigid items.
 /// Common half-open clock only; no placement or runtime attachment claim.</summary>
 public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry,CinematicCutsceneActionClock Actor,
@@ -23,7 +38,7 @@ public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry
     public CinematicMixedActorPlan? SecondActor {get;init;}
     // Whether the optional view may verify both raw roots. A shared clock alone
     // never grants spatial admission and entity-relative pairs remain separate.
-    public bool AbsoluteCandidate=>SecondActor==null&&Items is [{ItemLink.Tracks.OwnerOnly:true} item]&&
+    public bool AbsoluteCandidate=>(SecondActor==null||SecondActor.MaskActions.Count>0)&&Items is [{ItemLink.Tracks.OwnerOnly:true} item]&&
         Actor.ExactRow is {OwnerTiming:{Absolute:true} timing,Keys:{Secondary:0,ParentEntity:0}} actor&&
         item.Item.ExactRow is {Keys:{Secondary:0,ParentEntity:0}} prop&&prop.OwnerTiming==timing&&
         CinematicMixedPreviewPlanner.CompatibleReferences(actor,prop,true);

@@ -82,6 +82,28 @@ internal static class MixedPreviewPlannerChecks
         Check(CinematicMixedPreviewPlanner.TryPlanGroup(Entry(syncedActor,syncedItem,duplicateRole),
             row=>row.Keys.Primary==11?actorBinding:row.Keys.Primary==33?actorBinding with{ObjectGuid=303}:null)==null,
             "two independently qualified clocks without an exact unique character remain ambiguous");
+        Check(typeof(CinematicMixedActorPlan).GetProperty("MaskActions")!=null,
+            "second absolute actor has a partition of timed masked actions");
+        CinematicCutsceneActionClock Layer(int index,double start,double end)
+        {
+            var layer=Clock(index,33,start,end);
+            return layer with{ExactRow=layer.ExactRow! with{PrimaryRole=duplicateRole.ExactRow!.PrimaryRole,Clip=Id(499),
+                RawClip=new(2033,888),MaskTiming=new(new(start,end,end-start,0),new(1,1,0,(float)(30*(end-start))))}};
+        }
+        CinematicMixedPreviewGroupPlan? WithMasks(params CinematicCutsceneActionClock[] overlays)=>
+            CinematicMixedPreviewPlanner.TryPlanGroup(Entry([syncedActor,syncedItem,duplicateRole,..overlays]),
+                row=>row.Keys.Primary==11?actorBinding:row.Keys.Primary==33?actorBinding with{ObjectGuid=303}:null);
+        var early=Layer(3,1,2);var late=Layer(4,2,4);
+        var cast=WithMasks(late,early);
+        Check(cast is {ActorCount:2,AbsoluteCandidate:true,SecondActor.MaskActions.Count:2,OmittedRoles.Count:0}&&
+            cast.SecondActor.ActiveMask(1)==early&&cast.SecondActor.ActiveMask(Math.BitDecrement(2d))==early&&
+            cast.SecondActor.ActiveMask(2)==late&&cast.SecondActor.ActiveMask(4)==null,
+            "ordered masks partition the body exactly, including the exclusive endpoint");
+        foreach(var invalid in new[]{Layer(4,2.1,4),Layer(4,1.9,4),Layer(4,2,3.9),
+            late with{ExactRow=late.ExactRow! with{Clip=Id(500)}},late with{ExactRow=late.ExactRow! with{MaskTiming=null}},
+            late with{ExactRow=late.ExactRow! with{Keys=new(33,1)}},late with{OverlapProfile=Profile.Transition}})
+            Check(WithMasks(early,invalid) is {ActorCount:1,OmittedRoles.Count:1},
+                "gap, overlap, different clip/reference or unsupported mask leaves the existing verified pair alone");
         Check(Timing(syncedActor,syncedItem,Clock(2,22,1.5,2.5))==null&&
             Timing(syncedActor with{OverlapProfile=Profile.Transition},syncedItem)==null&&
             Timing(syncedActor,syncedItem with{ExactRow=syncedItem.ExactRow! with{AuxiliaryGraph=Id(88)}})==null,
