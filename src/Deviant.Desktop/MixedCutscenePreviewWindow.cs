@@ -275,6 +275,10 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                 throw new InvalidOperationException("Actor pose upload was unavailable.");
             await Task.Run(()=>{ct.ThrowIfCancellationRequested();ensureCurrent();},ct);
             ct.ThrowIfCancellationRequested();
+            // Follow the admitted skinned pose rather than the original model's bind bounds.
+            // The retained actor image remains in place until this whole group is published;
+            // an explicit user camera edit still overrides the optional automatic framing.
+            actorView.FrameIsolatedPose(frame.ActorPose.Primitives);
             // Single dispatcher commit. No awaits or cancellation points between tiles.
             if(cameras!=null)for(int i=0;i<items.Length;i++)items[i].View.Camera=cameras[i];
             foreach(var (model,transform) in transforms)model.Transform=transform;

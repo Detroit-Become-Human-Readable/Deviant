@@ -287,7 +287,7 @@ internal static class MixedPreviewUiChecks
                 case "clock": props[^1]=props[^1] with{SourceSeconds=float.NaN};break;
             }
             var actor=(ModelAnimationFrame)actorCtor.Invoke([invalid=="actor"?revision with{PhysicalSourceStamp="foreign"}:revision,
-                new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor"}}},
+                new Dictionary<string,MeshPrimitive>{{"actor",part with{Key="actor",Positions=part.Positions.Select(v=>v+new Vector3(0,(float)at,0)).ToArray(),Bounds=new(new Vector3(0,(float)at,0),new Vector3(1,1+(float)at,0))}}},
                 budget.Reserve(1024,"fixture group actor")]);
             return (CinematicMixedPreviewGroupFrame)frameCtor.Invoke([invalid=="plan"?plan with{}:plan,at,(float)(at*.5),actor,
                 Array.AsReadOnly(props),budget.Reserve(1024,"fixture group frame")]);
@@ -330,6 +330,10 @@ internal static class MixedPreviewUiChecks
             {
                 Check(!w.IsVisible&&Hidden(w)&&Views(w).Length==count,$"{count} detached prop views start completely hidden");
                 await w.InitializeAsync();
+                var actorView=Descendants(w).OfType<AssetViewport>().Single();
+                var poseBounds=typeof(AssetViewport).GetField("isolatedPoseBounds",BindingFlags.Instance|BindingFlags.NonPublic)!;
+                Check(poseBounds.GetValue(actorView) is GeometryBounds first&&first.Minimum.Y==(float)plan.Start,
+                    "mixed actor frames the exact initial skinned pose rather than bind geometry");
                 var views=Views(w);
                 Check(Published(w,plan.Start)&&views.Select(v=>v.Camera).Distinct().Count()==count&&
                     views.Select(v=>((MeshGeometry3D)Model(v).Geometry).Positions[1].X).SequenceEqual(Enumerable.Range(1,count).Select(i=>(double)i)),
@@ -349,6 +353,8 @@ internal static class MixedPreviewUiChecks
                         $"{count} item arrangement at {width}px fits without overlap");
                 }
                 await w.SeekAsync(4.125);await w.SeekAsync(.75);
+                Check(poseBounds.GetValue(actorView) is GeometryBounds sought&&sought.Minimum.Y==.75f,
+                    "mixed actor follows exact pose bounds after forward and reverse seek");
                 Check(Published(w,.75)&&loads==loaded+1,$"{count} clocks survive reverse seek, stored static item stays static");
                 int before=samples;await w.SeekAsync(plan.End);
                 Check(Hidden(w)&&samples==before,"exclusive group endpoint clears every clock without sampling");
