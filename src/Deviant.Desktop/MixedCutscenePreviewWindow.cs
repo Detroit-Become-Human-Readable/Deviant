@@ -76,7 +76,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewGroupSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token,secondModel:source.SecondActorModel)
-    {EnableStoredView(source.GetStoredLayoutAsync);}
+    {if(!source.Plan.TimingOnly)EnableStoredView(source.GetStoredLayoutAsync);}
     // The existing actor tile supports the same detached load/upload overrides.
     public MixedCutscenePreviewWindow(CinematicMixedPreviewPlan plan,RenderAssetSnapshot actorModel,GeometryAsset itemGeometry,
         Func<double,CancellationToken,CinematicMixedPreviewFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
@@ -138,11 +138,13 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,9)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
         head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
-        viewDescription=new TextBlock{Text=SeparateDescription,TextWrapping=TextWrapping.Wrap};
+        viewDescription=new TextBlock{Text=plan.TimingOnly?
+            $"Timing only · [{plan.Start:0.###}, {plan.End:0.###}) s. The character plays in place. The item uses its own stored motion and camera. No shared position or attachment is assumed.":
+            SeparateDescription,TextWrapping=TextWrapping.Wrap};
         head.Children.Add(viewDescription);
         if(plan.OmittedRoles.Count!=0)
         {
-            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing verified characters and matched items.",
+            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing only the verified roles.",
                 FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)};
             head.Children.Add(coverage);
             string reasons="Omitted · "+string.Join(" · ",plan.OmittedRoles);

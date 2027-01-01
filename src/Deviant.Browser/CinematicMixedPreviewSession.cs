@@ -139,8 +139,18 @@ public sealed class CinematicMixedPreviewSession : IDisposable
         var actor=doc.Actions.Single(a=>a.Index==plan.Actor.ActionIndex);
         var item=doc.Actions.Single(a=>a.Index==plan.Item.ActionIndex);
         if(AuthoredCinematicSegmentSpec.FromAction(actor) is not {} actorSpec||AuthoredCinematicSegmentSpec.FromAction(item) is not {} itemSpec||
-            CinematicOverlapCensus.ClassifyProfile(actor.AnimationPlaybackProfile)!=CinematicOverlapCensus.Profile.Candidate||
-            !StrictRigidProfile(item.AnimationPlaybackProfile)||actor.StoredAliasKeys?.ParentEntity!=0||item.StoredAliasKeys?.ParentEntity!=0)
+            actor.StoredAliasKeys?.ParentEntity!=0||item.StoredAliasKeys?.ParentEntity!=0)
+            throw new InvalidDataException("Mixed source-only animation profile unavailable.");
+        if(plan.ItemLink.Tracks.OwnerOnly)
+        {
+            if(CinematicOwnerTiming.From(actor) is not {} timing||CinematicOwnerTiming.From(item)!=timing||
+                actorClock.ExactRow!.OwnerTiming!=timing||itemClock.ExactRow!.OwnerTiming!=timing||
+                timing.Segment.Clock.StartSeconds!=plan.Start||timing.Segment.Clock.EndSeconds!=plan.End||
+                !CinematicMixedPreviewPlanner.CompatibleReferences(actorClock.ExactRow,itemClock.ExactRow,timing.Absolute))
+                throw new InvalidDataException("Independent owner and character clocks no longer agree.");
+        }
+        else if(CinematicOverlapCensus.ClassifyProfile(actor.AnimationPlaybackProfile)!=CinematicOverlapCensus.Profile.Candidate||
+            !StrictRigidProfile(item.AnimationPlaybackProfile))
             throw new InvalidDataException("Mixed source-only animation profile unavailable.");
         var intervals=CinematicIntervalSweep.Plan(actual.Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,
             a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds){Playback=a.AnimationPlaybackProfile}).ToArray(),activity.Start,activity.End,token);

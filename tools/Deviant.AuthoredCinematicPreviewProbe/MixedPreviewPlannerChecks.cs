@@ -49,6 +49,43 @@ internal static class MixedPreviewPlannerChecks
         Check(NativeRigidItemAnimationSession.CanAttempt(singleOwner)&&Find(ownerList)==null&&
             CinematicMixedPreviewPlanner.TryPlanGroup(ownerList,Bind)==null,
             "an isolated owner-only item cannot imply mixed placement or admission");
+        Check(typeof(CinematicMixedPreviewGroupPlan).GetProperty("TimingOnly")!=null,
+            "synchronized owner-only groups must explicitly prohibit shared placement");
+        var clockReceipt=new CinematicOwnerTiming(true,new(new(1,4,3,0),new(1,1,38,128)));
+        var direct=new MovieAliasEntry(11,"actor",5){NestedKey=new(MovieAliasNestedKeyStatus.Unique,101,9)
+            {Context=new(MovieAliasTargetContextStatus.Numeric,0,ValueOffset:15)}};
+        var syncedActor=actor with{OverlapProfile=Profile.Unsupported,ExactRow=actor.ExactRow! with
+            {PrimaryRole=direct,OwnerTiming=clockReceipt}};
+        var tick=Clock(1,22,1,4,singleOwner);
+        var syncedItem=tick with{OverlapProfile=Profile.Unsupported,ExactRow=tick.ExactRow! with{OwnerTiming=clockReceipt}};
+        CinematicMixedPreviewGroupPlan? Timing(params CinematicCutsceneActionClock[] rows)=>
+            CinematicMixedPreviewPlanner.TryPlanGroup(Entry(rows),Bind);
+        Check(Timing(syncedActor,syncedItem) is {TimingOnly:true,Start:1,End:4,ActorCount:1,Items.Count:1}&&
+            Find(Entry(syncedActor,syncedItem))==null,"matching absolute clocks enable only the timing-labeled group");
+        var shifted=clockReceipt with{Segment=clockReceipt.Segment with{Animation=new(1,1,39,129)}};
+        Check(Timing(syncedActor,syncedItem with{ExactRow=syncedItem.ExactRow! with{OwnerTiming=shifted}})==null&&
+            Timing(syncedActor,syncedItem with{End=5})==null&&
+            Timing(syncedActor,syncedItem,Clock(2,11,1.5,2))==null&&
+            Timing(syncedActor,syncedItem with{ExactRow=syncedItem.ExactRow! with{Keys=new(22,11)}})==null,
+            "different trim, shifted end, competing layer or unexpected relative key refused");
+        var relativeClock=clockReceipt with{Absolute=false};
+        var linkedActor=actor with{ExactRow=actor.ExactRow! with{PrimaryRole=direct,OwnerTiming=relativeClock,
+            Keys=new(11,44),RelativeRole=new(44,"reference",18)}};
+        var linkedItem=tick with{ExactRow=tick.ExactRow! with{OwnerTiming=relativeClock,Keys=new(22,11),RelativeRole=direct}};
+        Check(Timing(linkedActor,linkedItem) is {TimingOnly:true}&&
+            Timing(linkedActor,linkedItem with{ExactRow=linkedItem.ExactRow! with{RelativeRole=null}})==null&&
+            Timing(linkedActor,linkedItem with{ExactRow=linkedItem.ExactRow! with{Keys=new(22,11,88)}})==null,
+            "entity-relative timing needs the exact linked actor alias and no parent");
+        var duplicateRole=Clock(2,33,1,4);
+        duplicateRole=duplicateRole with{OverlapProfile=Profile.Unsupported,ExactRow=duplicateRole.ExactRow! with
+            {OwnerTiming=clockReceipt,PrimaryRole=direct with{Key=33,NestedKey=direct.NestedKey with{Key=303}}}};
+        Check(CinematicMixedPreviewPlanner.TryPlanGroup(Entry(syncedActor,syncedItem,duplicateRole),
+            row=>row.Keys.Primary==11?actorBinding:row.Keys.Primary==33?actorBinding with{ObjectGuid=303}:null)==null,
+            "two independently qualified clocks without an exact unique character remain ambiguous");
+        Check(Timing(syncedActor,syncedItem,Clock(2,22,1.5,2.5))==null&&
+            Timing(syncedActor with{OverlapProfile=Profile.Transition},syncedItem)==null&&
+            Timing(syncedActor,syncedItem with{ExactRow=syncedItem.ExactRow! with{AuxiliaryGraph=Id(88)}})==null,
+            "competing item action, transition and graph remain refused");
         var plan=Find(entry);
         Check(plan is {Start:2,End:4}&&ReferenceEquals(plan.Entry,entry)&&ReferenceEquals(plan.Actor.ExactRow,actor.ExactRow)&&
             ReferenceEquals(plan.Item.ExactRow,rigid.ExactRow)&&ReferenceEquals(plan.ItemLink,item)&&plan.ActorBinding==actorBinding,

@@ -16,6 +16,78 @@ namespace Deviant.Desktop;
 /// <summary>Dedicated ordinary-node rigid preview. Only the camera moves to frame the absolute source coordinates.</summary>
 public sealed class RigidItemPreviewWindow : Window,IDisposable
 {
+    // Only in overview mode. A screen-space trace follows the root track in
+    // the existing WPF camera. It neither changes vertices nor moves the mesh.
+    private sealed class RootTrace(PerspectiveCamera camera):FrameworkElement
+    {
+        internal const int Capacity=2048;
+        internal readonly Vector3[] Samples=new Vector3[Capacity];
+        internal int Count;
+        private StreamGeometry? path;
+        private Vector3 current;
+        internal Point? Marker {get;private set;}
+        private static readonly Pen border=Stroke(Colors.Black,4.25);
+        private static readonly Pen line=Stroke(Color.FromRgb(105,210,255),2);
+        private static readonly Pen ring=Stroke(Color.FromRgb(255,207,75),2.75);
+        private static Pen Stroke(Color color,double thickness)
+        {
+            var pen=new Pen(new SolidColorBrush(color),thickness){LineJoin=PenLineJoin.Round};
+            pen.Freeze();return pen;
+        }
+        internal void Update(Vector3 position,bool overview,bool rebuild)
+        {
+            current=position;
+            if(rebuild)path=null;
+            Visibility=overview?Visibility.Visible:Visibility.Collapsed;
+            Marker=overview?Project(position):null;
+            InvalidateVisual();
+        }
+        private Point? Project(Vector3 p)
+        {
+            if(ActualWidth<2||ActualHeight<2)return null;
+            var f=camera.LookDirection;f.Normalize();
+            var right=Vector3D.CrossProduct(f,camera.UpDirection);right.Normalize();
+            var up=Vector3D.CrossProduct(right,f);
+            var v=new Point3D(p.X,p.Y,p.Z)-camera.Position;
+            double depth=Vector3D.DotProduct(f,v);
+            if(!(depth>camera.NearPlaneDistance&&depth<camera.FarPlaneDistance))return null;
+            double scale=ActualWidth*.5/(depth*Math.Tan(camera.FieldOfView*Math.PI/360));
+            return new Point(ActualWidth*.5+Vector3D.DotProduct(v,right)*scale,ActualHeight*.5-Vector3D.DotProduct(v,up)*scale);
+        }
+        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+        {
+            base.OnRenderSizeChanged(sizeInfo);path=null;Marker=Project(current);InvalidateVisual();
+        }
+        protected override void OnRender(DrawingContext dc)
+        {
+            if(path==null)
+            {
+                var geometry=new StreamGeometry();
+                using(var draw=geometry.Open())
+                {
+                    bool start=true;
+                    for(int i=0;i<Count;i++)
+                    {
+                        if(Project(Samples[i]) is not {} point){start=true;continue;}
+                        if(start)draw.BeginFigure(point,false,false);
+                        else draw.LineTo(point,true,false);
+                        start=false;
+                    }
+                }
+                geometry.Freeze();path=geometry;
+            }
+            dc.DrawGeometry(null,border,path);dc.DrawGeometry(null,line,path);
+            Marker=Project(current);
+            if(Marker is {} marker)
+            {
+                dc.DrawEllipse(null,border,marker,7,7);
+                dc.DrawEllipse(null,ring,marker,7,7);
+            }
+        }
+    }
+    private readonly RootTrace? trace;
+    internal Point? OverviewMarker=>trace?.Marker;
+    internal int OverviewSamples=>trace?.Count??0;
     private readonly NativeRigidItemAnimationSession session;
     private readonly CinematicTimelinePreview? timeline;
     private readonly List<(string Key,GeometryModel3D Model)> models=[];
@@ -76,7 +148,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
-        renderMemory=source.MemoryBudget.Reserve(checked(source.Geometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536),"rigid WPF mesh data");
+        renderMemory=source.MemoryBudget.Reserve(checked(source.Geometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536+(session.OwnerOnly?RootTrace.Capacity*128L:0)),"rigid WPF mesh data");
         try
         {
             var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));
@@ -94,9 +166,13 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
             if(source.OwnerOnly)
             {
                 MeasureOwnerMesh();
-                follow.Checked+=(_,_)=>FitOwner();
-                follow.Unchecked+=(_,_)=>FitOwner();
-                view.SizeChanged+=(_,_)=>FitOwner();
+                trace=new RootTrace(camera){Visibility=Visibility.Collapsed,IsHitTestVisible=false,ClipToBounds=true};
+                trace.Count=session.CopyOwnerPath(SampleTime(0),SampleTime(PreviewDuration),trace.Samples);
+                surface.Child=null;
+                var grid=new Grid();grid.Children.Add(view);grid.Children.Add(trace);surface.Child=grid;
+                follow.Checked+=(_,_)=>SetTime(time.Value);
+                follow.Unchecked+=(_,_)=>SetTime(time.Value);
+                view.SizeChanged+=(_,_)=>FitOwner(true);
             }
             else FitCamera();
             SetTime(0);
@@ -132,6 +208,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
             ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
             :$"{time.Value:F2} / {session.Duration:F2} s";
         if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";cameraValues.Text=sample.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";}
+        if(session.OwnerOnly&&follow.IsChecked!=true)clock+=" • Root path · yellow ring marks the current position";
         status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
     // Owner-only tracks leave the entire subtree rigid. Bound it once in root
@@ -155,7 +232,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         if(!double.IsFinite(itemRadius)||!float.IsFinite(localCenter.LengthSquared()))throw new InvalidDataException("Invalid item bounds.");
     }
 
-    private void FitOwner()
+    private void FitOwner(bool resized=false)
     {
         if(disposed||CurrentWorld.Count==0||session.OwnerMotionBounds is not {} path)return;
         var center=Vector3.Transform(localCenter,CurrentWorld[0]);double radius=itemRadius;
@@ -172,6 +249,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         camera.LookDirection=-offset;camera.UpDirection=new Vector3D(0,1,0);
         camera.NearPlaneDistance=Math.Max(.00001,radius*.01);
         camera.FarPlaneDistance=Math.Max(10,distance+radius+1);
+        trace?.Update(CurrentWorld[0].Translation,follow.IsChecked!=true,resized);
     }
 
     private void FitCamera()

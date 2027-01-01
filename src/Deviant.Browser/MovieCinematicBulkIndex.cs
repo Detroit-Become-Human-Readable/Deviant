@@ -18,6 +18,7 @@ public sealed record CinematicActionReference(ResourceIdentity Script,string Scr
     MovieAliasEntry? RelativeRole,MovieAliasEntry? ParentRole,ResourceIdentity? AuxiliaryGraph,int? TrailerStart,string? TrailerSha256)
 {
     public bool PlainStoredOffset {get;init;}
+    public CinematicOwnerTiming? OwnerTiming {get;init;}
     public MovieLocalCharacter? LocalCharacter {get;init;}
     public string RoleName=>PrimaryRole?.StoredName??"Unknown role";
     public bool CharacterModelIdentityVerified=>false;
@@ -190,6 +191,17 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                                 action.AnimationTiming is {StartFrame:0,Speed:1,Loops:1}&&action.PhysicalTiming.LocalOffsetSeconds==0,
                              StoredItems=items?.AsReadOnly()??(IReadOnlyList<CinematicStoredItemLink>)Array.Empty<CinematicStoredItemLink>()});
                     }
+                    // Retain timing metadata only on scripts with a qualified single-owner
+                    // item. No change to normal actor blending or shared placement rules.
+                    if(compact.Any(a=>a.StoredItems.Any(i=>i.Tracks.OwnerOnly)))
+                    {
+                        for(int j=0;j<compact.Count;j++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if(CinematicOwnerTiming.From(found[j]) is {} timing)
+                                compact[j]=compact[j] with{OwnerTiming=timing};
+                        }
+                    }
                     // Existing mixed-item scripts only. Reuse this exact buffer and never
                     // replace the primary registry role with a local fallback.
                     if(compact.Count<=MovieAddressEvidenceReader.MaximumLocalRoles&&
@@ -214,7 +226,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                             catch(InvalidDataException){ /* Optional fallback unavailable. Preserve isolated evidence. */ }
                         }
                     }
-                    long retained=checked(1024L+compact.Sum(a=>512L+(a.LocalCharacter==null?0:4096L)+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
+                    long retained=checked(1024L+compact.Sum(a=>512L+(a.OwnerTiming==null?0:256L)+(a.LocalCharacter==null?0:4096L)+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
                     if(retained>MaximumRetainedBytes-index.RetainedBytes){index.LimitDiagnostic="Retained cinematic metadata bound reached.";break;}
                     var keep=budget.Reserve(retained,"compact cinematic action metadata");
                     try{index.rows.AddRange(compact);index.held.Add(keep);index.RetainedBytes+=retained;}

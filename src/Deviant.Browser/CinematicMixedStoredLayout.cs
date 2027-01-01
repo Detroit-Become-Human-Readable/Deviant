@@ -78,6 +78,7 @@ public sealed partial class CinematicMixedPreviewGroupSession
         if(!ReferenceEquals(frame.Plan,Plan)||!Plan.Contains(frame.TimelineSeconds)||frame.Items.Count!=Plan.Items.Count)
             throw new InvalidDataException("The frame does not belong to this mixed preview.");
         var actorRow=Plan.Actor.ExactRow!;
+        if(Plan.TimingOnly)throw new InvalidDataException("These clips share timing only. Their positions are independent.");
         if(!ReferenceEquals(frame.SecondActor?.Plan,Plan.SecondActor))throw new InvalidDataException("Second character source changed.");
         if(actorRow.Keys.Secondary==0||Plan.Items.Any(i=>i.Item.ExactRow!.Keys.Secondary!=actorRow.Keys.Secondary))
             throw new InvalidDataException("These roles use different or moving references. Use the separate views.");

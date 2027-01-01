@@ -16,7 +16,19 @@ public partial class CinematicAnimationLibraryView
     {
         public bool ShowCameraTracks {get;init;}
         public CinematicMixedPreviewGroupPlan? MixedGroup {get;init;}
-        public string MixedLabel=>MixedGroup is {} group?(group.OmittedRoles.Count>0?group.CoverageLabel+" | ":"")+$"{(group.ActorCount==2?"2 characters":SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character"))} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{(Versions>1?$" v{Version}":"")}":"";
+        public string MixedLabel
+        {
+            get
+            {
+                if(MixedGroup is not {} group)return "";
+                string coverage=group.OmittedRoles.Count==0?"":group.CoverageLabel+" | ";
+                string actors=group.ActorCount==2?"2 characters":SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character");
+                string version=Versions>1?$" v{Version}":"";
+                if(group.TimingOnly)
+                    return $"Timing only | {group.End-group.Start:0.##} s | {SafeCutsceneLabel(group.Items[0].ItemLink.Target.StoredObjectLabel,"Item")} | {actors} | {coverage}{Entry.DisplayName}{version}";
+                return $"{coverage}{actors} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{version}";
+            }
+        }
         public string CameraLabel=>ShowCameraTracks&&Entry.CameraTracks is {ObservedActions:>0} c?$" | {c.ObservedActions:N0} camera {(c.ObservedActions==1?"action":"actions")}{(c.Complete?"":" (partial census)") }":"";
         public string DisplayLabel=>MixedGroup is not null?MixedLabel+CameraLabel:$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
     }
@@ -174,6 +186,7 @@ public partial class CinematicAnimationLibraryView
          mixedRoles&&entry.ExactIndexedAnimations.Count<=CinematicIntervalSweep.MaximumActions&&
          entry.ExactIndexedAnimations.Any(row=>row.StoredItems.Count==1)&&
          entry.ExactIndexedAnimations.Any(row=>row.RoleName.Contains(term,StringComparison.OrdinalIgnoreCase)||
+             row.StoredActionName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||
              row.StoredItems.Count==1&&row.StoredItems[0].Target.StoredObjectLabel.Contains(term,StringComparison.OrdinalIgnoreCase)));
     private void InitializeCutsceneBrowse()
     {

@@ -69,8 +69,22 @@ internal static class OwnerOnlyItemChecks
                             window.SetTime(duration*i/8);
                             var pose=window.CurrentWorld.ToArray();
                             CheckFrame();
-                            follow.IsChecked=false;CheckFrame();
+                            follow.IsChecked=false;content.UpdateLayout();CheckFrame();
+                            Check(window.OverviewSamples is >=2 and <=2048&&window.OverviewMarker is {} point&&
+                                point.X>=0&&point.X<=view.ActualWidth&&point.Y>=0&&point.Y<=view.ActualHeight,
+                                "overview trace or marker outside the viewport");
+                            var root=pose[0].Translation;
+                            var forward=camera.LookDirection;forward.Normalize();
+                            var right=Vector3D.CrossProduct(forward,camera.UpDirection);right.Normalize();
+                            var up=Vector3D.CrossProduct(right,forward);
+                            var delta=new Point3D(root.X,root.Y,root.Z)-camera.Position;
+                            double half=Vector3D.DotProduct(delta,forward)*Math.Tan(Math.PI*camera.FieldOfView/360);
+                            var actual=window.OverviewMarker!.Value;
+                            Check(Math.Abs((actual.X/(view.ActualWidth*.5)-1)*half-Vector3D.DotProduct(delta,right))<.0001&&
+                                Math.Abs((view.ActualHeight-2*actual.Y)*half/view.ActualWidth-Vector3D.DotProduct(delta,up))<.0001,
+                                "marker not at the actual sampled root");
                             follow.IsChecked=true;
+                            Check(window.OverviewMarker==null,"trace not hidden in follow mode");
                             Check(pose.SequenceEqual(window.CurrentWorld),"camera changed the source");
                         }
                         window.SetTime(0);

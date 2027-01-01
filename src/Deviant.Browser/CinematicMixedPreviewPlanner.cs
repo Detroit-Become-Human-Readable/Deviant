@@ -21,6 +21,7 @@ public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry
     CinematicOverlapCensus.Binding ActorBinding,IReadOnlyList<CinematicMixedItemPlan> Items,double Start,double End)
 {
     public CinematicMixedActorPlan? SecondActor {get;init;}
+    public bool TimingOnly=>Items.Any(i=>i.ItemLink.Tracks?.OwnerOnly==true);
     public int ActorCount=>SecondActor==null?1:2;
     public IReadOnlyList<string> OmittedRoles {get;init;}=[];
     public string CoverageLabel=>OmittedRoles.Count==0?"":$"Partial roles · {ActorCount+Items.Count} of {ActorCount+Items.Count+OmittedRoles.Count}";
@@ -28,7 +29,7 @@ public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry
 }
 /// <summary>Pure bounded conservative candidate discovery. Payload and actual direct animation/rig
 /// profile must be independently revalidated before admitting either isolated preview tile.</summary>
-public static class CinematicMixedPreviewPlanner
+public static partial class CinematicMixedPreviewPlanner
 {
     public const int MaximumItemCandidateNodes=65536;
 
@@ -135,6 +136,8 @@ public static class CinematicMixedPreviewPlanner
         }
 
         CinematicMixedActorPlan? secondActor=null;
+        if(maximumItems==MaximumGroupItems&&entry.ExactIndexedAnimations.Any(r=>r.StoredItems.Any(i=>i.Tracks.OwnerOnly)))
+            return OwnerGroup(entry,bind,token);
         var omitted=new List<string>();
         if(entry.ExactIndexedAnimations.Any(r=>r.LocalCharacter!=null))
         {
@@ -272,7 +275,7 @@ public static class CinematicMixedPreviewPlanner
         Top(binding.Catalog,revision)&&Top(binding.Container,revision)&&binding.Catalog!=binding.Container&&
         Member(binding.Skeleton,binding.Container)&&Member(binding.NodeArray,binding.Container)&&binding.Skeleton!=binding.NodeArray;
 
-    private static bool ValidItemMetadata(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision)
+    private static bool ValidItemMetadata(CinematicStoredItemLink link,CinematicActionReference row,SourceRevision revision,bool allowOwner=false)
     {
         var target=link.Target;var model=link.Model;var tracks=link.Tracks;
         if(target.Kind is not (MovieStoredObjectTargetKind.Direct or MovieStoredObjectTargetKind.Fallback)||target.AliasKey!=row.Keys.Primary||target.ObjectGuid==0||
@@ -284,7 +287,7 @@ public static class CinematicMixedPreviewPlanner
             !tracks.Keys.Contains(0u)||!Digest(model.CatalogSha256)||!Digest(tracks.ClipSha256)||
             !Top(model.Catalog,revision)||model.Container is not {} container||!Top(container,revision)||model.Catalog==container||
             model.CatalogEntry is not >=0||model.NodeCount!=model.Nodes.Count||model.Nodes.Count is <2 or >4096||
-            tracks.TrackCount!=tracks.Keys.Count||tracks.Keys.Count is <2 or >4096||
+            tracks.TrackCount!=tracks.Keys.Count||tracks.Keys.Count<(allowOwner?1:2)||tracks.Keys.Count>4096||
             tracks.Keys.Distinct().Count()!=tracks.Keys.Count||model.Nodes.Select(n=>n.Identity).Distinct().Count()!=model.Nodes.Count)
             return false;
         return true;

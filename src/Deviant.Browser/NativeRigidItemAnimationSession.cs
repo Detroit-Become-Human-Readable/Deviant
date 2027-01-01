@@ -45,6 +45,32 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
 
     public bool OwnerOnly=>item.Tracks.OwnerOnly;
     public GeometryBounds? OwnerMotionBounds {get;private init;}
+    /// <summary>Display-only root positions for the requested source interval. Include
+    /// both endpoints and stride native frame indices if the display budget is smaller.</summary>
+    public int CopyOwnerPath(double start,double end,Span<Vector3> destination,CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        token.ThrowIfCancellationRequested();
+        if(!OwnerOnly||!double.IsFinite(start)||!double.IsFinite(end)||start<0||end<start||
+            end>Duration||destination.Length is <3 or >2048)throw new ArgumentOutOfRangeException(nameof(start));
+        Vector3 At(float t)
+        {
+            var p=samples.Sample(t,0).Translation;
+            return new(p.X,p.Y,p.Z);
+        }
+        int used=0;
+        destination[used++]=At((float)start);
+        int step=(samples.Timing.Count+destination.Length-3)/(destination.Length-2);
+        for(int i=1;i<samples.Timing.Count;i+=step)
+        {
+            token.ThrowIfCancellationRequested();
+            float t=i*samples.Timing.Period;
+            if(t>start&&t<end)destination[used++]=At(t);
+        }
+        destination[used++]=At((float)end);
+        return used;
+    }
+
     public static bool CanAttempt(CinematicStoredItemLink link)
     {
         var tracks=link.Tracks;

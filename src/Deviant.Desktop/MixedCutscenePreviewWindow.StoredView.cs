@@ -29,7 +29,7 @@ public sealed partial class MixedCutscenePreviewWindow
 
     internal void EnableStoredView(Func<CinematicMixedPreviewGroupFrame,CancellationToken,Task<CinematicMixedStoredLayout>> provider)
     {
-        if(pair!=null||storedProvider!=null||initialization!=null)throw new InvalidOperationException("Unexpected shared view source.");
+        if(pair!=null||plan.TimingOnly||storedProvider!=null||initialization!=null)throw new InvalidOperationException("Unexpected shared view source.");
         storedProvider=provider;
         StoredView.Visibility=Visibility.Visible;
         StoredView.Checked+=ChangeMode;

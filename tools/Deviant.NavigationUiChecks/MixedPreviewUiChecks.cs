@@ -387,6 +387,28 @@ internal static class MixedPreviewUiChecks
             await partial.InitializeAsync();
             Check(Published(partial,plan.Start),"partial roles preserve independent preview");
         }
+        var clockOnly=items[0] with{ItemLink=items[0].ItemLink with{
+            Tracks=new CinematicItemTrackMetadata(new string('a',64),1,[0u],"owner"){SingleOwnerFlags=0x17}}};
+        plan=Plan(1) with{Items=[clockOnly]};
+        await using(var separate=Open())
+        {
+            var choice=new CinematicAnimationLibraryView.CutsceneChoice(plan.Entry,1,1){MixedGroup=plan};
+            var query=new CinematicActionReference(plan.Entry.Script,new string('0',64),0,1,new string('a',64),"X_FALLBACK_ITEM_WALK",new(2,0),
+                new(2033,1),plan.Entry.Script,new(true,14,"fixture"),MovieAliasResolutionStatus.Unique,new(2,"Item role",0),null,null,null,null,null)
+                {StoredItems=[clockOnly.ItemLink]};
+            var search=plan.Entry with{ExactIndexedAnimations=[query]};
+            Check(CinematicAnimationLibraryView.MatchesCutsceneFilter(search,"fallback_item_walk",false,true)&&
+                !CinematicAnimationLibraryView.MatchesCutsceneFilter(search,"fallback_item_walk",false,false),
+                "exact animation-name search is available only in mixed mode");
+            Check(choice.DisplayLabel.StartsWith("Timing only |")&&Descendants(separate).OfType<TextBlock>()
+                .Any(t=>t.Text.Contains("No shared position"))&&separate.StoredView.Visibility==Visibility.Collapsed,
+                "timing-only browse and preview distinguish positions and offer no shared camera");
+            try{separate.EnableStoredView((_,_)=>throw new Exception("unexpected placement"));throw new Exception("shared enabled");}
+            catch(InvalidOperationException){Check(true,"timing-only view refuses a shared provider");}
+            await separate.InitializeAsync();await separate.SeekAsync(2);await separate.SeekAsync(.7);
+            Check(Published(separate,.7)&&separate.PublishedStoredLayout==null,"owner-only detached clocks and reverse seek");
+        }
+        Check(budget.UsedBytes==0,"timing-only detached playback releases all leases");
         var pinType=typeof(CinematicRegistryRoleIndex).GetNestedType("AddressPin",BindingFlags.NonPublic)!;
         var layoutCtor=typeof(CinematicMixedStoredLayout).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var pin=Activator.CreateInstance(pinType,1UL,new DecodedExtent(pair.Entry.Script,0,8),pair.Entry.Script,new SourceExtent("fixture",0,8))!;
