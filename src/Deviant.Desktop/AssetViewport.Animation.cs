@@ -107,6 +107,6 @@ public partial class AssetViewport
     private void ClearPoseGeometry()
     {
         foreach (var geometry in poseGeometry.Values) geometry.ReleasePendingUpload();
-        poseGeometry.Clear(); poseSequence = 0;
+        poseGeometry.Clear(); poseSequence = 0; ClearIsolatedPoseFraming();
     }
 }

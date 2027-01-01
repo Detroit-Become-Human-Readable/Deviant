@@ -147,6 +147,62 @@ internal static class IsolatedPreviewUiChecks
             }
             finally{hold=false;released.TrySetResult();}
         }
+
+        // Exercise the real detached viewport camera, not a fabricated camera receipt.
+        // Each tile's source-local actor translates vertically and later grows.
+        // Old fixed framing must leave the target at its initial point.
+        Slot Moving(double time,int i)
+        {
+            var offset=new Vector3(i*8,(float)time*3,0);
+            float scale=time>=6?2:1;
+            var posed=part with {Positions=[offset,offset+Vector3.UnitX*scale,offset+Vector3.UnitY*scale],
+                Bounds=time==5?null:time==7?new(offset+Vector3.One,offset):new(offset,offset+new Vector3(scale,scale,0))};
+            return new(i,(float)time,(ModelAnimationFrame)ctor.Invoke([revision,new Dictionary<string,MeshPrimitive>{{"actor",posed}},budget.Reserve(1024,"moving actor")]),new ResourceIdentity(revision.IndexContentId,i));
+        }
+        var motion=new Source(3,model,Moving);
+        await using(var window=new CutsceneSequencePreviewWindow(motion,null,token,(_,_,_)=>Task.CompletedTask,(_,_,_)=>Task.FromResult(true)))
+        {
+            var views=(AssetViewport[])typeof(CutsceneSequencePreviewWindow).GetField("viewports",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(window)!;
+            var cameras=views.Select(view=>view.Viewport.Camera as HelixToolkit.Wpf.SharpDX.PerspectiveCamera??throw new InvalidOperationException("Expected perspective viewport camera")).ToArray();
+            static System.Windows.Media.Media3D.Point3D Target(HelixToolkit.Wpf.SharpDX.PerspectiveCamera camera)=>camera.Position+camera.LookDirection;
+            static bool Near(double a,double b)=>Math.Abs(a-b)<.001;
+            await window.InitializeAsync();
+            Check(cameras.Select((c,i)=>Near(Target(c).X,i*8+.5)&&Near(Target(c).Y,.5)).All(x=>x),"automatic isolated camera covers each initial posed actor");
+            var distance=cameras[0].LookDirection.Length;
+            var direction=cameras[0].LookDirection;direction.Normalize();
+            await window.SeekAsync(4);
+            Check(cameras.Select((c,i)=>Near(Target(c).X,i*8+.5)&&Near(Target(c).Y,12.5)).All(x=>x),"all three cameras follow translated actors independently");
+            Check(Near(cameras[0].LookDirection.Length,distance),"translation does not change the frame scale");
+
+            // A narrow tile needs more margin; returning to the original aspect
+            // should restore useful scale instead of trapping the tiny view.
+            views[1].Measure(new Size(160,540));views[1].Arrange(new Rect(0,0,160,540));views[1].UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            double narrow=cameras[1].LookDirection.Length;
+            Check(narrow>distance&&Near(Target(cameras[1]).Y,12.5),"narrow resized tile keeps the actor framed");
+            views[1].Measure(new Size(960,540));views[1].Arrange(new Rect(0,0,960,540));views[1].UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(cameras[1].LookDirection.Length<narrow&&Near(Target(cameras[1]).Y,12.5),"expanded tile refits without retaining narrow zoom");
+            var movedDirection=cameras[0].LookDirection;movedDirection.Normalize();
+            Check((direction-movedDirection).Length<.001,"automatic framing preserves orbit direction");
+            views[0].RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,120){RoutedEvent=System.Windows.Input.Mouse.PreviewMouseWheelEvent});
+            var manualTarget=Target(cameras[0]);
+            await window.SeekAsync(6);
+            Check(Target(cameras[0])==manualTarget&&Near(Target(cameras[1]).Y,19),"manual orbit or zoom ownership remains local to its tile");
+            Check(cameras[1].LookDirection.Length>distance,"larger pose increases camera extent");
+            views[0].FrameRegion();
+            Check(Near(Target(cameras[0]).Y,19),"Frame resumes following current admitted pose");
+            await window.SeekAsync(2);
+            Check(Near(Target(cameras[0]).Y,6.5)&&Near(Target(cameras[1]).Y,6.5),"reverse seek restores posed camera target");
+            var validTarget=Target(cameras[0]);var validDistance=cameras[0].LookDirection.Length;
+            await window.SeekAsync(5);
+            Check(Target(cameras[0])==validTarget&&Near(cameras[0].LookDirection.Length,validDistance)&&!window.ActorTilesBlank,"missing optional bounds do not reject playback or move camera");
+            await window.SeekAsync(7);
+            Check(Target(cameras[0])==validTarget&&!window.ActorTilesBlank,"malformed optional bounds do not move camera or reject playback");
+            motion.Missing=0;await window.SeekAsync(8);
+            Check(window.TileIsBlank(0)&&Target(cameras[0])==validTarget&&Near(Target(cameras[1]).Y,25),"missing pose does not move camera or affect other tiles");
+        }
+        Check(budget.UsedBytes==0,"camera framing releases all fixture pose reservations");
         Check(Application.Current.Windows.Cast<Window>().All(w=>!w.IsVisible),"all fixture windows stayed detached");
     }
 }

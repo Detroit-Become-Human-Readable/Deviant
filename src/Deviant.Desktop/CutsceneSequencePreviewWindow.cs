@@ -581,7 +581,12 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             if(inPlace||showRig)return times;
             return slot.Pose.StoredRootMotionRefusal is {} reason?$"{times} · In place. {reason}":times+" · Stored root (isolated)";
         }
-        async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
+        async Task<bool> UploadAsync(int index)
+        {
+            var slot=frame.Slots[index]!;
+            viewports[index].FrameIsolatedPose(slot.Pose.Primitives);
+            return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);
+        }
     }
     private void CoverForUpdate()
     {

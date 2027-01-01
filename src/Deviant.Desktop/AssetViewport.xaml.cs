@@ -575,7 +575,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public void FrameSelection()
     { if (selection is not null && occurrences.TryGetValue(selection, out var row)) Frame(row.WorldBounds); }
     public void FrameRegion()
-    { if (snapshot is not null) Frame(snapshot.Region); }
+    { if (!ReframeIsolatedPose() && snapshot is not null) Frame(snapshot.Region); }
 
     private void Frame(GeometryBounds bounds)
     {
