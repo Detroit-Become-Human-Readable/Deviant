@@ -25,6 +25,7 @@ public sealed class CinematicRigCanvas : Grid
     private double yaw,pitch,zoom=1;
     private Point? drag;
     private ulong lastAddress;
+    private bool absoluteMixed;
     private Vector3 center;
     private double radius,initialRadius;
     private readonly Overlay overlay;
@@ -106,9 +107,9 @@ public sealed class CinematicRigCanvas : Grid
     }
 
     // Reuse the orbit camera without inventing joints for rigid objects.
-    internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead)
+    internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead,bool absolute=false)
     {
-        if(!models.IsFrozen||addressId==0||labels.Length is <2 or >5)
+        if(!models.IsFrozen||absolute!=(addressId==0)||labels.Length is <2 or >5||absolute&&labels.Length!=2)
             throw new System.IO.InvalidDataException("Invalid shared mixed mesh frame.");
         var b=models.Bounds;
         if(lead is {} padding)
@@ -120,7 +121,8 @@ public sealed class CinematicRigCanvas : Grid
         double extent=Math.Sqrt(b.SizeX*b.SizeX+b.SizeY*b.SizeY+b.SizeZ*b.SizeZ)*.5;
         if(!float.IsFinite(midpoint.LengthSquared())||!double.IsFinite(extent)||extent<1e-6)
             throw new System.IO.InvalidDataException("Invalid shared mesh bounds.");
-        if(lastAddress!=addressId){lastAddress=addressId;initialRadius=extent*1.08;zoom=1;}
+        if(lastAddress!=addressId||initialRadius==0){lastAddress=addressId;initialRadius=extent*1.08;zoom=1;}
+        absoluteMixed=absolute;
         center=midpoint;radius=Math.Max(initialRadius,extent);
         layout=null;unavailable=null;
         actors.Content=models;viewport.Visibility=Visibility.Visible;
@@ -192,7 +194,7 @@ public sealed class CinematicRigCanvas : Grid
         {
             double width=w/labels.Length;
             for(int i=0;i<labels.Length;i++)Text(labels[i],ColorsByActor[i],14+i*width,10,width-22,14);
-            Text("Stored address estimate    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",Muted,14,h-28,w-28);
+            Text((absoluteMixed?"Stored absolute roots":"Stored address estimate")+"    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",Muted,14,h-28,w-28);
             return;
         }
         if(layout is not {} current)

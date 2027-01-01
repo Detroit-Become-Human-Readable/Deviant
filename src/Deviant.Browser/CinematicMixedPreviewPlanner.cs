@@ -21,7 +21,13 @@ public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry
     CinematicOverlapCensus.Binding ActorBinding,IReadOnlyList<CinematicMixedItemPlan> Items,double Start,double End)
 {
     public CinematicMixedActorPlan? SecondActor {get;init;}
-    public bool TimingOnly=>Items.Any(i=>i.ItemLink.Tracks?.OwnerOnly==true);
+    // Whether the optional view may verify both raw roots. A shared clock alone
+    // never grants spatial admission and entity-relative pairs remain separate.
+    public bool AbsoluteCandidate=>SecondActor==null&&Items is [{ItemLink.Tracks.OwnerOnly:true} item]&&
+        Actor.ExactRow is {OwnerTiming:{Absolute:true} timing,Keys:{Secondary:0,ParentEntity:0}} actor&&
+        item.Item.ExactRow is {Keys:{Secondary:0,ParentEntity:0}} prop&&prop.OwnerTiming==timing&&
+        CinematicMixedPreviewPlanner.CompatibleReferences(actor,prop,true);
+    public bool TimingOnly=>!AbsoluteCandidate&&Items.Any(i=>i.ItemLink.Tracks?.OwnerOnly==true);
     public int ActorCount=>SecondActor==null?1:2;
     public IReadOnlyList<string> OmittedRoles {get;init;}=[];
     public string CoverageLabel=>OmittedRoles.Count==0?"":$"Partial roles · {ActorCount+Items.Count} of {ActorCount+Items.Count+OmittedRoles.Count}";

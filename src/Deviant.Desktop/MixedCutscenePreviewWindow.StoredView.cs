@@ -30,6 +30,11 @@ public sealed partial class MixedCutscenePreviewWindow
     internal void EnableStoredView(Func<CinematicMixedPreviewGroupFrame,CancellationToken,Task<CinematicMixedStoredLayout>> provider)
     {
         if(pair!=null||plan.TimingOnly||storedProvider!=null||initialization!=null)throw new InvalidOperationException("Unexpected shared view source.");
+        if(plan.AbsoluteCandidate)
+        {
+            StoredView.Content="Shared view (stored absolute roots)";
+            StoredView.ToolTip="Show both stored root tracks in one orbit camera. This does not simulate hand attachments or the game camera.";
+        }
         storedProvider=provider;
         StoredView.Visibility=Visibility.Visible;
         StoredView.Checked+=ChangeMode;
@@ -74,7 +79,8 @@ public sealed partial class MixedCutscenePreviewWindow
             var layout=await Task.Run(()=>provider(frame,token),token);
             token.ThrowIfCancellationRequested();
             if(layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=items.Length||
-                layout.AddressSource.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId)
+                layout.AddressSource.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId||
+                layout.UsesAbsoluteOwners!=plan.AbsoluteCandidate||layout.UsesAbsoluteOwners&&layout.AddressSource!=plan.Entry.Script)
                 throw new InvalidOperationException("Stored view source changed.");
             if((frame.SecondActor==null)!=(layout.SecondActorFromInPlace==null))
                 throw new InvalidOperationException("Shared character count changed.");
@@ -156,12 +162,14 @@ public sealed partial class MixedCutscenePreviewWindow
                     items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")));
                 viewGrid.Children.Insert(1,storedCanvas);
             }
-            storedCanvas.PresentMixed(layout.AddressId,models,layout.CameraLeadBounds);
+            storedCanvas.PresentMixed(layout.AddressId,models,layout.CameraLeadBounds,layout.UsesAbsoluteOwners);
             publishedLayout=layout;
             tiles.Visibility=Visibility.Hidden;
             storedCpu?.Dispose();storedGpu?.Dispose();
             storedCpu=cpu;storedGpu=gpu;cpu=gpu=null;
-            viewDescription.Text="Stored address estimate · All displayed roles share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
+            viewDescription.Text=layout.UsesAbsoluteOwners?
+                "Stored absolute roots · Both tracks play in their original coordinates. No scene geometry, hand attachment or game camera is applied.":
+                "Stored address estimate · All displayed roles share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
             return true;
         }
         catch(Exception error)when(!checkingSource&&error is InvalidDataException or ViewportGpuBudgetException or ArchiveException {Code:"AssetMemoryLimit"})

@@ -617,6 +617,12 @@ public sealed class NativeAnimationRigBinding
     }
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;
+    // The mixed absolute profile uses the typed selector zero only. Retail
+    // PC ecf52321, 0x1403F386B..3894: source-height retargeting is conditional
+    // on 0x40. It still applies normally to relative child tracks.
+    internal bool HasAbsoluteOwner=>rootTrack==0&&clip.Tracks[0] is
+        {Key:0,StoredIndex:0,ConstantIndex:1,Flags:0x10 or 0x13};
+
     internal bool HasRigidOwnerSample(float seconds)
     {
         if(rootTrack!=0||referencePose is not {HasHeight:true,Height:>0}||clip.SourceHeight<=0)return false;

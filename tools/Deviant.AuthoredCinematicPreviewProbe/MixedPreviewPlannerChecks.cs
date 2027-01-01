@@ -50,7 +50,7 @@ internal static class MixedPreviewPlannerChecks
             CinematicMixedPreviewPlanner.TryPlanGroup(ownerList,Bind)==null,
             "an isolated owner-only item cannot imply mixed placement or admission");
         Check(typeof(CinematicMixedPreviewGroupPlan).GetProperty("TimingOnly")!=null,
-            "synchronized owner-only groups must explicitly prohibit shared placement");
+            "synchronized owner-only groups expose the timing-only restriction");
         var clockReceipt=new CinematicOwnerTiming(true,new(new(1,4,3,0),new(1,1,38,128)));
         var direct=new MovieAliasEntry(11,"actor",5){NestedKey=new(MovieAliasNestedKeyStatus.Unique,101,9)
             {Context=new(MovieAliasTargetContextStatus.Numeric,0,ValueOffset:15)}};
@@ -60,8 +60,8 @@ internal static class MixedPreviewPlannerChecks
         var syncedItem=tick with{OverlapProfile=Profile.Unsupported,ExactRow=tick.ExactRow! with{OwnerTiming=clockReceipt}};
         CinematicMixedPreviewGroupPlan? Timing(params CinematicCutsceneActionClock[] rows)=>
             CinematicMixedPreviewPlanner.TryPlanGroup(Entry(rows),Bind);
-        Check(Timing(syncedActor,syncedItem) is {TimingOnly:true,Start:1,End:4,ActorCount:1,Items.Count:1}&&
-            Find(Entry(syncedActor,syncedItem))==null,"matching absolute clocks enable only the timing-labeled group");
+        Check(Timing(syncedActor,syncedItem) is {TimingOnly:false,Start:1,End:4,ActorCount:1,Items.Count:1}&&
+            Find(Entry(syncedActor,syncedItem))==null,"plain zero-reference absolute roots may request independent spatial qualification");
         var shifted=clockReceipt with{Segment=clockReceipt.Segment with{Animation=new(1,1,39,129)}};
         Check(Timing(syncedActor,syncedItem with{ExactRow=syncedItem.ExactRow! with{OwnerTiming=shifted}})==null&&
             Timing(syncedActor,syncedItem with{End=5})==null&&
@@ -72,7 +72,7 @@ internal static class MixedPreviewPlannerChecks
         var linkedActor=actor with{ExactRow=actor.ExactRow! with{PrimaryRole=direct,OwnerTiming=relativeClock,
             Keys=new(11,44),RelativeRole=new(44,"reference",18)}};
         var linkedItem=tick with{ExactRow=tick.ExactRow! with{OwnerTiming=relativeClock,Keys=new(22,11),RelativeRole=direct}};
-        Check(Timing(linkedActor,linkedItem) is {TimingOnly:true}&&
+        Check(Timing(linkedActor,linkedItem) is {TimingOnly:true,AbsoluteCandidate:false}&&
             Timing(linkedActor,linkedItem with{ExactRow=linkedItem.ExactRow! with{RelativeRole=null}})==null&&
             Timing(linkedActor,linkedItem with{ExactRow=linkedItem.ExactRow! with{Keys=new(22,11,88)}})==null,
             "entity-relative timing needs the exact linked actor alias and no parent");

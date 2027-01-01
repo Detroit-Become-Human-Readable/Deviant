@@ -421,7 +421,7 @@ internal static class MixedPreviewUiChecks
             if(pending is {} started){started.TrySetResult();await Task.Delay(Timeout.Infinite,token);}
             if(refuse)throw new InvalidDataException("Unresolved moving reference.");
             var layout=(CinematicMixedStoredLayout)layoutCtor.Invoke([pin,anchor,Matrix4x4.CreateTranslation(2,0,0)*anchor,
-                frame.Items.Select(i=>i.PrimitiveTransforms["item"]*anchor).ToArray(),frame.TimelineSeconds]);
+                frame.Items.Select(i=>i.PrimitiveTransforms["item"]*anchor).ToArray(),frame.TimelineSeconds,null]);
             if(frame.SecondActor!=null)typeof(CinematicMixedStoredLayout).GetProperty("SecondActorFromInPlace")!
                 .SetValue(layout,Matrix4x4.CreateTranslation(3,0,0)*anchor);
             return layout;
@@ -432,6 +432,47 @@ internal static class MixedPreviewUiChecks
             while(window.PublicationBlank&&window.LastFailure==null)await Task.Delay(5,ct);
             if(window.LastFailure!=null)throw new InvalidOperationException(window.LastFailure);
         }
+        var absoluteTime=new CinematicOwnerTiming(true,new(new(.1,6.3,6.2,0),new(1,1,0,186)));
+        var alias=new MovieAliasEntry(1,"Character",20){NestedKey=new(MovieAliasNestedKeyStatus.Unique,42,28)
+            {Context=new(MovieAliasTargetContextStatus.Numeric,0,ValueOffset:40)}};
+        var absoluteRow=new CinematicActionReference(plan.Entry.Script,new string('0',64),0,1,new string('a',64),"actor",new(1,0),
+            new(2033,1),plan.Entry.Script,new(true,14,"fixture"),MovieAliasResolutionStatus.Unique,alias,null,null,null,null,null)
+            {OwnerTiming=absoluteTime};
+        var absoluteItem=clockOnly with{Item=clockOnly.Item with{ExactRow=absoluteRow with{Keys=new(2,0),PrimaryRole=new(2,"Item",0)}}};
+        plan=plan with{Actor=plan.Actor with{ExactRow=absoluteRow},Items=[absoluteItem]};
+        foreach(var bad in new object?[][]
+        {
+            [pin,Matrix4x4.Identity,Matrix4x4.Identity,new[]{Matrix4x4.Identity},.1,plan.Entry.Script],
+            [null,anchor,Matrix4x4.Identity,new[]{Matrix4x4.Identity},.1,plan.Entry.Script],
+            [null,Matrix4x4.Identity,Matrix4x4.CreateScale(2),new[]{Matrix4x4.Identity},.1,plan.Entry.Script],
+            [null,Matrix4x4.Identity,Matrix4x4.Identity,new[]{anchor with{M42=float.NaN}},.1,plan.Entry.Script],
+            [null,Matrix4x4.Identity,Matrix4x4.Identity,Array.Empty<Matrix4x4>(),.1,plan.Entry.Script]
+        })
+        {
+            try{_=layoutCtor.Invoke(bad);throw new InvalidOperationException("Accepted invalid absolute pose");}
+            catch(TargetInvocationException ex)when(ex.InnerException is InvalidDataException)
+            {Check(true,"absolute profile rejects fabricated address, extra transform, invalid scale, nonfinite item or missing role");}
+        }
+        await using(var window=Open())
+        {
+            window.EnableStoredView((frame,_)=>Task.FromResult((CinematicMixedStoredLayout)layoutCtor.Invoke(
+                [null,Matrix4x4.Identity,Matrix4x4.CreateTranslation(11,4,0),
+                    new[]{frame.Items[0].PrimitiveTransforms["item"]},frame.TimelineSeconds,plan.Entry.Script])));
+            await window.InitializeAsync();
+            Check(plan.AbsoluteCandidate&&window.StoredView.IsChecked!=true&&window.StoredView.Content.ToString()!.Contains("absolute roots")&&
+                new CinematicAnimationLibraryView.CutsceneChoice(plan.Entry,1,1){MixedGroup=plan}.DisplayLabel.StartsWith("Absolute roots"),
+                "absolute roots are explicitly labeled and disabled by default");
+            await SetMode(window,true);await window.SeekAsync(4);await window.SeekAsync(.75);
+            var viewport=Views(window).Single(v=>v.Camera is OrthographicCamera);
+            var models=(Model3DGroup)((ModelVisual3D)viewport.Children[1]).Content;
+            Check(models.Children.Count==2&&models.Children[0].Transform.Value.OffsetX==11&&
+                models.Children[1].Transform.Value.OffsetX==.75&&window.PublishedStoredLayout is
+                    {UsesAbsoluteOwners:true,AddressId:0,Group:null,Collection:null},
+                "absolute actors project once while item geometry keeps the native hierarchy transform");
+            await SetMode(window,false);
+            Check(Published(window,.75)&&window.PublishedStoredLayout==null,"separate views restored after absolute playback");
+        }
+        Check(budget.UsedBytes==0,"absolute view releases mesh and frame ledger");
         foreach(int n in new[]{1,2,3})
         {
             plan=Plan(n);requests=0;

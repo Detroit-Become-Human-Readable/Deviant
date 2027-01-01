@@ -17,7 +17,7 @@ public sealed record CinematicOwnerTiming(bool Absolute,AuthoredCinematicSegment
             AuthoredCinematicSegmentSpec.FromAction(action) is not
                 {Clock.LocalOffsetSeconds:0,Animation:{Speed:1,Loops:1}} spec)return null;
         // The pinned executor returns absolute roots before composing a reference.
-        // Keep absolute actions separate even if their source matrices look coincident.
+        // An optional absolute projection still needs a new script, rig, frame and mesh proof.
         if(profile.Absolute==1)return keys.Secondary==0&&profile.UseAnimOffset==1?new(true,spec):null;
         return keys.Secondary!=0?new(false,spec):null;
     }
@@ -27,7 +27,7 @@ public static partial class CinematicMixedPreviewPlanner
 {
     // The outer planner already checked the complete list/action membership,
     // finite bounds, role keys and source digests. Never promote this to a legacy
-    // pair: only the group consumer advertises the timing-only restriction.
+    // pair: only the group consumer validates each spatial profile separately.
     private static CinematicMixedPreviewGroupPlan? OwnerGroup(CinematicCutsceneEntry entry,
         Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,CancellationToken token)
     {

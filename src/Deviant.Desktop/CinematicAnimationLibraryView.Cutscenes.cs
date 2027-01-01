@@ -24,8 +24,8 @@ public partial class CinematicAnimationLibraryView
                 string coverage=group.OmittedRoles.Count==0?"":group.CoverageLabel+" | ";
                 string actors=group.ActorCount==2?"2 characters":SafeCutsceneLabel(group.Actor.ExactRow?.RoleName,"Character");
                 string version=Versions>1?$" v{Version}":"";
-                if(group.TimingOnly)
-                    return $"Timing only | {group.End-group.Start:0.##} s | {SafeCutsceneLabel(group.Items[0].ItemLink.Target.StoredObjectLabel,"Item")} | {actors} | {coverage}{Entry.DisplayName}{version}";
+                if(group.TimingOnly||group.AbsoluteCandidate)
+                    return $"{(group.AbsoluteCandidate?"Absolute roots":"Timing only")} | {group.End-group.Start:0.##} s | {SafeCutsceneLabel(group.Items[0].ItemLink.Target.StoredObjectLabel,"Item")} | {actors} | {coverage}{Entry.DisplayName}{version}";
                 return $"{coverage}{actors} + {group.Items.Count} {(group.Items.Count==1?"item":"items")} | {Entry.DisplayName}{version}";
             }
         }

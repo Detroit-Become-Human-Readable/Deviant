@@ -10,6 +10,7 @@ namespace Deviant.Browser;
 /// scene occurrence. Actor vertices are in place, rigid primitives already contain their owner.</summary>
 public sealed class CinematicMixedStoredLayout
 {
+    public bool UsesAbsoluteOwners {get;}
     public ulong AddressId {get;}
     public Matrix4x4 Address {get;}
     public Matrix4x4 ActorFromInPlace {get;}
@@ -22,17 +23,33 @@ public sealed class CinematicMixedStoredLayout
     public ResourceIdentity? Group=>Collection==null?null:AddressSource;
     public ResourceIdentity? Collection {get;}
 
-    internal CinematicMixedStoredLayout(CinematicRegistryRoleIndex.AddressPin pin,Matrix4x4 address,
-        Matrix4x4 actor,Matrix4x4[] itemOwners,double timeline)
+    internal CinematicMixedStoredLayout(CinematicRegistryRoleIndex.AddressPin? pin,Matrix4x4 address,
+        Matrix4x4 actor,Matrix4x4[] itemOwners,double timeline,ResourceIdentity? absoluteScript=null)
     {
-        AddressId=pin.Guid;AddressSource=pin.Declaration.Container;Collection=pin.Collection;Address=address;
+        UsesAbsoluteOwners=absoluteScript!=null;
+        if(UsesAbsoluteOwners)
+        {
+            if(pin!=null||!address.IsIdentity||itemOwners.Length!=1||!Rigid(actor)||!Rigid(itemOwners[0]))
+                throw new InvalidDataException("An absolute pair cannot carry a reference or extra transform.");
+            AddressSource=absoluteScript!;Address=Matrix4x4.Identity;
+        }
+        else
+        {
+            if(pin==null||pin.Guid==0)throw new InvalidDataException("Missing stored reference.");
+            AddressId=pin.Guid;AddressSource=pin.Declaration.Container;Collection=pin.Collection;Address=address;
+        }
         ActorFromInPlace=actor;ItemOwners=Array.AsReadOnly(itemOwners);TimelineSeconds=timeline;
     }
 
     // PC ecf52321: SCRIPT_OBJECT and CHARACTER dispatch +3A0 to 0x14089E310.
     // 0x140ACD986 uses row-vector owner * reference, after the typed ADDRESS branch.
     // Do not multiply ItemOwners again. WorldPose has already traversed the root.
-    public Matrix4x4 FromRigidHierarchy(Matrix4x4 primitive)=>Place(primitive,Address);
+    public Matrix4x4 FromRigidHierarchy(Matrix4x4 primitive)
+    {
+        if(!UsesAbsoluteOwners)return Place(primitive,Address);
+        if(!Rigid(primitive))throw new InvalidDataException("Invalid absolute item transform.");
+        return primitive;
+    }
 
     internal static bool Supported(MovieAnimationPlaybackProfile? p)=>
         CinematicOverlapCensus.ClassifyProfile(p)==CinematicOverlapCensus.Profile.Candidate&&
@@ -80,20 +97,56 @@ public sealed partial class CinematicMixedPreviewGroupSession
         var actorRow=Plan.Actor.ExactRow!;
         if(Plan.TimingOnly)throw new InvalidDataException("These clips share timing only. Their positions are independent.");
         if(!ReferenceEquals(frame.SecondActor?.Plan,Plan.SecondActor))throw new InvalidDataException("Second character source changed.");
-        if(actorRow.Keys.Secondary==0||Plan.Items.Any(i=>i.Item.ExactRow!.Keys.Secondary!=actorRow.Keys.Secondary))
-            throw new InvalidDataException("These roles use different or moving references. Use the separate views.");
-        if(placement.Pin is not {} pin)
-            throw new InvalidDataException("No unique registry address is available for these roles.");
+        var pin=placement.Pin;
+        if(!Plan.AbsoluteCandidate)
+        {
+            if(actorRow.Keys.Secondary==0||Plan.Items.Any(i=>i.Item.ExactRow!.Keys.Secondary!=actorRow.Keys.Secondary))
+                throw new InvalidDataException("These roles use different or moving references. Use the separate views.");
+            if(pin==null)throw new InvalidDataException("No unique registry address is available for these roles.");
+        }
+        else if(pin!=null||placement.Second!=null||placement.Items is not [{OwnerOnly:true}])
+            throw new InvalidDataException("Unexpected reference on an absolute pair.");
         await loadingAddress.WaitAsync(token).ConfigureAwait(false);
         try
         {
             sampler.EnsureCurrent();
-            var anchor=admittedAddress??await ReadAddressAsync(pin,token).ConfigureAwait(false);
+            var anchor=admittedAddress??(pin==null?await ReadAbsoluteAsync(token).ConfigureAwait(false):
+                await ReadAddressAsync(pin,token).ConfigureAwait(false));
             var result=sampler.Project(()=>Project(frame,pin,anchor,token),token);
             admittedAddress=anchor;
             return result;
         }
         finally{loadingAddress.Release();}
+    }
+
+    // PC ecf52321: Absolute (+58) returns the sampled root before the relative
+    // branch (140ACD46E/515). Seek tests bit 0 at 1403E06EA before any relative
+    // owner delta or translation adjustment. The +59 flag never adds a second
+    // offset in that branch. This proof deliberately excludes nonzero references.
+    private async Task<Matrix4x4> ReadAbsoluteAsync(CancellationToken token)
+    {
+        var entry=Plan.Entry;var source=placement.Source;var budget=placement.Budget;
+        var row=source.RequireRecord(entry.Script.Ordinal);
+        if(row.Type!=4288||row.StoredSize is <29 or >MovieTimelineReader.MaximumBulkInputBytes||
+            Plan.Actor.ExactRow is not {PrimaryRole:{} alias,LocalCharacter:null} actor||
+            Plan.Items[0].Item.ExactRow is not {} item||!placement.Actor.Clip.Binding.HasAbsoluteOwner)
+            throw new InvalidDataException("No qualified absolute owner pair.");
+        using var lease=ArchiveSourceSession.Acquire(source,budget.Reserve);
+        using var memory=budget.Reserve(checked(4*row.StoredSize+MovieAddressEvidenceReader.MaximumPropertyBytes+(16L<<20)),
+            "absolute mixed owner proof");
+        var bytes=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,(int)row.StoredSize,token).ConfigureAwait(false);
+        var extent=new SourceExtent(row.VolumeName,row.Offset,row.StoredSize,entry.ScriptSha256);
+        MovieAddressEvidenceReader.VerifyExternalReferences(bytes,row,entry.Script,entry.Revision,extent,
+            [alias],[Plan.Items[0].ItemLink.Target],token);
+        var pair=new CinematicMixedPreviewPlan(entry,Plan.Actor,Plan.ActorBinding,Plan.Items[0].Item,
+            Plan.Items[0].ItemLink,Plan.Start,Plan.End);
+        var proof=CinematicMixedPreviewSession.RevalidateStoredList(pair,bytes,token);
+        if(proof.Actor!=proof.Item||actor.OwnerTiming is not {Absolute:true} timing||timing.Segment!=proof.Actor||
+            item.OwnerTiming!=timing||actor.Keys.Secondary!=0||item.Keys.Secondary!=0||
+            actor.PrimaryRole.NestedKey.Key!=Plan.ActorBinding.ObjectGuid)
+            throw new InvalidDataException("Unverified absolute actor or item.");
+        lease.Session.EnsureCurrent();
+        return Matrix4x4.Identity;
     }
 
     private async Task<Matrix4x4> ReadAddressAsync(CinematicRegistryRoleIndex.AddressPin pin,CancellationToken token)
@@ -167,7 +220,7 @@ public sealed partial class CinematicMixedPreviewGroupSession
         return CinematicRigLayout.StandaloneAddress(address);
     }
 
-    private CinematicMixedStoredLayout Project(CinematicMixedPreviewGroupFrame frame,CinematicRegistryRoleIndex.AddressPin pin,
+    private CinematicMixedStoredLayout Project(CinematicMixedPreviewGroupFrame frame,CinematicRegistryRoleIndex.AddressPin? pin,
         Matrix4x4 anchor,CancellationToken token)
     {
         Matrix4x4 ProjectActor(CinematicSequenceSession.Actor actor,ModelAnimationFrame pose,ResourceIdentity clip,float seconds)
@@ -179,6 +232,12 @@ public sealed partial class CinematicMixedPreviewGroupSession
                 !binding.HasRigidOwnerSample(0)||!binding.HasRigidOwnerSample(seconds)||
                 !float.IsFinite(binding.TranslationScale)||binding.TranslationScale<=0)
                 throw new InvalidDataException("Every shared character needs complete skinning and a qualified rigid owner.");
+            if(pin==null)
+            {
+                if(!Plan.AbsoluteCandidate||!binding.HasAbsoluteOwner||!binding.HasRigidOwnerSample(actor.Segment.SourceSeconds(0)))
+                    throw new InvalidDataException("Unqualified absolute character owner.");
+                return binding.RootLocalAt(seconds);
+            }
             var owner=CinematicRigLayout.RelativeOwner(binding,binding.RootLocalAt(seconds));
             return CinematicMixedStoredLayout.Place(owner,anchor);
         }
@@ -202,7 +261,7 @@ public sealed partial class CinematicMixedPreviewGroupSession
                 _=CinematicMixedStoredLayout.Place(matrix,anchor);
             }
         }
-        return new(pin,anchor,placed,owners,frame.TimelineSeconds)
+        return new(pin,anchor,placed,owners,frame.TimelineSeconds,pin==null?Plan.Entry.Script:null)
         {
             SecondActorFromInPlace=secondPlaced,
             CameraLeadBounds=secondPlaced==null?null:CameraLead(frame.TimelineSeconds,owners,anchor,token)

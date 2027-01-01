@@ -325,7 +325,7 @@ internal static class MixedCorpusChecks
             }
             var ownerEntries=rows.Where(e=>e.ExactIndexedAnimations.Any(a=>a.StoredItems.Any(i=>i.Tracks.OwnerOnly))).ToArray();
             var timed=CinematicMixedPreviewCensus.Scan(ownerEntries,registry,compatibility,budget,token,includeGroups:true);
-            if(!timed.Complete||timed.GroupPlans.Any(p=>!p.TimingOnly||p.SecondActor!=null||p.Items.Count!=1))
+            if(!timed.Complete||timed.GroupPlans.Any(p=>p.TimingOnly==p.AbsoluteCandidate||p.SecondActor!=null||p.Items.Count!=1))
                 throw new InvalidDataException("Incomplete owner-only candidate scope.");
             if(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")
             {
@@ -334,7 +334,7 @@ internal static class MixedCorpusChecks
                     (113993,326,40746,40748),(114000,341,38458,38456),(240296,2644,42961,42962),
                     (240296,6334,18431,18430),(240469,435,18913,18914),(240534,310,18876,18877),(241774,295,18431,18430)
                 };
-                if(timed.GroupPlans.Count!=expected.Count||!expected.SetEquals(timed.GroupPlans.Select(p=>
+                if(timed.GroupPlans.Count!=expected.Count||timed.GroupPlans.Count(p=>p.AbsoluteCandidate)!=4||!expected.SetEquals(timed.GroupPlans.Select(p=>
                     (p.Entry.Script.Ordinal,p.Entry.ListStart,p.Actor.ExactRow!.RawClip.Id,p.Items[0].Item.ExactRow!.RawClip.Id))))
                     throw new InvalidDataException("Stored owner timing controls changed.");
             }
@@ -345,7 +345,7 @@ internal static class MixedCorpusChecks
                 foreach(var row in e.ExactIndexedAnimations)Console.WriteLine($"CLOCK {row.RawClip.Id} {row.RoleName} strict={CinematicOverlapCensus.FromRetained(row,registry,compatibility)?.StrictAnchor} eligible={row.OwnerTiming!=null} absolute={row.OwnerTiming?.Absolute}");
             }
             var selectedGroups=groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:>1}).Take(4)
-                .Concat(groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:1,TimingOnly:false}).Take(1)).Concat(localEntries).Concat(timed.Candidates).ToArray();
+                .Concat(groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:1,TimingOnly:false,AbsoluteCandidate:false}).Take(1)).Concat(localEntries).Concat(timed.Candidates).ToArray();
             foreach(var entry in selectedGroups)
             {
                 long before=budget.UsedBytes;
@@ -363,16 +363,18 @@ internal static class MixedCorpusChecks
                     using var predecessor=group.SampleAt(Math.BitDecrement(plan.End),ct);
                     using var reverse=group.SampleAt(plan.Start,ct);
                     await VerifyStoredAsync(group,first,later,predecessor,reverse,ct);
-                    if(plan.TimingOnly)
+                    if(plan.TimingOnly||plan.AbsoluteCandidate)
                     {
+                        await MixedOwnerSpatialChecks.VerifyAsync(source,group,[first,later,predecessor,reverse],budget,ct);
                         foreach(var sample in new[]{first,later,predecessor,reverse})
                         {
                             if(sample.ActorPose.StoredRootMotionSource!=null||sample.ActorSourceSeconds!=sample.Items[0].SourceSeconds)
                                 throw new InvalidDataException("Detached role clocks diverged or actor was placed.");
+                            if(plan.AbsoluteCandidate)continue;
                             try{_=await group.GetStoredLayoutAsync(sample,ct);throw new InvalidOperationException("Timing-only item placed.");}
                             catch(InvalidDataException ex)when(ex.Message.Contains("timing only",StringComparison.Ordinal)){}
                         }
-                        Console.WriteLine($"OWNER CLOCK {entry.Script.Ordinal}/{entry.ListStart} [{plan.Start},{plan.End}) source={first.ActorSourceSeconds}/{later.ActorSourceSeconds}/{predecessor.ActorSourceSeconds} actor={plan.Actor.ExactRow!.StoredActionName} item={plan.Items[0].Item.ExactRow!.StoredActionName} layout refused");
+                        Console.WriteLine($"OWNER CLOCK {entry.Script.Ordinal}/{entry.ListStart} [{plan.Start},{plan.End}) source={first.ActorSourceSeconds}/{later.ActorSourceSeconds}/{predecessor.ActorSourceSeconds} actor={plan.Actor.ExactRow!.StoredActionName} item={plan.Items[0].Item.ExactRow!.StoredActionName} shared={plan.AbsoluteCandidate}");
                     }
                     if(plan.Actor.ExactRow!.LocalCharacter is {} local)
                     {
