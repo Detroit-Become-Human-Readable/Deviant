@@ -43,6 +43,12 @@ internal static class MixedPreviewPlannerChecks
         var actor=Clock(0,11,1,4);
         var rigid=Clock(1,22,2,5,item);
         var entry=Entry(actor,rigid);
+        var singleOwner=item with{Target=target with{Kind=MovieStoredObjectTargetKind.Fallback},
+            Tracks=new CinematicItemTrackMetadata(Hash,1,[0u],"single"){SingleOwnerFlags=0x17},MatchingTrackNodes=[]};
+        var ownerList=Entry(actor,Clock(1,22,2,5,singleOwner));
+        Check(NativeRigidItemAnimationSession.CanAttempt(singleOwner)&&Find(ownerList)==null&&
+            CinematicMixedPreviewPlanner.TryPlanGroup(ownerList,Bind)==null,
+            "an isolated owner-only item cannot imply mixed placement or admission");
         var plan=Find(entry);
         Check(plan is {Start:2,End:4}&&ReferenceEquals(plan.Entry,entry)&&ReferenceEquals(plan.Actor.ExactRow,actor.ExactRow)&&
             ReferenceEquals(plan.Item.ExactRow,rigid.ExactRow)&&ReferenceEquals(plan.ItemLink,item)&&plan.ActorBinding==actorBinding,

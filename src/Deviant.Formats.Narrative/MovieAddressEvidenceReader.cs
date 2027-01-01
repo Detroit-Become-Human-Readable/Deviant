@@ -79,6 +79,17 @@ public static partial class MovieAddressEvidenceReader
         catch (Refusal error) { throw new InvalidDataException("Unqualified movie references.", error); }
     }
 
+    /// <summary>Recheck an isolated item without requiring a shared external address.</summary>
+    public static void VerifyFallbackItem(byte[] script,ResourceRecord row,ResourceIdentity identity,SourceRevision revision,
+        SourceExtent source,MovieStoredObjectTarget item,MovieTypedReference clip,CancellationToken token=default)
+    {
+        var (_,_,references,resolver)=OpenScript(script,row,identity,revision,source,token);
+        if(clip.Type!=2033||references.GetValueOrDefault(clip)!=1||references.GetValueOrDefault(new(3,item.CatalogId))!=1)
+            throw new InvalidDataException("Expected unique typed item and clip references.");
+        try{VerifyItems(resolver,[item],token);}
+        catch(Refusal error){throw new InvalidDataException("Unqualified fallback object.",error);}
+    }
+
     private static void VerifyItems(Resolver resolver, IReadOnlyList<MovieStoredObjectTarget> items, CancellationToken token)
     {
         foreach (var item in items)

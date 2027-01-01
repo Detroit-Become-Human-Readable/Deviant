@@ -13,6 +13,8 @@ if(args is [var materialSource,"--material-overrides"]){await MaterialOverrideCh
 if(args is ["--multi-root-masks"]){MultiRootMaskChecks.Synthetic();return;}
 if(args is [var masksSource,"--multi-root-masks"]){await MultiRootMaskChecks.RunAsync(masksSource);return;}
 if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseChecks.RunAsync(rigidSource);return;}
+if(args is ["--rigid-key-audit"]){RigidItemKeyAudit.Test();return;}
+if(args is [var auditSource,"--rigid-key-audit"]){await RigidItemKeyAudit.RunAsync(auditSource);return;}
 if(args is [var mixedSource,"--mixed-corpus"]){await MixedCorpusChecks.RunAsync(mixedSource);return;}
 if(args is [var placementSource,"--mixed-placement"]){MixedPlacementChecks.Run(placementSource);return;}
 if(args is [var referenceSource,"--orchard-reference"]){OrchardReferenceChecks.Run(referenceSource);return;}

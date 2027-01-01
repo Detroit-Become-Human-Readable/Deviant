@@ -43,9 +43,25 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
     public string ClipName=>action.StoredActionName??$"Archive clip {action.RawClip.Id}";
     public IReadOnlyList<ResourceIdentity> NodeIdentities=>nodes.Select(n=>n.Identity).ToArray();
 
-    public static bool CanAttempt(CinematicStoredItemLink link)=>
-        link.Model is {MetadataQualified:true,SkeletonCount:0,NodeArrayCount:0,MeshDataCount:>0}&&
-        link.Tracks.TrackCount is >1&&link.Tracks.Keys.Contains(0u)&&link.MatchingTrackNodes.Count==link.Tracks.Keys.Count(k=>k!=0);
+    public bool OwnerOnly=>item.Tracks.OwnerOnly;
+    public GeometryBounds? OwnerMotionBounds {get;private init;}
+    public static bool CanAttempt(CinematicStoredItemLink link)
+    {
+        var tracks=link.Tracks;
+        if(link.Model is not {MetadataQualified:true,SkeletonCount:0,NodeArrayCount:0,MeshDataCount:>0}||
+            tracks.TrackCount!=tracks.Keys.Count||tracks.Keys.Count is <1 or >4096||tracks.Keys[0]!=0)return false;
+        if(tracks.Keys.Count>1)
+        {
+            for(int i=1;i<tracks.Keys.Count;i++)if(tracks.Keys[i]<=tracks.Keys[i-1])return false;
+            return tracks.SingleOwnerFlags==null&&link.MatchingTrackNodes.Count==tracks.Keys.Count-1;
+        }
+        return tracks.OwnerOnly&&link.MatchingTrackNodes.Count==0&&
+            link.Model is {NodeCount:>=2 and <=4096,CatalogEntry:>=0,CatalogSha256.Length:64}&&
+            tracks.ClipSha256 is {Length:64}&&link.Model.NodeCount==link.Model.Nodes.Count&&
+            link.Target is {Kind:MovieStoredObjectTargetKind.Fallback,AliasKey:>0,ObjectGuid:>0,CatalogId:>0,
+                Context:{Identifier:0,ValueOffset:>=0} context}&&context is
+                {Status:MovieAliasTargetContextStatus.Numeric} or {Status:MovieAliasTargetContextStatus.Text,StoredText:""};
+    }
 
     public static async Task<NativeRigidItemAnimationSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
         CinematicActionReference action,CinematicStoredItemLink item,AssetMemoryBudget budget,CancellationToken token=default,bool previewStoredSegment=false)
@@ -62,8 +78,21 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         try
         {
             AuthoredCinematicSegmentSpec? spec=null;
+            bool ownerOnly=item.Tracks.OwnerOnly;
             await ValidateRowAsync(source,resolver,action.Script,action.ScriptSha256,MovieTimelineReader.MaximumBulkInputBytes,budget,token,
-                previewStoredSegment?bytes=>spec=ReadVerifiedSegmentSpec(action,bytes,token):null).ConfigureAwait(false);
+                previewStoredSegment||ownerOnly?bytes=>
+                {
+                    var checkedSegment=ReadVerifiedSegmentSpec(action,bytes,token);
+                    if(previewStoredSegment)spec=checkedSegment;
+                    if(!ownerOnly)return;
+                    if(action.StoredItems.Count!=1||action.Keys.Primary!=item.Target.AliasKey||
+                        action.PrimaryRoleStatus!=MovieAliasResolutionStatus.Unique||action.PrimaryRole?.Key!=item.Target.AliasKey)
+                        throw new InvalidDataException("Expected one exact owner-only item declaration.");
+                    using var proof=budget.Reserve(MovieAddressEvidenceReader.MaximumPropertyBytes+bytes.Length,"owner-only item alias proof");
+                    var script=source.RequireRecord(action.Script.Ordinal);
+                    MovieAddressEvidenceReader.VerifyFallbackItem(bytes,script,action.Script,index.Revision,
+                        new(script.VolumeName,script.Offset,script.StoredSize,action.ScriptSha256),item.Target,action.RawClip,token);
+                }:null).ConfigureAwait(false);
             await ValidateRowAsync(source,resolver,item.Model.Catalog,item.Model.CatalogSha256!,9260,budget,token).ConfigureAwait(false);
             var model=Own(await NativeContainerLease.OpenMetadataAsync(source,item.Model.Container,budget,token).ConfigureAwait(false));
             var directory=model.Directory;
@@ -112,10 +141,31 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
                 if(layout.PostTableRemainderResourceOffset is not long offset||layout.PostTableRemainderLength is not long length||
                     length!=(long)descriptor.Sizing.AlignedSourceByteLength||offset<0||length<0||offset+length!=bytes.Length)
                     throw new InvalidDataException("Inline animation stream does not match exact native sizing and EOF.");
+                if(ownerOnly&&CinematicItemTrackMetadata.QualifyOwner(layout,descriptor,bytes.Length)!=item.Tracks.SingleOwnerFlags)
+                    throw new InvalidDataException("Single owner track framing changed.");
                 clip=Own(AnimationWideSamples.Read(document,bytes.AsMemory((int)offset,(int)length),budget.Reserve,token));
             }
             if(clip.Tracks.Any(t=>(t.Flags&0x40)!=0)||!clip.Tracks.Select(t=>t.Key).SequenceEqual(item.Tracks.Keys))
                 throw new InvalidDataException("Relative track composition or different track table is not qualified for this rigid profile.");
+            GeometryBounds? ownerBounds=null;
+            if(ownerOnly)
+            {
+                // No descendant animation is inferred. A single selector zero owns
+                // the root and every child keeps its exact native rest transform.
+                if(clip.Tracks.Count!=1||clip.Tracks[0].Flags!=item.Tracks.SingleOwnerFlags||clip.SourceHeight!=0)
+                    throw new InvalidDataException("Unsupported owner-only profile.");
+                var low=new Vector3(float.PositiveInfinity);var high=new Vector3(float.NegativeInfinity);
+                for(int frame=0;frame<clip.Timing.Count;frame++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    CheckOwner(clip.Sample(frame*clip.Timing.Period,0));
+                    var t=clip.RawSample(frame,0).Translation;
+                    var position=new Vector3(t.X,t.Y,t.Z);
+                    low=Vector3.Min(low,position);high=Vector3.Max(high,position);
+                }
+                if(!float.IsFinite((high-low).LengthSquared()))throw new InvalidDataException("Invalid owner translation range.");
+                ownerBounds=new(low,high);
+            }
             var keys=clip.Tracks.Select((t,i)=>(t.Key,i)).ToDictionary(t=>t.Key,t=>t.i);
             if(!keys.ContainsKey(0))throw new InvalidDataException("Rigid owner-motion track missing.");
             var bindings=new List<NodeBinding>();var ordinals=new Dictionary<ResourceIdentity,int>();
@@ -126,6 +176,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
                 token.ThrowIfCancellationRequested();var n=byNode[id];
                 if(!SceneTransformMath.TryRead(n.LocalTransform!,out var local)||!ordinals.TryAdd(id,bindings.Count))
                     throw new InvalidDataException("Rigid hierarchy transform unavailable.");
+                if(ownerOnly&&!Affine(local))throw new InvalidDataException("Owner-only item has a non-affine rest transform.");
                 int? track=null;
                 if(parent is null)track=keys[0];
                 else if(n.Record.Word172!=0&&keys.TryGetValue(n.Record.Word172,out int i))
@@ -180,7 +231,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
             var asset=new GeometryAsset(coordinates,geometryNodes,primitives,new Dictionary<string,string>{{"RigidAnimationSpace","Isolated source-space; cinematic relative actor transform unresolved"}});
             if(!GeometryValidator.Validate(asset,token).IsValid)throw new InvalidDataException("Rigid source geometry invalid.");
             model.EnsureUnchanged();index.EnsureCurrent(source);token.ThrowIfCancellationRequested();
-            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget,previewStoredSegment,spec?.Bind(clip.Timing));
+            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget,previewStoredSegment,spec?.Bind(clip.Timing)){OwnerMotionBounds=ownerBounds};
         }
         catch{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw;}
     }
@@ -208,6 +259,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
             if(node.Track is int track)
             {
                 var v=samples.Sample((float)seconds,track);var q=new Quaternion(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W);
+                if(OwnerOnly)CheckOwner(v);
                 result[i]=Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*Matrix4x4.CreateFromQuaternion(q)*
                     Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
             }
@@ -223,7 +275,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         {
             token.ThrowIfCancellationRequested();
             if(nodes[i].Parent is int p)matrices[i]*=matrices[p];
-            if(!Finite(matrices[i]))throw new InvalidDataException("Rigid animation world transform nonfinite.");
+            if(!Finite(matrices[i])||OwnerOnly&&!Affine(matrices[i]))throw new InvalidDataException("Invalid rigid animation world transform.");
         }
         return matrices;
     }
@@ -262,6 +314,13 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         inspect?.Invoke(bytes);
     }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static bool Affine(Matrix4x4 m)=>m.M14==0&&m.M24==0&&m.M34==0&&m.M44==1;
+    private static void CheckOwner(AnimationTransformSample v)
+    {
+        if(v.Scale is not {X:1,Y:1,Z:1}||!(MathF.Abs(v.Rotation.LengthSquared()-1)<.00001f)||
+            !float.IsFinite(v.Translation.LengthSquared()))
+            throw new InvalidDataException("Invalid root motion on a single-track item.");
+    }
     private static bool Finite(Matrix4x4 v)=>SceneTransformMath.ToSource(v).Elements.All(float.IsFinite);
     public void Dispose()
     {

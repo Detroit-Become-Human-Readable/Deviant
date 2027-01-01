@@ -63,6 +63,12 @@ internal static class RigidSourceLeaseChecks
                     throw new InvalidOperationException("Rigid load retained a session or budget reservation.");
             }
 
+            var owner=index.Rows.Single(r=>r.Script.Ordinal==113993&&r.RawClip.Id==40748);
+            var ownerItem=owner.StoredItems.Single();
+            if(!ownerItem.Tracks.OwnerOnly||!Rigid.CanAttempt(ownerItem))throw new InvalidDataException("Owner-only control unavailable.");
+            await CheckFailuresAsync(source,index,owner,ownerItem,budget,token);
+            Settled(source);
+            Console.WriteLine("PASS owner-only exact source and lease refusal controls.");
             foreach(var pin in Controls)
             {
                 var action = index.Rows.Single(a=>a.Script.Ordinal==pin.Script && a.ActionStart==pin.Offset && a.Clip?.Ordinal==pin.Clip);

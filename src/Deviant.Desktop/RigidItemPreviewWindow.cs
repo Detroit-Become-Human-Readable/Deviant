@@ -26,6 +26,10 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     private readonly CheckBox loop;
     private readonly TextBlock status,cameraValues;
     private readonly PerspectiveCamera camera;
+    private readonly Viewport3D view;
+    private readonly CheckBox follow;
+    private Vector3 localCenter;
+    private double itemRadius;
     private readonly AssetMemoryBudget.Reservation renderMemory;
     private CancellationTokenSource? exportCancellation;
     private bool disposed,closeAfterExport,updating;
@@ -50,11 +54,16 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
             ?"Stored cutscene segment, isolated object. Timing only; scene placement/synchronization unverified. FBX exports the full source clip. "
             :source.PreviewSegmentRequested?"Stored action timing unavailable; full source clip shown. ":"")+
             "Isolated source-space motion; cinematic RelativeTo placement is unresolved. Geometry-only preview and animated FBX (ordinary mesh nodes, no character skeleton or material textures).",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
+        if(source.OwnerOnly)head.Children.Add(new TextBlock{Text="One stored root track controls the object. Child nodes keep their local transforms.",
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);panel.Children.Add(footer);
         time=new Slider{Minimum=0,Maximum=PreviewDuration,Value=0,Margin=new Thickness(0,4,0,5)};time.ValueChanged+=(_,_)=>{if(!updating){Pause();SetTime(time.Value);}};footer.Children.Add(time);
         var buttons=new WrapPanel();footer.Children.Add(buttons);
         play=new Button{Content="Play",MinWidth=80,Margin=new Thickness(0,0,6,0)};play.Click+=(_,_)=>{if(timer.IsEnabled)Pause();else Start();};buttons.Children.Add(play);
         loop=new CheckBox{Content="Loop",IsChecked=true,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4,0,14,0)};buttons.Children.Add(loop);
+        follow=new CheckBox{Content="Follow item",IsChecked=true,Margin=new Thickness(0,0,14,0),VerticalAlignment=VerticalAlignment.Center,
+            Visibility=source.OwnerOnly?Visibility.Visible:Visibility.Collapsed,ToolTip="Keep the object in view. Turn off to frame the full source motion."};
+        buttons.Children.Add(follow);
         export=new Button{Content="Export animated FBX",Margin=new Thickness(0,0,6,0)};export.Click+=Export_Click;buttons.Children.Add(export);
         cancel=new Button{Content="Cancel export",IsEnabled=false};cancel.Click+=(_,_)=>exportCancellation?.Cancel();buttons.Children.Add(cancel);
         status=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,7,0,0)};footer.Children.Add(status);
@@ -63,7 +72,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         var surface=new Border{BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3)};
         surface.SetResourceReference(Border.BorderBrushProperty,"ControlBorder");surface.SetResourceReference(Border.BackgroundProperty,"WindowBackground");
         panel.Children.Add(surface);
-        var view=new Viewport3D();surface.Child=view;camera=new PerspectiveCamera{FieldOfView=38};view.Camera=camera;
+        view=new Viewport3D();surface.Child=view;camera=new PerspectiveCamera{FieldOfView=38};view.Camera=camera;
         var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
@@ -82,7 +91,15 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
                 mesh.Freeze();var model=new GeometryModel3D(mesh,mat){BackMaterial=mat};group.Children.Add(model);models.Add((part.Key,model));
             }
             view.Children.Add(new ModelVisual3D{Content=group});
-            FitCamera();SetTime(0);
+            if(source.OwnerOnly)
+            {
+                MeasureOwnerMesh();
+                follow.Checked+=(_,_)=>FitOwner();
+                follow.Unchecked+=(_,_)=>FitOwner();
+                view.SizeChanged+=(_,_)=>FitOwner();
+            }
+            else FitCamera();
+            SetTime(0);
         }
         catch{renderMemory.Dispose();throw;}
         timer.Tick+=(_,_)=>{
@@ -109,6 +126,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
             p.Model.Transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
                 m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
         }
+        if(session.OwnerOnly)FitOwner();
         updating=true;try{time.Value=elapsed;}finally{updating=false;}
         string clock=session.PreviewSegment is {} segment
             ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
@@ -116,6 +134,46 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";cameraValues.Text=sample.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";}
         status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
+    // Owner-only tracks leave the entire subtree rigid. Bound it once in root
+    // coordinates so camera tracking never edits a pose or changes mesh scale.
+    private void MeasureOwnerMesh()
+    {
+        var world=session.WorldPose(0);
+        if(!Matrix4x4.Invert(world[0],out var inverse))throw new InvalidDataException("Invalid rigid owner.");
+        var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
+        foreach(var part in session.Geometry.Primitives)
+        {
+            var relative=session.PrimitiveWorld(part.Key,world)*inverse;
+            foreach(var vertex in part.Positions)
+            {
+                var p=Vector3.Transform(vertex,relative);
+                min=Vector3.Min(min,p);max=Vector3.Max(max,p);
+            }
+        }
+        localCenter=(min+max)*.5f;
+        itemRadius=Math.Max(.001,Vector3.Distance(min,max)*.5);
+        if(!double.IsFinite(itemRadius)||!float.IsFinite(localCenter.LengthSquared()))throw new InvalidDataException("Invalid item bounds.");
+    }
+
+    private void FitOwner()
+    {
+        if(disposed||CurrentWorld.Count==0||session.OwnerMotionBounds is not {} path)return;
+        var center=Vector3.Transform(localCenter,CurrentWorld[0]);double radius=itemRadius;
+        if(follow.IsChecked!=true)
+        {
+            center=(path.Minimum+path.Maximum)*.5f;
+            radius+=Vector3.Distance(path.Minimum,path.Maximum)*.5+localCenter.Length();
+        }
+        var aspect=view.ActualWidth>=2&&view.ActualHeight>=2?view.ActualWidth/view.ActualHeight:2;
+        double tangent=Math.Tan(camera.FieldOfView*Math.PI/360)*Math.Min(1,1/aspect);
+        double distance=radius/Math.Sin(Math.Atan(.84*tangent));
+        var offset=new Vector3D(.95,.36,1.9);offset.Normalize();offset*=distance;
+        camera.Position=new Point3D(center.X,center.Y,center.Z)+offset;
+        camera.LookDirection=-offset;camera.UpDirection=new Vector3D(0,1,0);
+        camera.NearPlaneDistance=Math.Max(.00001,radius*.01);
+        camera.FarPlaneDistance=Math.Max(10,distance+radius+1);
+    }
+
     private void FitCamera()
     {
         var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);

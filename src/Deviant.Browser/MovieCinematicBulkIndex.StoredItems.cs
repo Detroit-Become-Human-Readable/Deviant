@@ -14,14 +14,34 @@ public sealed record CinematicStoredCatalogSource(ResourceIdentity Catalog,strin
 {
     public bool MetadataQualified=>Container is not null&&NodeCount is not null;
 }
-public sealed record CinematicItemTrackMetadata(string? ClipSha256,int? TrackCount,IReadOnlyList<uint> Keys,string Diagnostic);
+public sealed record CinematicItemTrackMetadata(string? ClipSha256,int? TrackCount,IReadOnlyList<uint> Keys,string Diagnostic)
+{
+    // Only set for the fully framed one-owner inline variant. A missing child
+    // match on a multi-channel clip can never become a root-only candidate.
+    public byte? SingleOwnerFlags {get;init;}
+    public bool OwnerOnly=>TrackCount==1&&Keys is [0u]&&SingleOwnerFlags is 0x14 or 0x17;
+
+    internal static byte? QualifyOwner(AnimationVersion14Layout layout,AnimationVersion14StreamDescriptor stream,long size)
+    {
+        if(layout is not {Variant:2,Flags:0x4ACE,PrimaryCount20:1,SecondaryCount28:null,
+            Timing.Count:>=2 and <=60000,PostTableRemainderResourceOffset:{} at,PostTableRemainderLength:{} length}||
+            at<0||length<0||at+length!=size||length!=(long)stream.Sizing.AlignedSourceByteLength||
+            stream.PrimaryFlags.Span is not [0x14 or 0x17]||!stream.SecondaryFlags.IsEmpty||
+            layout.Tables.Any(t=>t.Kind!="0x40"&&t.DeclaredCount!=0))return null;
+        var table=layout.Tables.SingleOrDefault(t=>t.Kind=="0x40");
+        return table?.Rows is [{Fields:[{Bits:0},{Bits:0},{Bits:1}]}]?stream.PrimaryFlags.Span[0]:null;
+    }
+}
 public sealed record CinematicStoredItemLink(MovieStoredObjectTarget Target,CinematicStoredCatalogSource Model,
     CinematicItemTrackMetadata Tracks,IReadOnlyList<CinematicStoredNode> MatchingTrackNodes)
 {
     // Matching words are not proof of runtime track application. Do not use character rig binding for standalone objects.
     public bool PlaybackQualified=>false;
     public string PlaybackDiagnostic=>Model.MetadataQualified&&Model.SkeletonCount==0?
-        (NativeRigidItemAnimationSession.CanAttempt(this)?"Standalone object hierarchy; exact native track key match. Validate full inline clip before isolated preview/geometry FBX; scene placement unresolved.":"Standalone object hierarchy; complete track-key correspondence unavailable, preview/export disabled."):
+        (NativeRigidItemAnimationSession.CanAttempt(this)?
+            Tracks.OwnerOnly?"One stored root track. Children keep their local transforms. Isolated source preview only, subject to hierarchy validation.":
+            "Standalone object hierarchy; exact native track key match. Validate full inline clip before isolated preview/geometry FBX; scene placement unresolved.":
+            "Standalone object hierarchy; complete track-key correspondence unavailable, preview/export disabled."):
         "Stored item/catalog relation only; exact animation binding and playback are not qualified.";
     internal static IReadOnlyList<CinematicStoredNode> MatchStandaloneNodes(CinematicStoredCatalogSource model,CinematicItemTrackMetadata tracks)
     {
@@ -100,8 +120,19 @@ public sealed partial class MovieCinematicBulkIndex
             var layout=parsed.Value?.Version14Layout;var table=layout?.Tables.SingleOrDefault(t=>t.Kind=="0x40");
             if(layout is null||table is null||table.DeclaredCount!=layout.PrimaryCount20||table.Rows.Count!=layout.PrimaryCount20||table.Rows.Count>4096)
                 return new(hash,null,[],"Clip track table unavailable; framed clip identity retained.");
-            return new(hash,table.Rows.Count,Array.AsReadOnly(table.Rows.Select(r=>r.Fields[0].Bits).ToArray()),
+            var result=new CinematicItemTrackMetadata(hash,table.Rows.Count,Array.AsReadOnly(table.Rows.Select(r=>r.Fields[0].Bits).ToArray()),
                 "Exact native ANIMDATA14 primary track key table; no curve playback claim.");
+            if(result.Keys is not [0u])return result;
+            // Reuse the exact stored bytes, keeping unsupported one-row metadata inspectable.
+            try
+            {
+                var document=new AnimationDataReader().Decode(b,id,Revision,new(clip.VolumeName,clip.Offset,clip.StoredSize,hash),
+                    AnimationReadProfile.Version14Blocks,token).Value;
+                if(document?.Version14Layout is not {} owner)return result;
+                var descriptor=AnimationVersion14Streams.ReadDescriptor(document,token);
+                return result with{SingleOwnerFlags=CinematicItemTrackMetadata.QualifyOwner(owner,descriptor,b.Length)};
+            }
+            catch(InvalidDataException){return result;}
         }
         catch(OperationCanceledException){throw;}
         catch(ArchiveException e)when(e.Code=="SourceChanged"){throw;}

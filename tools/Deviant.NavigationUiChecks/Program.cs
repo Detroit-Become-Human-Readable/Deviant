@@ -100,6 +100,7 @@ class Program
         if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); StartupRetainedRasterChecks.Run(); return; }
         if(args is ["--playback-close"]) { PlaybackCloseChecks.Run(); return; }
         if(args is ["--mixed-preview-ui"]) { Environment.ExitCode=MixedPreviewUiChecks.Run();return; }
+        if(args is ["--owner-only-items",var indexPath]) { OwnerOnlyItemChecks.Run(indexPath);return; }
         if(args is ["--isolated-preview-ui"]) { Environment.ExitCode=IsolatedPreviewUiChecks.Run();return; }
         if(args is ["--camera-tracks"]) { CameraTrackFilterChecks.Run(); return; }
         if(args is ["--native-translation"]) { Environment.ExitCode=NativeTranslationUiChecks.Run();return; }
