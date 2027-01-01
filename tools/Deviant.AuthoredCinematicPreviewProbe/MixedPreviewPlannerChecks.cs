@@ -128,6 +128,33 @@ internal static class MixedPreviewPlannerChecks
             "multiple qualified actor roles require explicit future selection");
         var extraTarget=target with{AliasKey=33,ObjectGuid=303};
         Check(Find(Entry(actor,rigid,Clock(2,33,1,4,item with{Target=extraTarget}))) is null,"multiple qualified item roles require explicit future selection");
+
+        var thirdTarget=target with{AliasKey=44,ObjectGuid=404};
+        var second=Clock(2,33,1,4,item with{Target=extraTarget});
+        var third=Clock(3,44,2.5,4,item with{Target=thirdTarget});
+        CinematicMixedPreviewGroupPlan? Group(CinematicCutsceneEntry e)=>CinematicMixedPreviewPlanner.TryPlanGroup(e,Bind);
+        var two=Group(Entry(actor,rigid,second));
+        Check(two is {Start:2,End:4,Items.Count:2}&&two.Items.Select(p=>p.Item.ActionIndex).SequenceEqual([1,2]),
+            "explicit group retains two unique rigid roles instead of selecting the first");
+        var three=Group(Entry(third,actor,second,rigid));
+        Check(three is {Start:2.5,End:4,Items.Count:3}&&three.Items.Select(p=>p.Item.ActionIndex).SequenceEqual([1,2,3])&&
+            three.Items.Select(p=>p.ItemLink.Target.ObjectGuid).Distinct().Count()==3&&
+            three.Items.Select(p=>p.ItemLink.Model.Catalog).Distinct().Count()==1&&three.Contains(Math.BitDecrement(4d))&&!three.Contains(4),
+            "three distinct stored objects may share one exact catalog and retain common clock");
+        Check(Group(Entry(actor,rigid)) is {Start:2,End:4,Items.Count:1}&&Find(Entry(actor,rigid,second,third)) is null,
+            "single-item legacy admission unchanged; group path is explicit");
+        Check(Group(Entry(actor,rigid,second with{Start=4,End=5})) is null,"group refuses partial time overlap instead of dropping a role");
+        var duplicateGuid=Clock(2,33,1,4,item with{Target=extraTarget with{ObjectGuid=target.ObjectGuid}});
+        Check(Group(Entry(actor,rigid,duplicateGuid)) is null,"different aliases may not double-count the same object GUID");
+        var contradictoryCatalog=Clock(2,33,1,4,item with{Target=extraTarget,Model=model with{CatalogSha256=new string('b',64)}});
+        Check(Group(Entry(actor,rigid,contradictoryCatalog)) is null,"shared catalog proof must agree across roles");
+        var secondConflict=Clock(4,33,3,3.5,item with{Target=extraTarget});
+        Check(Group(Entry(actor,rigid,second,third,secondConflict)) is {Start:2.5,End:3,Items.Count:3},
+            "group ends before any selected same-role ambiguity without bridging");
+        var tooMany=Clock(4,55,1,4,item with{Target=target with{AliasKey=55,ObjectGuid=505}});
+        Check(Group(Entry(actor,rigid,second,third,tooMany)) is null,"bounded group refuses more than three roles");
+        Check(Group(Entry(actor,rigid,second) with{Complete=false}) is null&&Group(Entry(actor,rigid,second with{End=double.NaN})) is null,
+            "group retains complete clock/provenance gate");
         Check(CinematicMixedPreviewPlanner.TryPlan(entry,_=>actorBinding) is null,"same row cannot be both a character and item source");
         var contradicted=item with{Model=model with{CatalogSha256=new string('b',64)}};
         Check(Find(Entry(actor,rigid,Clock(2,22,5,6,contradicted))) is null,"same item declaration cannot carry contradictory catalog digest");

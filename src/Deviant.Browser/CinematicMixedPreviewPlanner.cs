@@ -12,11 +12,35 @@ public sealed record CinematicMixedPreviewPlan(CinematicCutsceneEntry Entry,Cine
     public bool Contains(double timelineSeconds)=>double.IsFinite(timelineSeconds)&&Start<=timelineSeconds&&timelineSeconds<End;
 }
 
+
+public sealed record CinematicMixedItemPlan(CinematicCutsceneActionClock Item,CinematicStoredItemLink ItemLink);
+/// <summary>One retained character occurrence and the exact selected set of independently declared rigid items.
+/// Common half-open clock only; no placement or runtime attachment claim.</summary>
+public sealed record CinematicMixedPreviewGroupPlan(CinematicCutsceneEntry Entry,CinematicCutsceneActionClock Actor,
+    CinematicOverlapCensus.Binding ActorBinding,IReadOnlyList<CinematicMixedItemPlan> Items,double Start,double End)
+{
+    public bool Contains(double timelineSeconds)=>double.IsFinite(timelineSeconds)&&Start<=timelineSeconds&&timelineSeconds<End;
+}
 /// <summary>Pure bounded conservative candidate discovery. Payload and actual direct animation/rig
 /// profile must be independently revalidated before admitting either isolated preview tile.</summary>
 public static class CinematicMixedPreviewPlanner
 {
     public const int MaximumItemCandidateNodes=65536;
+
+    public const int MaximumGroupItems=3;
+
+    public static CinematicMixedPreviewGroupPlan? TryPlanGroup(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,
+        CinematicRigCompatibilityIndex compatibility,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(entry.Revision!=registry.Revision||entry.Revision!=compatibility.Revision)return null;
+        return TryPlanGroup(entry,row=>CinematicOverlapCensus.FromRetained(row,registry,compatibility),token);
+    }
+
+    public static CinematicMixedPreviewGroupPlan? TryPlanGroup(CinematicCutsceneEntry entry,
+        Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,CancellationToken token=default)=>
+        PlanGroup(entry,bind,MaximumGroupItems,token);
+
     public static CinematicMixedPreviewPlan? TryPlan(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,
         CinematicRigCompatibilityIndex compatibility,CancellationToken token=default)
     {
@@ -25,8 +49,17 @@ public static class CinematicMixedPreviewPlanner
         return TryPlan(entry,row=>CinematicOverlapCensus.FromRetained(row,registry,compatibility),token);
     }
 
+
     public static CinematicMixedPreviewPlan? TryPlan(CinematicCutsceneEntry entry,
         Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,CancellationToken token=default)
+    {
+        var group=PlanGroup(entry,bind,1,token);
+        return group is null?null:new(group.Entry,group.Actor,group.ActorBinding,group.Items[0].Item,
+            group.Items[0].ItemLink,group.Start,group.End);
+    }
+
+    private static CinematicMixedPreviewGroupPlan? PlanGroup(CinematicCutsceneEntry entry,
+        Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,int maximumItems,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(entry);ArgumentNullException.ThrowIfNull(bind);token.ThrowIfCancellationRequested();
         if(!entry.Complete||entry.DeclaredActions!=entry.QualifiedActions||
@@ -84,37 +117,61 @@ public static class CinematicMixedPreviewPlanner
             if(row.ActionStart<previousEnd)return null;
             previousEnd=row.ActionEnd;
         }
-        // Unique selected role identities, even if each role has multiple exact occurrences.
-        // Other stored roles remain outside this two-source preview.
+
+        // The opt-in group path retains every distinct qualified item role.
+        // A shared mesh/catalog is not a shared performer: each declaration
+        // must have a separate object GUID and a consistent source proof.
         if(actorCandidates.Count==0||itemCandidates.Count==0||
-            actorCandidates.Values.Select(a=>(a.Clock.RoleKey,a.Binding)).Distinct().Count()!=1||
-            itemCandidates.Values.Select(a=>(a.Clock.RoleKey,a.Link.Target,a.Link.Model.Catalog,a.Link.Model.Container,a.Link.Model.CatalogSha256)).Distinct().Count()!=1)
+            actorCandidates.Values.Select(a=>(a.Clock.RoleKey,a.Binding)).Distinct().Count()!=1)return null;
+        var byRole=itemCandidates.Values.GroupBy(a=>a.Clock.RoleKey).ToArray();
+        if(byRole.Length<1||byRole.Length>maximumItems||
+            byRole.Any(g=>g.Select(a=>(a.Link.Target,a.Link.Model.Catalog,a.Link.Model.Container,a.Link.Model.CatalogSha256)).Distinct().Count()!=1))
             return null;
-        var uniqueActor=actorCandidates.Values.First();var uniqueItem=itemCandidates.Values.First();
-        if(uniqueActor.Clock.RoleKey==uniqueItem.Clock.RoleKey||uniqueActor.Binding.ObjectGuid==uniqueItem.Link.Target.ObjectGuid||
-            uniqueActor.Binding.Catalog==uniqueItem.Link.Model.Catalog||uniqueActor.Binding.Container==uniqueItem.Link.Model.Container)
-            return null;
+        var uniqueActor=actorCandidates.Values.First();
+        var uniqueItems=byRole.Select(g=>g.OrderBy(a=>a.Clock.ActionIndex).First()).OrderBy(a=>a.Clock.ActionIndex).ToArray();
+        if(uniqueItems.Select(a=>a.Link.Target.ObjectGuid).Distinct().Count()!=uniqueItems.Length||
+            uniqueItems.Any(a=>a.Clock.RoleKey==uniqueActor.Clock.RoleKey||
+                a.Link.Target.ObjectGuid==uniqueActor.Binding.ObjectGuid||a.Link.Model.Catalog==uniqueActor.Binding.Catalog||
+                a.Link.Model.Container==uniqueActor.Binding.Container))return null;
+        foreach(var sameCatalog in uniqueItems.GroupBy(a=>a.Link.Model.Catalog))
+            if(sameCatalog.Select(a=>(a.Link.Model.Container,a.Link.Model.CatalogSha256)).Distinct().Count()!=1)return null;
+        foreach(var sameContainer in uniqueItems.GroupBy(a=>a.Link.Model.Container))
+        {
+            token.ThrowIfCancellationRequested();
+            var retained=sameContainer.First().Link.Model.Nodes.OrderBy(n=>n.Identity.Key,StringComparer.Ordinal);
+            foreach(var item in sameContainer.Skip(1))
+                if(!retained.SequenceEqual(item.Link.Model.Nodes.OrderBy(n=>n.Identity.Key,StringComparer.Ordinal)))return null;
+        }
 
         try
         {
             var intervals=CinematicIntervalSweep.Plan(all,activity.Start,activity.End,token);
-            CinematicMixedPreviewPlan? result=null;
+            CinematicMixedPreviewGroupPlan? result=null;
             foreach(var interval in intervals)
             {
                 token.ThrowIfCancellationRequested();
                 if(interval.UnknownRoleActive||
                     !interval.UniqueActions.TryGetValue(uniqueActor.Clock.RoleKey,out int actorIndex)||
-                    !interval.UniqueActions.TryGetValue(uniqueItem.Clock.RoleKey,out int itemIndex)||
-                    !actorCandidates.TryGetValue(actorIndex,out var actorCandidate)||!itemCandidates.TryGetValue(itemIndex,out var itemCandidate))
+                    !actorCandidates.TryGetValue(actorIndex,out var actorCandidate))
                 {if(result is not null)break;continue;}
-                // First contiguous exact occurrence pair only. Unrelated role boundaries
-                // may split the same take but never bridge a gap/occurrence change.
+                var selected=new List<CinematicMixedItemPlan>(uniqueItems.Length);
+                foreach(var item in uniqueItems)
+                {
+                    if(!interval.UniqueActions.TryGetValue(item.Clock.RoleKey,out int itemIndex)||
+                        !itemCandidates.TryGetValue(itemIndex,out var candidate))break;
+                    selected.Add(new(candidate.Clock,candidate.Link));
+                }
+                // Admit the whole role set or nothing. No first-role fallback;
+                // unrelated boundaries may split but never bridge a gap/change.
+                if(selected.Count!=uniqueItems.Length){if(result is not null)break;continue;}
+                selected.Sort((a,b)=>a.Item.ActionIndex.CompareTo(b.Item.ActionIndex));
                 if(result is not null)
                 {
-                    if(result.End!=interval.Start||result.Actor.ActionIndex!=actorIndex||result.Item.ActionIndex!=itemIndex)break;
+                    if(result.End!=interval.Start||result.Actor.ActionIndex!=actorIndex||
+                        !result.Items.Select(i=>i.Item.ActionIndex).SequenceEqual(selected.Select(i=>i.Item.ActionIndex)))break;
                     result=result with{End=interval.End};
                 }
-                else result=new(entry,actorCandidate.Clock,actorCandidate.Binding,itemCandidate.Clock,itemCandidate.Link,interval.Start,interval.End);
+                else result=new(entry,actorCandidate.Clock,actorCandidate.Binding,selected.AsReadOnly(),interval.Start,interval.End);
             }
             return result;
         }

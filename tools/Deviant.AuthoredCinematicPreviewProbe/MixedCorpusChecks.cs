@@ -32,7 +32,7 @@ internal static class MixedCorpusChecks
         {
             Console.WriteLine($"CORPUS lists={cinema.Cutscenes.Count}, rows={cinema.Rows.Count}, scripts={cinema.VisitedScripts}/{cinema.Scope.Candidates.Count}, complete={cinema.CompleteCandidateScope}, optional={cinema.CutsceneCoverageDiagnostic??"none"}, bytes={admitted}");
             var rows=cinema.Cutscenes;
-            int listed=0;
+            int listed=0,groupsInspected=0;var openedGroups=new HashSet<long>();
             foreach(var entry in rows)
             {
                 token.ThrowIfCancellationRequested();
@@ -60,6 +60,63 @@ internal static class MixedCorpusChecks
                 Count("StrictActorAndItem");
                 bool overlap=strictActors.Any(a=>itemClocks.Any(i=>a.RoleKey!=i.RoleKey&&a.Start is double sa&&a.End is double ea&&i.Start is double si&&i.End is double ei&&Math.Max(sa,si)<Math.Min(ea,ei)));
                 if(overlap)Count("RawDistinctOverlap");
+
+                // Inspect only bounded multi-role positive raw overlaps. Do not relabel
+                // these independent source candidates as a qualified group yet.
+                if(overlap&&itemClocks.Select(c=>c.RoleKey).Distinct().Count()>1&&groupsInspected++<12)
+                {
+                    var script=source.FindRecord(entry.Script.Ordinal)!;
+                    using(var scratch=budget.Reserve(checked(script.StoredSize*4L+16L*1024*1024),"multi-item profile diagnostic"))
+                    {
+                        var raw=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,checked((int)script.StoredSize),token);
+                        if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raw)).ToLowerInvariant()!=entry.ScriptSha256)throw new InvalidDataException("Group script changed.");
+                        var doc=new MovieTimelineReader().DecodePrefix(4288,raw,entry.ListStart,entry.ListEnd,token);
+                        if(!doc.Complete||doc.ListEnd!=entry.ListEnd||doc.ListSha256!=entry.ListSha256)throw new InvalidDataException("Group list changed.");
+                        Console.WriteLine("GROUP RAW "+JsonSerializer.Serialize(new{entry.DisplayName,Script=entry.Script.Ordinal,entry.ListStart,
+                            Actors=strictActors.Select(c=>new{c.RoleKey,c.ActionIndex,Binding=CinematicOverlapCensus.FromRetained(c.ExactRow!,registry,compatibility),Profile=doc.Actions.Single(a=>a.Index==c.ActionIndex).AnimationPlaybackProfile}),
+                            Items=itemClocks.Select(c=>new{c.RoleKey,c.ActionIndex,Role=c.ExactRow!.RoleName,
+                                Links=c.ExactRow.StoredItems.Select(i=>new{i.Target.ObjectGuid,i.Target.CatalogId,Catalog=i.Model.Catalog.Ordinal,Container=i.Model.Container?.Ordinal,NodeCount=i.Model.Nodes.Count,i.Target.Kind,i.Tracks.TrackCount}),
+                                Profile=doc.Actions.Single(a=>a.Index==c.ActionIndex).AnimationPlaybackProfile})}));
+                    }
+                    // Two separate scripts, not a single cherry-picked prop.
+                    if(openedGroups.Contains(entry.Script.Ordinal)||openedGroups.Count<2&&openedGroups.Add(entry.Script.Ordinal))
+                    {
+                        foreach(var clock in itemClocks)
+                        {
+                            var exact=clock.ExactRow!;
+                            if(exact.StoredItems.Count!=1||clock.Start is not double start||clock.End is not double end||end<=start)continue;
+                            long beforeItem=budget.UsedBytes;
+                            try
+                            {
+                                using var item=await NativeRigidItemAnimationSession.OpenAsync(source,cinema,exact,exact.StoredItems[0],budget,token,previewStoredSegment:true);
+                                if(item.PreviewSegment is not {} segment||segment.TimelineStart!=start||segment.TimelineEnd!=end)throw new InvalidDataException("Group item exact clock unavailable.");
+                                var first=item.WorldPose(segment.SourceSeconds(0),token);
+                                var middle=item.WorldPose(segment.SourceSeconds((end-start)*.5),token);
+                                var last=item.WorldPose(segment.SourceSeconds(Math.BitDecrement(end)-start),token);
+                                var back=item.WorldPose(segment.SourceSeconds(0),token);
+                                int changed=first.Zip(middle).Count(p=>p.First!=p.Second),changedLast=first.Zip(last).Count(p=>p.First!=p.Second);
+                                if(!first.SequenceEqual(back)||last.Length!=first.Length)throw new InvalidDataException("Group item reverse/endpoint source failed.");
+                                Console.WriteLine($"GROUP ITEM VERIFIED {entry.Script.Ordinal}/{entry.ListStart} {exact.RoleName} {item.StoredLabel} GUID={exact.StoredItems[0].Target.ObjectGuid} geometry={item.Geometry.Primitives.Count} nodes changed mid={changed}/{first.Length} last={changedLast}/{first.Length}");
+                            }
+                            catch(Exception e)when(e is InvalidDataException or IOException or ArchiveException){Console.WriteLine($"GROUP ITEM NOT QUALIFIED {entry.Script.Ordinal}/{entry.ListStart} {exact.RoleName}: {e.Message}");}
+                            finally{if(budget.UsedBytes!=beforeItem)throw new InvalidDataException("Group diagnostic item leaked.");}
+                        }
+                    }
+                }
+                var groupPlan=CinematicMixedPreviewPlanner.TryPlanGroup(entry,registry,compatibility,token);
+                if(groupPlan is not null)
+                {
+                    Count("ExactGroupPlan");
+                    if(groupPlan.Items.Count>1)
+                    {
+                        Count("ExactMultiItemGroupPlan");
+                        if(groupPlan.Items.Count!=itemClocks.Select(c=>c.RoleKey).Distinct().Count()||
+                            groupPlan.Items.Any(i=>!itemClocks.Any(c=>c==i.Item&&ReferenceEquals(c.ExactRow,i.Item.ExactRow)))||
+                            !groupPlan.Contains(groupPlan.Start)||!groupPlan.Contains(Math.BitDecrement(groupPlan.End))||groupPlan.Contains(groupPlan.End))
+                            throw new InvalidDataException("Group plan omitted or altered an exact item occurrence.");
+                        Console.WriteLine($"GROUP PLAN {entry.Script.Ordinal}/{entry.ListStart} {groupPlan.Items.Count} item roles [{groupPlan.Start},{groupPlan.End}) GUIDs={string.Join(",",groupPlan.Items.Select(i=>i.ItemLink.Target.ObjectGuid))}");
+                    }
+                }
                 var plan=CinematicMixedPreviewPlanner.TryPlan(entry,registry,compatibility,token);
                 if(plan is not null)Count("ExactPositivePlan");
                 if((overlap||plan is not null)&&listed++<24)
