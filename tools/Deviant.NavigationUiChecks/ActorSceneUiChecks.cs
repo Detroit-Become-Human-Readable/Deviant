@@ -183,9 +183,28 @@ internal static class ActorSceneUiChecks
             var original=Models(canvases[0]);var initial=Models(canvases[1]);
             Need(original.IsFrozen&&initial.IsFrozen&&initial.Children.Count==session.SceneGeometry.Primitives.Count,"isolated mesh receipt");
             var initialMatrices=initial.Children.Select(p=>p.Transform.Value).ToArray();
+            using(var proof=session.SampleAt(plan.Start,ct))
+                SceneReferenceChecks.Verify(session.SceneReference,session.SceneGeometry,proof.ActorRoot,plan.SceneObject.ExactRow!.ActionStart);
+            Need(w.RestPose.Visibility==Visibility.Collapsed&&w.RestPose.IsChecked==false,"comparison defaults");
             w.Shared.IsChecked=true;
             var shared=Models(canvases[2]);
             Need(ReferenceEquals(original,shared.Children[0])&&ReferenceEquals(initial,shared.Children[1]),"toggle resampled frame");
+            Need(w.RestPose.IsEnabled&&w.RestPose.Visibility==Visibility.Visible,"comparison unavailable");
+            w.RestPose.IsChecked=true;
+            var comparison=Models(canvases[2]);
+            var rest=(Model3DGroup)comparison.Children[1];
+            Need(w.PublishedTime==plan.Start&&ReferenceEquals(comparison.Children[0],original),"comparison resampled actor");
+            if(session.UsesAbsoluteObject)
+                Need(!initialMatrices.SequenceEqual(rest.Children.Select(p=>p.Transform.Value)),"absolute object override was not shown");
+            int part=0;
+            foreach(var key in session.SceneGeometry.Primitives.Select(p=>p.Key))
+            {
+                var m=session.SceneReference!.RestTransforms[key];
+                var actual=rest.Children[part++].Transform.Value;
+                Need(actual.OffsetX==m.M41&&actual.OffsetY==m.M42&&actual.OffsetZ==m.M43,"wrong rest render");
+            }
+            w.RestPose.IsChecked=false;
+            Need(ReferenceEquals(Models(canvases[2]),shared),"original frame not restored");
             Arrange(696,482);
             var bitmap=new RenderTargetBitmap(560,320,96*560/canvases[2].ActualWidth,96*320/canvases[2].ActualHeight,PixelFormats.Pbgra32);
             bitmap.Render(canvases[2]);var buffer=new byte[560*320*4];bitmap.CopyPixels(buffer,560*4,0);

@@ -15,14 +15,16 @@ public sealed class CinematicActorSceneFrame:IDisposable
     public double TimelineSeconds {get;}
     public float ActorSeconds {get;}
     public float ObjectSeconds {get;}
+    // Already baked into ActorPose. Exposed only for scene coordinate comparisons.
+    public Matrix4x4 ActorRoot {get;}
     public ModelAnimationFrame ActorPose=>actor??throw new ObjectDisposedException(nameof(CinematicActorSceneFrame));
     public IReadOnlyDictionary<string,Matrix4x4> ObjectTransforms=>matrices??throw new ObjectDisposedException(nameof(CinematicActorSceneFrame));
 
     internal CinematicActorSceneFrame(CinematicActorScenePlan plan,double timeline,float actorSeconds,float objectSeconds,
-        ModelAnimationFrame pose,IReadOnlyDictionary<string,Matrix4x4> transforms,IDisposable lease)
+        ModelAnimationFrame pose,IReadOnlyDictionary<string,Matrix4x4> transforms,Matrix4x4 actorRoot,IDisposable lease)
     {
         Plan=plan;TimelineSeconds=timeline;ActorSeconds=actorSeconds;ObjectSeconds=objectSeconds;
-        actor=pose;matrices=transforms;memory=lease;
+        actor=pose;matrices=transforms;ActorRoot=actorRoot;memory=lease;
     }
 
     public void Dispose()
@@ -48,11 +50,14 @@ public sealed class CinematicActorSceneSession:IDisposable
     public GeometryAsset SceneGeometry=>scene.Geometry;
     public SceneAuthoredPathReceipt Occurrence=>scene.Occurrence;
     public bool UsesAbsoluteObject {get;}
+    public CinematicSceneReference? SceneReference {get;}
+    public string? ReferenceRefusal=>SceneReference==null?scene.ReferenceRefusal:null;
 
     private CinematicActorSceneSession(CinematicActorScenePlan plan,CinematicSequenceSession.Actor actor,
         EnvironmentRolePreview scene,bool absolute,Matrix4x4 owner,Action current)
     {
         Plan=plan;this.actor=actor;this.scene=scene;UsesAbsoluteObject=absolute;this.owner=owner;checkSource=current;
+        SceneReference=scene.ReferenceFor(owner);
     }
 
     public static async Task<CinematicActorSceneSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
@@ -158,7 +163,7 @@ public sealed class CinematicActorSceneSession:IDisposable
                         throw new InvalidDataException("Missing or duplicated scene object primitive.");
                 }
                 EnsureCurrent();token.ThrowIfCancellationRequested();
-                return new(Plan,time,a,b,pose,matrices.AsReadOnly(),lease);
+                return new(Plan,time,a,b,pose,matrices.AsReadOnly(),actor.Clip.Binding.RootLocalAt(a),lease);
             }
             catch{pose?.Dispose();lease.Dispose();throw;}
         }

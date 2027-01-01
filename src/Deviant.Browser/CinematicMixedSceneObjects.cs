@@ -15,11 +15,16 @@ public sealed class CinematicSceneObjectAction
     public AuthoredCinematicSegment Clock=>Preview.PreviewSegment;
     public SceneObjectAnchor Anchor {get;}
     public float MaximumMatrixError {get;}
+    public CinematicSceneReference? SceneReference {get;}
+    public string? ReferenceRefusal=>SceneReference==null?Preview.ReferenceRefusal:null;
     private readonly Matrix4x4 owner,correction;
 
     internal CinematicSceneObjectAction(EnvironmentRolePreview preview,CinematicActionReference row,SceneObjectAnchor kind,
         Matrix4x4 root,Matrix4x4 adjustment,float error)
-    {Preview=preview;Row=row;Anchor=kind;owner=root;correction=adjustment;MaximumMatrixError=error;}
+    {
+        Preview=preview;Row=row;Anchor=kind;owner=root;correction=adjustment;MaximumMatrixError=error;
+        SceneReference=preview.ReferenceFor(root*adjustment);
+    }
 
     internal CinematicSceneObjectPose Sample(double timeline,CancellationToken token)
     {

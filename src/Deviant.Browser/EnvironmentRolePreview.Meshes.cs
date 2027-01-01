@@ -21,6 +21,7 @@ public sealed partial class EnvironmentRolePreview
         var occurrences=new List<SceneCatalogOccurrence>();
         var path=new List<ResourceIdentity>();
         var parent=Matrix4x4.Identity;
+        SceneOrigin? origin=null;
         using var resolver=new NativeCatalogBindingResolver();
         foreach(var step in link.Declaration!.AuthoredPath!.Entries.Reverse())
         {
@@ -53,6 +54,7 @@ public sealed partial class EnvironmentRolePreview
                 var match=await resolver.ResolveAsync(source,directory,node.Identity,child,token,native).ConfigureAwait(false);
                 if(!match.Relationship.Evidence.Verified||match.CompanionIdentity==null||match.CatalogExtent?.PayloadSha256==null)
                     throw new InvalidDataException("Unverified scene catalog dependency.");
+                if(path.Count==0)origin=ReadOrigin(lease,child,token);
                 path.Add(child.Identity);
                 occurrences.Add(new(root,link.Revision,uint.Parse(child.Catalog.Id,CultureInfo.InvariantCulture),match.CatalogIdentity,
                     match.CompanionIdentity,node.Identity,path.ToArray(),composed,node.Record.PayloadExtent,
@@ -66,6 +68,7 @@ public sealed partial class EnvironmentRolePreview
                 throw new InvalidDataException("The scene object path could not be verified.");
             var joints=Bind(node,map,clip,token,allowDirectRotation);
             var preview=await LoadMeshesAsync(row,clip,segment,receipt,joints,lease,native,budget,owned,token).ConfigureAwait(false);
+            preview.CaptureScenePose(origin,map,parent,token);
             lease.EnsureUnchanged();
             return preview;
         }

@@ -135,6 +135,7 @@ internal static class MixedSceneObjectChecks
             "missing full scene: "+window.SceneDiagnostic+" "+string.Join(" | ",loaded?.Omitted??[]));
         Need(mall?loaded!.Omitted.Count==0:loaded!.Omitted.Count==1&&loaded.Omitted[0].Contains("2 child tracks",StringComparison.Ordinal),"chair coverage");
         var actions=loaded.Actions.OrderBy(a=>a.Row.ActionStart).ToArray();
+        foreach(var action in actions)SceneReferenceChecks.Verify(action.SceneReference,action.Geometry,initial.ActorFromInPlace,action.Row.ActionStart);
         long sceneGpu=65536+actions.SelectMany(a=>a.Geometry.Primitives)
             .Sum(p=>p.Positions.Count*64L+p.Indices.Count*4L);
         Need(service.GpuBytes==baseGpu+sceneGpu,"missing or duplicated scene GPU reservation");
@@ -173,6 +174,24 @@ internal static class MixedSceneObjectChecks
         var history=new Dictionary<double,Matrix3D[]>();
         using(AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((_,_)=>throw new Exception("unexpected archive read during seek")))
         {
+            Need(window.RestPose.IsEnabled&&window.RestPose.IsChecked==false,"scene pose default");
+            var when=mall?31.9:2.9;
+            await window.SeekAsync(when);
+            var animated=Models().Children.Select(m=>m.Transform.Value).ToArray();
+            await Change(window.RestPose,true);
+            var rest=Models().Children.Select(m=>m.Transform.Value).ToArray();
+            Need(window.PublishedTimelineSeconds==when&&animated.Take(baseCount).SequenceEqual(rest.Take(baseCount))&&
+                !animated.Skip(baseCount).SequenceEqual(rest.Skip(baseCount))&&
+                window.PublishedSceneObjects.All(p=>ReferenceEquals(p.Matrices,p.Action.SceneReference!.RestTransforms)),
+                "rest comparison moved actors, source time or omitted the static pose");
+            if(mall)
+            {
+                await window.SeekAsync(32.5);
+                Need(window.PublishedSceneObjects.Count==0&&Models().Children.Count==baseCount,"rest comparison filled gap");
+                await window.SeekAsync(when);
+            }
+            await Change(window.RestPose,false);
+            Need(animated.SequenceEqual(Models().Children.Select(m=>m.Transform.Value)),"animated pose did not restore");
             foreach(var t in seeks.Concat(seeks.Reverse()))
             {
                 await window.SeekAsync(t);

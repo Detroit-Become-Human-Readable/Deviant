@@ -27,10 +27,13 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     internal readonly Button Play=new(){Content="Play",IsEnabled=false,MinWidth=82};
     internal readonly CheckBox Shared=new(){Content="Shared view (stored scene estimate)",IsEnabled=false,
         VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(14,0,0,0)};
+    internal readonly CheckBox RestPose=new(){Content="Use object’s scene pose",Visibility=Visibility.Collapsed,
+        VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(14,0,0,0)};
     internal readonly Slider Time=new(){IsEnabled=false,Margin=new Thickness(0,10,0,6)};
     private readonly Dictionary<string,MeshGeometry3D> frozenObjects=new(StringComparer.Ordinal);
     private IDisposable? objectCpu,objectGpu,frameCpu,frameGpu;
-    private sealed record Models(Model3DGroup Actor,Model3DGroup Scene,Model3DGroup Both);
+    private sealed record Models(Model3DGroup Actor,Model3DGroup Scene,Model3DGroup Both,System.Numerics.Matrix4x4 ActorRoot);
+    private Model3DGroup? restObject;
     private Models? published;
     private Task? initialization,disposal;
     private bool updating;
@@ -58,7 +61,10 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(description);
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
-        var controls=new WrapPanel();controls.Children.Add(Play);controls.Children.Add(Shared);foot.Children.Add(controls);
+        var controls=new WrapPanel();controls.Children.Add(Play);controls.Children.Add(Shared);controls.Children.Add(RestPose);foot.Children.Add(controls);
+        RestPose.IsEnabled=session.SceneReference!=null;
+        RestPose.ToolTip=session.ReferenceRefusal??"Compare the animated object with its original scene position and joint transforms. The actor and cutscene clock are unchanged.";
+        ToolTipService.SetShowOnDisabled(RestPose,true);
         Time.Minimum=plan.Start;Time.Maximum=plan.End;Time.Value=plan.Start;
         System.Windows.Automation.AutomationProperties.SetName(Time,"Stored cutscene time in seconds");
         foot.Children.Add(Time);foot.Children.Add(status);
@@ -82,6 +88,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
             catch(Exception ex){Fail(ex);}
         };
         Shared.Checked+=Switch;Shared.Unchecked+=Switch;
+        RestPose.Checked+=Switch;RestPose.Unchecked+=Switch;
         Loaded+=async(_,_)=>
         {
             try{await InitializeAsync();}
@@ -166,24 +173,31 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     {
         if(!ReferenceEquals(frame.Plan,session.Plan)||frame.ActorPose.Revision!=session.Plan.Entry.Revision||
             frame.ObjectTransforms.Count!=frozenObjects.Count)throw new InvalidDataException("Foreign frame.");
-        var a=new Model3DGroup();var b=new Model3DGroup();
+        var a=new Model3DGroup();
         var cyan=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(0));
-        var amber=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(1));
         // The actor has already been skinned in owner space. Each object matrix includes its own root once.
         foreach(var p in frame.ActorPose.Primitives.Values)
             a.Children.Add(new GeometryModel3D(Mesh(p,token),cyan){BackMaterial=cyan});
+        var b=BuildObject(frame.ObjectTransforms,token);
+        var both=new Model3DGroup();both.Children.Add(a);both.Children.Add(b);
+        both.Freeze();
+        session.EnsureCurrent();token.ThrowIfCancellationRequested();
+        return new(a,b,both,frame.ActorRoot);
+    }
+
+    private Model3DGroup BuildObject(IReadOnlyDictionary<string,System.Numerics.Matrix4x4> transforms,CancellationToken token)
+    {
+        var b=new Model3DGroup();
+        var amber=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(1));
         foreach(var (key,mesh) in frozenObjects)
         {
             token.ThrowIfCancellationRequested();
-            if(!frame.ObjectTransforms.TryGetValue(key,out var m))throw new InvalidDataException("Missing object part.");
+            if(!transforms.TryGetValue(key,out var m))throw new InvalidDataException("Missing object part.");
             var transform=new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
                 m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44);
             b.Children.Add(new GeometryModel3D(mesh,amber){BackMaterial=amber,Transform=new MatrixTransform3D(transform)});
         }
-        var both=new Model3DGroup();both.Children.Add(a);both.Children.Add(b);
-        both.Freeze();
-        session.EnsureCurrent();token.ThrowIfCancellationRequested();
-        return new(a,b,both);
+        b.Freeze();return b;
     }
 
     internal Task SeekAsync(double time)
@@ -230,12 +244,23 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     }
     private void Present(Models content)
     {
+        RestPose.Visibility=Shared.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
         if(Shared.IsChecked==true)
         {
-            shared.PresentMixed(0,content.Both,null,true,true);
+            var models=content.Both;
+            var reference=session.SceneReference;
+            bool rest=RestPose.IsChecked==true&&reference!=null;
+            if(rest)
+            {
+                restObject??=BuildObject(reference!.RestTransforms,lifetime.Token);
+                models=new Model3DGroup();
+                models.Children.Add(content.Actor);models.Children.Add(restObject);models.Freeze();
+            }
+            shared.PresentMixed(0,models,null,true,true);
             actor.Present(null);scene.Present(null);
             separate.Visibility=Visibility.Collapsed;shared.Visibility=Visibility.Visible;
-            description.Text="Shared orbit camera · Stored placement estimate. Runtime substitutions, attachments and the game camera are unverified.";
+            description.Text=reference==null?"Stored placement estimate. "+session.ReferenceRefusal:
+                ScenePoseDescription.Describe(reference,content.ActorRoot,rest);
         }
         else
         {
@@ -253,7 +278,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     {
         if(lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;HidePose("Preview unavailable. "+error.Message);
-        Play.IsEnabled=Time.IsEnabled=Shared.IsEnabled=false;
+        Play.IsEnabled=Time.IsEnabled=Shared.IsEnabled=RestPose.IsEnabled=false;
     }
     public ValueTask DisposeAsync()=>new(disposal??=DrainAsync());
     private async Task DrainAsync()
@@ -268,7 +293,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         {
             HidePose("Preview closed.");
             actor.Present(null);scene.Present(null);shared.Present(null);
-            published=null;frozenObjects.Clear();frameGpu?.Dispose();frameCpu?.Dispose();
+            published=null;restObject=null;frozenObjects.Clear();frameGpu?.Dispose();frameCpu?.Dispose();
             objectGpu?.Dispose();objectCpu?.Dispose();registration.Dispose();lifetime.Dispose();
         }
     }

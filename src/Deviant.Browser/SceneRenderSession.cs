@@ -746,7 +746,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
     private static Matrix4x4? Matrix(SourceTransform? transform) => transform is { Elements.Count: 16 } value
         ? new Matrix4x4(value.Elements[0], value.Elements[1], value.Elements[2], value.Elements[3], value.Elements[4], value.Elements[5], value.Elements[6], value.Elements[7], value.Elements[8], value.Elements[9], value.Elements[10], value.Elements[11], value.Elements[12], value.Elements[13], value.Elements[14], value.Elements[15])
         : null;
-    private static Matrix4x4 Compose(SourceTransform? local, Matrix4x4 parent) => Matrix(local) is { } value ? value * parent
+    internal static Matrix4x4 Compose(SourceTransform? local, Matrix4x4 parent) => Matrix(local) is { } value ? value * parent
         : throw new ArchiveException("SceneTransformUnavailable", "The source transform is unavailable.");
     private static GeometryBounds WorldBounds(NativeMeshBounds bounds, Matrix4x4 world)
     {

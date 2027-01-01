@@ -15,6 +15,8 @@ public sealed partial class MixedCutscenePreviewWindow
         IsEnabled=false,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(15,4,0,4),
         ToolTip="Check the original scene paths and object motion. Objects only appear during their verified action intervals."};
     private readonly TextBlock? coverage,omissions;
+    internal CheckBox RestPose {get;}=new(){Content="Use objects’ scene poses",Visibility=Visibility.Collapsed,
+        IsEnabled=false,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(15,4,0,4)};
     private Func<CancellationToken,Task<CinematicMixedSceneObjects>>? sceneProvider;
     private SceneMeshes? sceneMeshes;
     private string? sceneDiagnostic;
@@ -29,12 +31,16 @@ public sealed partial class MixedCutscenePreviewWindow
         sceneProvider=provider;
         SceneObjectsView.Checked+=ChangeObjects;
         SceneObjectsView.Unchecked+=ChangeObjects;
+        RestPose.Checked+=ChangeObjects;
+        RestPose.Unchecked+=ChangeObjects;
+        ToolTipService.SetShowOnDisabled(RestPose,true);
     }
 
     private async void ChangeObjects(object sender,RoutedEventArgs args)
     {
         if(changingMode||disposed||lifetime.IsCancellationRequested||!SceneObjectsView.IsEnabled||StoredView.IsChecked!=true)return;
-        controller.Pause();
+        if(sender==RestPose&&!RestPose.IsEnabled)return;
+        if(sender!=RestPose)controller.Pause();
         sceneDiagnostic=null;
         try{await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);}
         catch(OperationCanceledException){}
@@ -46,8 +52,16 @@ public sealed partial class MixedCutscenePreviewWindow
         SceneObjectsView.IsEnabled=false;
         SceneObjectsView.IsChecked=false;
         SceneObjectsView.Visibility=Visibility.Collapsed;
+        ResetRestPose();
         sceneDiagnostic=null;
         ShowCoverage(null);
+    }
+
+    private void ResetRestPose()
+    {
+        RestPose.IsEnabled=false;
+        RestPose.IsChecked=false;
+        RestPose.Visibility=Visibility.Collapsed;
     }
 
     // Only called inside the controller's serialized update or after its drain.
@@ -103,10 +117,12 @@ public sealed partial class MixedCutscenePreviewWindow
             }
         }
 
-        internal SceneDraw Prepare(CinematicMixedPreviewGroupFrame frame,Model3DGroup original,CancellationToken token)
+        internal SceneDraw Prepare(CinematicMixedPreviewGroupFrame frame,Model3DGroup original,CancellationToken token,bool rest=false)
         {
             var poses=Source.Sample(frame,token);
             if(poses.Count==0)return new(original,poses,frame.TimelineSeconds);
+            if(rest)poses=poses.Select(p=>p with{Matrices=p.Action.SceneReference?.RestTransforms??
+                throw new InvalidDataException("Scene reference unavailable.")}).ToArray();
             var group=new Model3DGroup();
             foreach(var child in original.Children)group.Children.Add(child);
             var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(3));
@@ -137,7 +153,10 @@ public sealed partial class MixedCutscenePreviewWindow
         try
         {
             if(sceneMeshes is {} loaded)
-                return await Task.Run(()=>loaded.Prepare(frame,models,token),token);
+            {
+                bool rest=RestPose.IsEnabled&&RestPose.IsChecked==true;
+                return await Task.Run(()=>loaded.Prepare(frame,models,token,rest),token);
+            }
 
             shieldText.Text="Checking stored scene objects…";
             var source=await Task.Run(()=>provider(token),token);
@@ -198,6 +217,21 @@ public sealed partial class MixedCutscenePreviewWindow
         SceneObjectsView.IsEnabled=true;
         SceneObjectsView.Visibility=Visibility.Visible;
         scenePoses=draw?.Poses??[];
+        if(draw!=null&&sceneMeshes!=null)
+        {
+            var actions=sceneMeshes.Source.Actions;
+            RestPose.Visibility=Visibility.Visible;
+            RestPose.IsEnabled=actions.All(a=>a.SceneReference is {RootAligned:true});
+            RestPose.ToolTip=RestPose.IsEnabled?"Compare the scene rest poses during the same action intervals.":
+                actions.Select(a=>a.ReferenceRefusal).FirstOrDefault(s=>s!=null)??"Scene roots could not be matched.";
+            if(RestPose.IsEnabled)
+            {
+                string name=ScenePoseDescription.Catalog(actions[0].SceneReference!);
+                viewDescription.Text=$"{name} · "+(RestPose.IsChecked==true?"Green objects show their scene rest poses.":"Green objects follow their animation tracks.")+
+                    " Clip and scene roots match. Runtime placement is unverified.";
+            }
+        }
+        else ResetRestPose();
         ShowCoverage(draw);
     }
 
@@ -221,5 +255,9 @@ public sealed partial class MixedCutscenePreviewWindow
             info=sceneDiagnostic??"Omitted · "+string.Join(" · ",plan.OmittedRoles);
         }
         omissions.Text=info;omissions.ToolTip=info;
+        if(draw is {Poses.Count:>0}&&publishedLayout is {} layout&&RestPose.IsEnabled)
+            omissions.ToolTip=string.Join("\n",draw.Poses.Select(p=>Label(p.Action.Row.RoleName,"Scene object")+" · "+
+                ScenePoseDescription.Describe(p.Action.SceneReference!,layout.ActorFromInPlace,RestPose.IsChecked==true)))+
+                (sceneMeshes!.Source.Omitted.Count>0?"\nOmitted · "+string.Join(" · ",sceneMeshes.Source.Omitted):"");
     }
 }

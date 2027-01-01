@@ -161,7 +161,8 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};
         var controls=new WrapPanel();
-        controls.Children.Add(play);controls.Children.Add(StoredView);controls.Children.Add(SceneObjectsView);foot.Children.Add(controls);
+        controls.Children.Add(play);controls.Children.Add(StoredView);controls.Children.Add(SceneObjectsView);
+        controls.Children.Add(RestPose);foot.Children.Add(controls);
         slider=new Slider{Minimum=plan.Start,Maximum=plan.End,Value=plan.Start,IsEnabled=false,Margin=new Thickness(0,4,0,6)};
         System.Windows.Automation.AutomationProperties.SetName(slider,"Stored cutscene time (seconds)");foot.Children.Add(slider);
         status=new TextBlock{Text="Preparing exact source poses.",TextWrapping=TextWrapping.Wrap};foot.Children.Add(status);
@@ -449,7 +450,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed||lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;Hide("Mixed preview unavailable.");status.Text=error.Message;
-        SceneObjectsView.IsEnabled=StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
+        RestPose.IsEnabled=SceneObjectsView.IsEnabled=StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
     }
     public ValueTask DisposeAsync()
     {
