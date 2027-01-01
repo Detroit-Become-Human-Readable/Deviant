@@ -52,6 +52,50 @@ public static class MovieAddressEvidenceReader
         return new(identity, row.Id, revision, source, trailer, Hash(script.AsSpan(trailer)), actions.AsReadOnly());
     }
 
+    /// <summary>Validate direct external targets and local fallback items against one
+    /// pinned movie. Reject a script-local shadow or conflicting alias slot.</summary>
+    public static void VerifyExternalReferences(byte[] script, ResourceRecord row, ResourceIdentity identity,
+        SourceRevision revision, SourceExtent source, IReadOnlyList<MovieAliasEntry> external,
+        IReadOnlyList<MovieStoredObjectTarget> items, CancellationToken token = default)
+    {
+        if (external.Count is < 1 or > MaximumActions || items.Count is < 1 or > MaximumActions)
+            throw new InvalidDataException("Invalid external reference scope.");
+        var resolver = OpenScript(script, row, identity, revision, source, token).Objects;
+        try
+        {
+            foreach (var alias in external)
+            {
+                token.ThrowIfCancellationRequested();
+                var target = resolver.Resolve(alias.Key, false);
+                if (target is not { Kind: Kind.DirectObject, Primary: { ObjectId: > 0 } primary } ||
+                    target.AliasGuidOffset != alias.ValueOffset || alias.NestedKey.Status != MovieAliasNestedKeyStatus.Unique ||
+                    alias.NestedKey.Key != primary.ObjectId ||
+                    alias.NestedKey.ValueOffset != primary.ObjectIdOffset || alias.NestedKey.Context != primary.Context ||
+                    resolver.ObjectByGuid(primary.ObjectId.Value) != null)
+                    throw new InvalidDataException("Expected a unique external registry reference.");
+            }
+            foreach (var item in items)
+            {
+                token.ThrowIfCancellationRequested();
+                if (item.Kind != MovieStoredObjectTargetKind.Fallback ||
+                    resolver.Resolve(item.AliasKey, false) is not { Kind: Kind.FallbackObject, Fallback: { } reference } ||
+                    reference.ObjectId != item.ObjectGuid || reference.ObjectIdOffset != item.AliasTargetOffset ||
+                    reference.Context != item.Context || resolver.ObjectByGuid(item.ObjectGuid) is not { } obj ||
+                    resolver.Required(obj, 0x076023F3) is not { ChildCount: 1 } components ||
+                    resolver.Required(obj, 0x0004EBF4).ValueExtent?.Offset != item.ObjectGuidOffset)
+                    throw new InvalidDataException("Each item needs a unique script-local fallback object.");
+                var instance = resolver.Match(components, 0x08DE9AD5);
+                var catalog = resolver.Match(resolver.Required(instance, 0x08FD4173), 0x098A8317, 0x000106C5);
+                var type = resolver.Required(catalog, 0x5C065);
+                var id = resolver.Required(catalog, 0x4F4);
+                if (Resolver.Integer(type) != 3 || Resolver.Integer(id) != item.CatalogId ||
+                    type.ValueExtent?.Offset != item.CatalogTypeOffset || id.ValueExtent?.Offset != item.CatalogIdOffset)
+                    throw new InvalidDataException("The stored item catalog changed.");
+            }
+        }
+        catch (Refusal error) { throw new InvalidDataException("Unqualified movie references.", error); }
+    }
+
     // A script's alias and object namespaces are shared by multiple kinds of action.
     internal static (int Body, int Trailer, Dictionary<MovieTypedReference,int> References, Resolver Objects)
         OpenScript(byte[] script, ResourceRecord row, ResourceIdentity identity, SourceRevision revision,
@@ -210,7 +254,7 @@ public static class MovieAddressEvidenceReader
             return new(attr.HeaderExtent.Offset, key, id?.ValueExtent?.Offset, context);
         }
 
-        private MovieStoredAddress? Address(Node obj)
+        internal MovieStoredAddress? Address(Node obj)
         {
             var components = Optional(obj, Components);
             if (components is null || Find(components, 0x58DD3B3) is not { } address) return null;

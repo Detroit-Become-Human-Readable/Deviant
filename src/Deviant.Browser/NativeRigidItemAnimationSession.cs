@@ -185,6 +185,18 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         catch{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw;}
     }
 
+    internal Matrix4x4 StoredOwner(float seconds)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        if(samples.SourceHeight!=0||nodes[0].Parent!=null||nodes[0].Track!=0||samples.Tracks[0].Key!=0)
+            throw new InvalidDataException("A rigid owner needs a first, unscaled root track.");
+        var value=samples.Sample(seconds,0);
+        var q=new Quaternion(value.Rotation.X,value.Rotation.Y,value.Rotation.Z,value.Rotation.W);
+        if(value.Scale is not {X:1,Y:1,Z:1}||!(MathF.Abs(q.LengthSquared()-1)<.00001f))
+            throw new InvalidDataException("The item owner is not a rigid transform.");
+        return Matrix4x4.CreateFromQuaternion(q)*Matrix4x4.CreateTranslation(value.Translation.X,value.Translation.Y,value.Translation.Z);
+    }
+
     public Matrix4x4[] LocalPose(double seconds,CancellationToken token=default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);token.ThrowIfCancellationRequested();

@@ -8,14 +8,14 @@ namespace Deviant.Browser;
 
 /// <summary>One isolated character with one to three independently declared rigid items.
 /// All selected sources must qualify together. No attachment or shared world placement is inferred.</summary>
-public sealed class CinematicMixedPreviewGroupSession : IDisposable
+public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
 {
     private readonly MixedGroupFrameSampler sampler;
     public CinematicMixedPreviewGroupPlan Plan=>sampler.Plan;
     public RenderAssetSnapshot ActorModel{get;}
     public IReadOnlyList<GeometryAsset> ItemGeometries{get;}
-    private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler)
-    {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;}
+    private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler,PlacementSource placement)
+    {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;this.placement=placement;}
 
     public static async Task<CinematicMixedPreviewGroupSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
         CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,
@@ -108,7 +108,9 @@ public sealed class CinematicMixedPreviewGroupSession : IDisposable
                 using(var mid=sampled.SampleAt(plan.Start+(plan.End-plan.Start)*.5,token)){}
                 using(var last=sampled.SampleAt(Math.BitDecrement(plan.End),token)){}
                 token.ThrowIfCancellationRequested();
-                return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled);
+                var pin=actorRow.RelativeRole?.NestedKey.Key is ulong guid?registry.FindMixedAddress(guid):null;
+                return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled,
+                    new(source,pin,actor,rigidSources,budget));
             }
             catch{sampled.Dispose();throw;}
         }
@@ -237,6 +239,16 @@ internal sealed class MixedGroupFrameSampler : IDisposable
                 pose=null;reservation=null;return frame;
             }
             finally{try{pose?.Dispose();}finally{reservation?.Dispose();}}
+        }
+    }
+
+    internal CinematicMixedStoredLayout Project(Func<CinematicMixedStoredLayout> project,CancellationToken token)
+    {
+        lock(sync)
+        {
+            token.ThrowIfCancellationRequested();EnsureCurrent();
+            var result=project();
+            EnsureCurrent();token.ThrowIfCancellationRequested();return result;
         }
     }
 

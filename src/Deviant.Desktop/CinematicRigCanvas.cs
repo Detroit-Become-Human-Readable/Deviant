@@ -13,7 +13,7 @@ namespace Deviant.Desktop;
 public sealed class CinematicRigCanvas : Grid
 {
     private static readonly Brush BackgroundBrush=Tone(17,24,34),Muted=Tone(173,194,211);
-    private static readonly Brush[] ColorsByActor=[Tone(99,218,255),Tone(255,189,106),Tone(204,162,255)];
+    private static readonly Brush[] ColorsByActor=[Tone(99,218,255),Tone(255,189,106),Tone(204,162,255),Tone(125,227,153)];
     internal static Brush ActorBrush(int index)=>ColorsByActor[index];
     private static Brush Tone(byte r,byte g,byte b)
     {
@@ -105,6 +105,23 @@ public sealed class CinematicRigCanvas : Grid
         Refresh();
     }
 
+    // Reuse the orbit camera without inventing joints for rigid objects.
+    internal void PresentMixed(ulong addressId,Model3DGroup models)
+    {
+        if(!models.IsFrozen||addressId==0||labels.Length is <2 or >4)
+            throw new System.IO.InvalidDataException("Invalid shared mixed mesh frame.");
+        var b=models.Bounds;
+        var midpoint=new Vector3((float)(b.X+b.SizeX*.5),(float)(b.Y+b.SizeY*.5),(float)(b.Z+b.SizeZ*.5));
+        double extent=Math.Sqrt(b.SizeX*b.SizeX+b.SizeY*b.SizeY+b.SizeZ*b.SizeZ)*.5;
+        if(!float.IsFinite(midpoint.LengthSquared())||!double.IsFinite(extent)||extent<1e-6)
+            throw new System.IO.InvalidDataException("Invalid shared mesh bounds.");
+        if(lastAddress!=addressId){lastAddress=addressId;initialRadius=extent*1.08;zoom=1;}
+        center=midpoint;radius=Math.Max(initialRadius,extent);
+        layout=null;unavailable=null;
+        actors.Content=models;viewport.Visibility=Visibility.Visible;
+        Refresh();
+    }
+
     public void Present(CinematicRigLayout? value,string? reason=null,CinematicMeshFrame? mesh=null)
     {
         if(value!=null&&value.Poses.Count!=labels.Length)throw new ArgumentException("Rig count changed.");
@@ -143,7 +160,7 @@ public sealed class CinematicRigCanvas : Grid
     private void Refresh()
     {
         overlay.InvalidateVisual();
-        if(layout==null||actors.Content==null||ActualWidth<100||ActualHeight<100)return;
+        if(actors.Content==null||ActualWidth<100||ActualHeight<100)return;
         var inverse=Matrix4x4.Transpose(CameraRotation);
         var back=Vector3.TransformNormal(Vector3.UnitZ,inverse);
         var up=Vector3.TransformNormal(Vector3.UnitY,inverse);
@@ -165,6 +182,13 @@ public sealed class CinematicRigCanvas : Grid
                 new Typeface("Segoe UI"),size,color,VisualTreeHelper.GetDpi(this).PixelsPerDip)
                 {MaxTextWidth=Math.Max(1,width),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
             dc.DrawText(text,new(x,y));
+        }
+        if(layout==null&&actors.Content!=null)
+        {
+            double width=w/labels.Length;
+            for(int i=0;i<labels.Length;i++)Text(labels[i],ColorsByActor[i],14+i*width,10,width-22,14);
+            Text("Stored address estimate    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",Muted,14,h-28,w-28);
+            return;
         }
         if(layout is not {} current)
         {

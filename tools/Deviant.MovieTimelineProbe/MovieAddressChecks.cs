@@ -104,6 +104,32 @@ internal static partial class MovieAddressChecks
             var attrs = List(0x8FD4173,position,rotation,Descriptor(0x599825,0xAD40314,extraScaleFields));
             return Record(Target,0,"address",Obj(Id(0x4F8E898,0x58DD3B3),List(0x6CCD6A3,Descriptor(0x859AD0D,0xFB1FD4D,attrs))));
         }
+        byte[] Registry(params byte[][] objects)
+        {
+            var qd=Obj(List(0x590BAE3,objects));
+            return [.. "QZIP\0NOCHK___"u8,.. U(1),.. U((uint)qd.Length+6),0,0,.. U((uint)qd.Length),.. qd];
+        }
+        byte[] Standalone(params byte[][] scale)
+        {
+            var attrs=List(0x8FD4173,Descriptor(0x6A0AB2E,0xAD40314,Number('X',1),Number('Y',2),Number('Z',3),Number('W',1)),
+                Descriptor(0x6A8ABCE,0x10C1DB3,Number(0x4EB74,1),Number(0x570A98,0),Number(0x5962C,0)),
+                Descriptor(0x599825,0xAD40314,scale));
+            return Record(Target,0,"address",Obj(Id(0x4F8E898,0x58DD3B3),List(0x6CCD6A3,Descriptor(0x859AD0D,0xFB1FD4D,attrs))));
+        }
+        var stored=Registry(Standalone());
+        var extent=new SourceExtent("test.dat",2048,stored.Length,Hash(stored));
+        var declaration=GameObjectRegistryReader.ReadGroup(stored,identity,revision,11,extent).Objects.Single().GuidExtent;
+        MovieStoredAddress Resolve(byte[] raw,ulong guid=Target,DecodedExtent? field=null)=>
+            GameObjectRegistryReader.ReadLiteralAddress(raw,revision,extent with{Length=raw.Length,PayloadSha256=Hash(raw)},guid,field??declaration);
+        check(Resolve(stored) is {ObjectGuid:Target,Position.W.Value:1,LiteralTransformOnly:true},
+            "exact registry declaration resolves a full-width standalone address");
+        Reject(()=>Resolve(stored,(uint)(Target&0xffffffff)), "registry address low word collision");
+        Reject(()=>Resolve(stored,field:declaration with{Offset=declaration.Offset+1}),"wrong address extent");
+        Reject(()=>Resolve(Registry(Standalone(),Standalone())),"duplicate registry address");
+        Reject(()=>Resolve(Registry(Standalone(Text(0x0F7EE174,"scale")))),"variable-backed registry address");
+        Reject(()=>Resolve(Registry(Record(Target,0,"entity"))),"moving registry entity");
+        Reject(()=>GameObjectRegistryReader.ReadLiteralAddress(stored,revision,extent with{PayloadSha256=new string('0',64)},
+            Target,declaration),"stale registry digest");
         check(Read(Fixture(address:Literal())).Actions.Single().RelativeTo.Address?.LiteralTransformOnly==true,
             "plain stored address can be considered for a shared rig");
         check(Read(Fixture(address:Literal(Text(0x0F7EE174,"scale")))).Actions.Single().RelativeTo.Address?.LiteralTransformOnly==false,

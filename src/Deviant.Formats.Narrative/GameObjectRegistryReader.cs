@@ -42,15 +42,7 @@ public static class GameObjectRegistryReader
     public static GameObjectRegistryGroup ReadGroup(byte[] raw,ResourceIdentity identity,SourceRevision revision,uint nativeId,
         SourceExtent source,CancellationToken token=default)
     {
-        token.ThrowIfCancellationRequested();ValidateSource(raw,identity,revision,source);
-        if(raw.Length<27||raw.Length>MaximumGroupBytes||!raw.AsSpan(0,13).SequenceEqual("QZIP\0NOCHK___"u8)||
-            Word(raw,13)!=1||Word(raw,17)!=raw.Length-21||raw[21]!=0||raw[22]!=0||Word(raw,23)!=raw.Length-27)
-            throw new InvalidDataException("Unqualified GAME_OBJECT_GROUP NOCHK v1 extent.");
-        var physical=source with{PayloadSha256=Hash(raw)};
-        var result=new QdPropertyValueReader().Read(raw.AsMemory(27),identity,revision,new(identity,27,raw.Length-27),
-            [physical],new(MaximumPayloadBytes:MaximumGroupBytes,MaximumNodes:400_000,MaximumEdges:1_000_000,
-                MaximumRetainedBytes:MaximumGroupDecodeBytes),token);
-        var doc=result.Value??throw new InvalidDataException("GAME_OBJECT_GROUP QD unavailable: "+string.Join("; ",result.Diagnostics));
+        var doc=DecodeGroup(raw,identity,revision,source,token,out var physical);
         var nodes=doc.Nodes.ToDictionary(n=>n.NodeId);
         var children=doc.ChildEdges.ToLookup(e=>e.ParentNodeId,e=>nodes[e.TargetNodeId]);
         var root=nodes[doc.RootNodeId];
@@ -177,6 +169,41 @@ public static class GameObjectRegistryReader
             }
             return found;
         }
+    }
+
+    // The caller proves external registry uniqueness and collection membership. Only
+    // re-open the exact pinned group, with the same typed field rules as local addresses.
+    public static MovieStoredAddress ReadLiteralAddress(byte[] raw,SourceRevision revision,SourceExtent source,
+        ulong guid,DecodedExtent declaration,CancellationToken token=default)
+    {
+        if(source.PayloadSha256 is not {Length:64}||guid==0||declaration.Length!=8)
+            throw new InvalidDataException("An exact registry address source is required.");
+        var doc=DecodeGroup(raw,declaration.Container,revision,source,token,out _);
+        if(doc.ConsumedExtent.Length!=raw.Length-27)throw new InvalidDataException("Incomplete registry address group.");
+        try
+        {
+            var resolver=new MovieAddressEvidenceReader.Resolver(doc,token);
+            if(resolver.ObjectByGuid(guid) is not {} obj||resolver.Address(obj) is not
+                {LiteralTransformOnly:true,Position.W.Value:1} address||address.GuidOffset!=declaration.Offset||
+                address.ObjectGuid!=guid)
+                throw new InvalidDataException("The shared reference is not a standalone literal address.");
+            return address;
+        }
+        catch(MovieAddressEvidenceReader.Refusal ex){throw new InvalidDataException("Ambiguous or unsupported registry address.",ex);}
+    }
+
+    private static QdPropertyValueDocument DecodeGroup(byte[] raw,ResourceIdentity identity,SourceRevision revision,
+        SourceExtent source,CancellationToken token,out SourceExtent physical)
+    {
+        token.ThrowIfCancellationRequested();ValidateSource(raw,identity,revision,source);
+        if(raw.Length<27||raw.Length>MaximumGroupBytes||!raw.AsSpan(0,13).SequenceEqual("QZIP\0NOCHK___"u8)||
+            Word(raw,13)!=1||Word(raw,17)!=raw.Length-21||raw[21]!=0||raw[22]!=0||Word(raw,23)!=raw.Length-27)
+            throw new InvalidDataException("Unqualified GAME_OBJECT_GROUP NOCHK v1 extent.");
+        physical=source with{PayloadSha256=Hash(raw)};
+        var result=new QdPropertyValueReader().Read(raw.AsMemory(27),identity,revision,new(identity,27,raw.Length-27),
+            [physical],new(MaximumPayloadBytes:MaximumGroupBytes,MaximumNodes:400_000,MaximumEdges:1_000_000,
+                MaximumRetainedBytes:MaximumGroupDecodeBytes),token);
+        return result.Value??throw new InvalidDataException("GAME_OBJECT_GROUP QD unavailable: "+string.Join("; ",result.Diagnostics));
     }
 
     public static GameObjectRegistryCollection ReadCollection(byte[] raw,ResourceIdentity identity,SourceRevision revision,uint nativeId,

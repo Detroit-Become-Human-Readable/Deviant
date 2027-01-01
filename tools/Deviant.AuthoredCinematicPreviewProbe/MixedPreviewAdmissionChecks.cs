@@ -86,6 +86,28 @@ internal static class MixedPreviewAdmissionChecks
         foreach(var stored in new[]{Fixture(body:1),Fixture(offset:1),Fixture(body:1,offset:1)})
             Check(Proof(stored.Plan,stored.Bytes)!=null,"known retarget/offset flag preserves isolated source clip; no runtime transform inferred");
         var profile=fixture.Document.Actions[1].AnimationPlaybackProfile!;
+        var layout=typeof(CinematicMixedPreviewGroupSession).Assembly.GetType("Deviant.Browser.CinematicMixedStoredLayout");
+        Check(layout!=null&&typeof(CinematicMixedPreviewGroupSession).GetMethod("GetStoredLayoutAsync")!=null,
+            "optional stored-address estimate available on mixed groups");
+        var place=layout!.GetMethod("Place",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var allowed=layout.GetMethod("Supported",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var plain=profile with{BodyRetarget=1,UseAnimOffset=1,RawMpaaFlag1=1,RawMpaaFlag2=1,LayerPriority=-1,UnknownScalarBits=0x3f800000};
+        bool Candidate(MovieAnimationPlaybackProfile p)=>(bool)Invoke(allowed,null,p);
+        Check(Candidate(plain)&&new[]{plain with{UseAnimOffset=0},plain with{BodyRetarget=0},plain with{AnimMask=2,SecondaryMaskRaw=2},
+            plain with{AttachAtStart=1},plain with{DetachAtEnd=1},plain with{Absolute=1},plain with{StartBlendEnabled=1},
+            plain with{RawMpaaFlag1=0},plain with{Mirror=1},plain with{SecondaryMaskRaw=8}}.All(p=>!Candidate(p)),
+            "strict placement requires plain relative animation and rejects masks, attachment, offsets disabled or blending");
+        Matrix4x4 Place(Matrix4x4 m,Matrix4x4 a)=>(Matrix4x4)Invoke(place,null,m,a);
+        var anchor=Matrix4x4.CreateRotationZ(MathF.PI/2)*Matrix4x4.CreateTranslation(10,20,0);
+        var ownerMatrix=Matrix4x4.CreateTranslation(2,0,0);
+        var point=new Vector3(1,2,0);
+        Check(Vector3.Distance(Vector3.Transform(point,Place(ownerMatrix,anchor)),new(8,23,0))<1e-5f&&
+            Vector3.Distance(Vector3.Transform(point,Place(anchor,ownerMatrix)),new(10,21,0))<1e-5f&&
+            Vector3.Distance(Vector3.Transform(point,Place(ownerMatrix*ownerMatrix,anchor)),new(8,25,0))<1e-5f,
+            "noncommuting owner then address exactly once");
+        Check(new[]{Matrix4x4.CreateScale(-1,1,1),Matrix4x4.CreateScale(2,.5f,1),ownerMatrix with{M12=.2f},
+            ownerMatrix with{M41=float.NaN},ownerMatrix with{M14=.01f},ownerMatrix with{M22=float.PositiveInfinity}}.All(m=>
+            Refuse(()=>Place(m,anchor))&&Refuse(()=>Place(ownerMatrix,m))),"non-rigid, non-finite and non-affine inputs rejected on either side");
         var rigidProfile=typeof(CinematicMixedPreviewSession).GetMethod("StrictRigidProfile",BindingFlags.NonPublic|BindingFlags.Static)!;
         bool Strict(MovieAnimationPlaybackProfile p)=>(bool)Invoke(rigidProfile,null,p);
         Check(Strict(profile)&&new[]{profile with{AttachAtStart=1},profile with{DetachAtStart=1},profile with{AttachAtEnd=1},

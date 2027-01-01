@@ -4,11 +4,70 @@ using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Formats.Narrative;
 using System.Diagnostics;
+using System.Numerics;
 using System.Text.Json;
 
 internal static class MixedCorpusChecks
 {
     private const long MaximumBytes=2L*1024*1024*1024;
+
+    // Independent expected origins from the pinned sparse registry and inline stream probes.
+    // Match fixture identities, never picker order, role display text or a shared catalog.
+    private static async Task VerifyStoredAsync(CinematicMixedPreviewGroupSession group,CinematicMixedPreviewGroupFrame first,
+        CinematicMixedPreviewGroupFrame later,CinematicMixedPreviewGroupFrame predecessor,CinematicMixedPreviewGroupFrame reverse,
+        CancellationToken token)
+    {
+        var entry=group.Plan.Entry;
+        if(entry.ScriptSha256=="bf93aab8f559b4271744a1f568477ac4087daf0936945e0c2af22644c42d2ccb"&&entry.ListStart==291)
+        {
+            try{_=await group.GetStoredLayoutAsync(first,token);}
+            catch(InvalidDataException error)when(error.Message.Contains("different or moving",StringComparison.Ordinal))
+            {
+                using var isolated=group.SampleAt(group.Plan.Start,token);
+                if(isolated.Items.Count!=1||isolated.ActorPose.Primitives.Count==0)throw new InvalidDataException("Lost separate view.");
+                Console.WriteLine("PASS moving cleaner/broom reference refused, separate view still available");return;
+            }
+            throw new InvalidDataException("Moving reference incorrectly placed.");
+        }
+        bool w01=entry.ScriptSha256=="8eb03507cbec553eebe181518beb55bfd31ebd5e7c9144f0b77ddf99f03f1e77";
+        if(!w01&&entry.ScriptSha256!="a7be559cc76e889211f1fcde4c4b5db2481d74b87eaafb981415066e7801d2cd")return;
+        if(entry.ListStart is not (398 or 2595))return;
+        Vector3 actor=w01?new(-203.89474f,1.76893f,71.94658f):new(-207.74613f,1.83378f,65.51237f);
+        Vector3 Expected(uint clip)=>clip switch
+        {
+            21130 or 21133=>w01?new(-204.20781f,2.49263f,72.32186f):new(-208.21773f,2.55748f,65.64059f),
+            26667 or 26669=>w01?new(-204.10380f,2.49065f,72.36046f):new(-208.15460f,2.55550f,65.73182f),
+            26668 or 26670=>w01?new(-204.00081f,2.49413f,72.33250f):new(-208.05417f,2.55898f,65.76791f),
+            _=>throw new InvalidDataException("Unexpected fixture identity.")
+        };
+        try{_=await group.GetStoredLayoutAsync(first,new CancellationToken(true));throw new InvalidOperationException("Cancellation ignored.");}
+        catch(OperationCanceledException){ }
+        var start=await group.GetStoredLayoutAsync(first,token);
+        foreach(var frame in new[]{first,later,predecessor,reverse})
+        {
+            var layout=await group.GetStoredLayoutAsync(frame,token);
+            if(layout.AddressId!=(w01?0x6183687B2FB6C32CUL:0xA03E9737DE5DBC9AUL)||layout.Group.Ordinal!=802||
+                layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=3||
+                !(Vector3.Distance(actor,layout.ActorFromInPlace.Translation)<.0001f)||
+                layout.ActorFromInPlace!=start.ActorFromInPlace||!layout.ItemOwners.SequenceEqual(start.ItemOwners))
+                throw new InvalidDataException("Unexpected stored actor or changing source-space owner.");
+            for(int i=0;i<3;i++)
+            {
+                var item=frame.Items[i];
+                if(!(Vector3.Distance(layout.ItemOwners[i].Translation,Expected(item.Plan.Item.ExactRow!.RawClip.Id))<.0001f))
+                    throw new InvalidDataException("Independent item origin mismatch.");
+                foreach(var part in group.ItemGeometries[i].Primitives)
+                {
+                    var m=item.PrimitiveTransforms[part.Key];var v=part.Positions[0];
+                    if(!(Vector3.Distance(Vector3.Transform(v,layout.FromRigidHierarchy(m)),
+                        Vector3.Transform(Vector3.Transform(v,m),layout.Address))<.0001f))
+                        throw new InvalidDataException("Rigid primitive owner omitted or applied twice.");
+                }
+            }
+        }
+        Console.WriteLine($"PASS stored group {entry.Script.Ordinal}/{entry.ListStart} actor={start.ActorFromInPlace.Translation} items={string.Join(" | ",start.ItemOwners.Select(m=>m.Translation))} reverse/last/cancellation checked");
+    }
+
     public static async Task RunAsync(string input)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(6));
@@ -214,6 +273,7 @@ internal static class MixedCorpusChecks
                     using var later=group.SampleAt(plan.Start+(plan.End-plan.Start)*.65,ct);
                     using var predecessor=group.SampleAt(Math.BitDecrement(plan.End),ct);
                     using var reverse=group.SampleAt(plan.Start,ct);
+                    await VerifyStoredAsync(group,first,later,predecessor,reverse,ct);
                     if(!ReferenceEquals(first.Plan,plan)||first.TimelineSeconds!=plan.Start||predecessor.TimelineSeconds!=Math.BitDecrement(plan.End)||
                         first.ActorClip!=plan.Actor.ExactRow!.Clip||first.ActorPose.Revision!=entry.Revision||
                         first.Items.Count!=plan.Items.Count||later.Items.Count!=first.Items.Count||reverse.Items.Count!=first.Items.Count||

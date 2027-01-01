@@ -50,6 +50,17 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
         return Matrix4x4.CreateFromQuaternion(q)*Matrix4x4.CreateTranslation(position);
     }
 
+    // Shared with the mixed view. Retarget the displacement, never the initial offset.
+    internal static Matrix4x4 RelativeOwner(NativeAnimationRigBinding binding,Matrix4x4 local)
+    {
+        if(binding.TranslationScale!=1)
+        {
+            var origin=binding.RootLocalAt(0).Translation;
+            local.Translation=origin+(local.Translation-origin)*binding.TranslationScale;
+        }
+        return local;
+    }
+
     private static MovieStoredAddress AbsoluteFallback(MovieActionAddress action)
     {
         if(action.Keys.Secondary==0||action.RelativeTo is not {Kind:MovieRelativeTargetKind.AddressCandidate,
@@ -122,11 +133,7 @@ public sealed record CinematicRigLayout(ulong AddressId,Matrix4x4 Address,IReadO
             // first visible action sample (which can have a nonzero local timing offset).
             var local=binding.RootLocalAt(input.Seconds);
             var unadjusted=local.Translation;
-            if(!absolute&&binding.TranslationScale!=1)
-            {
-                var origin=binding.RootLocalAt(0).Translation;
-                local.Translation=origin+(local.Translation-origin)*binding.TranslationScale;
-            }
+            if(!absolute)local=RelativeOwner(binding,local);
             var owner=absolute?local:local*anchor;
             var joints=binding.GlobalPose(input.Seconds,true,token);
             var points=new Vector3[joints.Length];

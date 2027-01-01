@@ -1,0 +1,171 @@
+using System.IO;
+using System.Numerics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Core;
+
+namespace Deviant.Desktop;
+
+public sealed partial class MixedCutscenePreviewWindow
+{
+    private readonly Grid viewGrid=new();
+    private readonly TextBlock viewDescription;
+    private readonly AssetMemoryBudget memory;
+    private readonly AssetViewportService? viewportService;
+    private CinematicRigCanvas? storedCanvas;
+    private IDisposable? storedCpu,storedGpu;
+    private Func<CinematicMixedPreviewGroupFrame,CancellationToken,Task<CinematicMixedStoredLayout>>? storedProvider;
+    private bool changingMode;
+    private string SeparateDescription=>$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Each source is framed independently. Items show geometry only. Scene placement, attachments, runtime retargeting and animation offsets are omitted.";
+    public CheckBox StoredView {get;}=new(){Content="Shared view (stored address estimate)",Visibility=Visibility.Collapsed,
+        ToolTip="Use the recorded address for all roles. Requires a standalone reference and rigid motion. No game camera or attachments.",
+        Margin=new Thickness(15,4,0,4),VerticalAlignment=VerticalAlignment.Center,IsEnabled=false};
+    public CinematicMixedStoredLayout? PublishedStoredLayout=>PublicationBlank?null:publishedLayout;
+    private CinematicMixedStoredLayout? publishedLayout;
+
+    internal void EnableStoredView(Func<CinematicMixedPreviewGroupFrame,CancellationToken,Task<CinematicMixedStoredLayout>> provider)
+    {
+        if(pair!=null||storedProvider!=null||initialization!=null)throw new InvalidOperationException("Unexpected shared view source.");
+        storedProvider=provider;
+        StoredView.Visibility=Visibility.Visible;
+        StoredView.Checked+=ChangeMode;
+        StoredView.Unchecked+=ChangeMode;
+    }
+
+    private async void ChangeMode(object sender,RoutedEventArgs args)
+    {
+        if(changingMode||disposed||lifetime.IsCancellationRequested||!StoredView.IsEnabled)return;
+        controller.Pause();
+        Hide("Switching views…");
+        try
+        {
+            if(StoredView.IsChecked!=true){ReleaseStoredView();viewDescription.Text=SeparateDescription;}
+            await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);
+        }
+        catch(OperationCanceledException){ }
+        catch(Exception error){Fail(error);}
+    }
+
+    private void ReleaseStoredView()
+    {
+        if(storedCanvas!=null)
+        {
+            storedCanvas.Present(null);viewGrid.Children.Remove(storedCanvas);
+            storedCanvas=null;tiles.Visibility=Visibility.Visible;
+        }
+        publishedLayout=null;
+        storedGpu?.Dispose();storedGpu=null;storedCpu?.Dispose();storedCpu=null;
+    }
+
+    private static MatrixTransform3D Transform(Matrix4x4 m)=>new(new Matrix3D(m.M11,m.M12,m.M13,m.M14,
+        m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
+
+    private async Task<bool> PresentStoredAsync(CinematicMixedPreviewGroupFrame frame,CancellationToken token)
+    {
+        var provider=storedProvider??throw new InvalidOperationException("No mixed source.");
+        IDisposable? cpu=null,gpu=null;
+        bool checkingSource=false;
+        try
+        {
+            var layout=await Task.Run(()=>provider(frame,token),token);
+            token.ThrowIfCancellationRequested();
+            if(layout.TimelineSeconds!=frame.TimelineSeconds||layout.ItemOwners.Count!=items.Length||
+                layout.Group.IndexContentId!=frame.Plan.Entry.Revision.IndexContentId)
+                throw new InvalidOperationException("Stored view source changed.");
+            var actor=frame.ActorPose.Primitives.Values;
+            long vertices=actor.Sum(p=>(long)p.Positions.Count);
+            long indices=actor.Sum(p=>(long)p.Indices.Count);
+            int parts=frame.ActorPose.Primitives.Count;
+            foreach(var tile in items)
+            {
+                parts+=tile.Models.Count;
+                vertices+=tile.Models.Values.Sum(p=>(long)p.Part.Positions.Count);
+                indices+=tile.Models.Values.Sum(p=>(long)p.Part.Indices.Count);
+            }
+            if(parts>8192||vertices>350000||indices>2100000)
+                throw new InvalidDataException("These meshes exceed the shared view size limit.");
+            cpu=memory.Reserve(65536+vertices*128+indices*12+parts*2048L,"shared mixed meshes");
+            gpu=viewportService?.ReserveGpu(65536+vertices*64+indices*4,"shared mixed meshes");
+
+            // Borrow only frozen rigid geometry on the worker. Never mutate live separate tiles.
+            var props=new List<(Geometry3D Geometry,Matrix4x4 Matrix,int Color)>();
+            for(int i=0;i<items.Length;i++)
+                foreach(var (key,part) in items[i].Models)
+                {
+                    token.ThrowIfCancellationRequested();
+                    props.Add((part.Model.Geometry,layout.FromRigidHierarchy(frame.Items[i].PrimitiveTransforms[key]),i+1));
+                }
+            var models=await Task.Run(()=>
+            {
+                var group=new Model3DGroup();
+                void Add(Geometry3D geometry,Matrix4x4 matrix,int color)
+                {
+                    var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(color));
+                    group.Children.Add(new GeometryModel3D(geometry,material){BackMaterial=material,Transform=Transform(matrix)});
+                }
+                foreach(var part in actor)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count==0||part.Indices.Count==0||
+                        part.Indices.Count%3!=0||part.Normals!=null&&part.Normals.Count!=part.Positions.Count)
+                        throw new InvalidDataException("The actor needs complete triangle geometry.");
+                    var positions=new Point3DCollection(part.Positions.Count);
+                    var normals=new Vector3DCollection(part.Normals?.Count??0);
+                    var indices3D=new Int32Collection(part.Indices.Count);
+                    for(int j=0;j<part.Positions.Count;j++)
+                    {
+                        if((j&1023)==0)token.ThrowIfCancellationRequested();
+                        var p=part.Positions[j];
+                        if(!float.IsFinite(p.LengthSquared()))throw new InvalidDataException("Invalid actor vertex.");
+                        positions.Add(new(p.X,p.Y,p.Z));
+                        if(part.Normals is not {} values)continue;
+                        var normal=values[j];
+                        if(!float.IsFinite(normal.LengthSquared()))throw new InvalidDataException("Invalid actor normal.");
+                        normals.Add(new(normal.X,normal.Y,normal.Z));
+                    }
+                    for(int j=0;j<part.Indices.Count;j++)
+                    {
+                        if((j&2047)==0)token.ThrowIfCancellationRequested();
+                        uint index=part.Indices[j];
+                        if(index>=positions.Count)throw new InvalidDataException("Invalid actor triangle.");
+                        indices3D.Add((int)index);
+                    }
+                    Add(new MeshGeometry3D{Positions=positions,Normals=normals,TriangleIndices=indices3D},layout.ActorFromInPlace,0);
+                }
+                foreach(var prop in props){token.ThrowIfCancellationRequested();Add(prop.Geometry,prop.Matrix,prop.Color);}
+                group.Freeze();return group;
+            },token);
+            checkingSource=true;
+            await Task.Run(ensureCurrent,token);
+            checkingSource=false;
+            token.ThrowIfCancellationRequested();
+            if(storedCanvas==null)
+            {
+                storedCanvas=new CinematicRigCanvas(items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")
+                    .Prepend(Label(plan.Actor.ExactRow?.RoleName,"Character")));
+                viewGrid.Children.Insert(1,storedCanvas);
+            }
+            storedCanvas.PresentMixed(layout.AddressId,models);
+            publishedLayout=layout;
+            tiles.Visibility=Visibility.Hidden;
+            storedCpu?.Dispose();storedGpu?.Dispose();
+            storedCpu=cpu;storedGpu=gpu;cpu=gpu=null;
+            viewDescription.Text="Stored address estimate · Character and items share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
+            return true;
+        }
+        catch(Exception error)when(!checkingSource&&error is InvalidDataException or ViewportGpuBudgetException or ArchiveException {Code:"AssetMemoryLimit"})
+        {
+            token.ThrowIfCancellationRequested();
+            changingMode=true;
+            try{StoredView.IsChecked=false;}
+            finally{changingMode=false;}
+            viewDescription.Text="Separate views · "+(error is InvalidDataException?error.Message:"Not enough memory for the shared view.");
+            return false;
+        }
+        finally{gpu?.Dispose();cpu?.Dispose();}
+    }
+}

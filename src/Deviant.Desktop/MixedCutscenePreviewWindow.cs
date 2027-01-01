@@ -9,7 +9,7 @@ using Deviant.Browser;
 namespace Deviant.Desktop;
 
 /// <summary>One exact common stored clock, one actor and independently framed rigid items.</summary>
-public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
+public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
 {
     private readonly CinematicMixedPreviewGroupPlan plan;
     private readonly CinematicMixedPreviewPlan? pair;
@@ -53,7 +53,8 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     public MixedCutscenePreviewWindow(CinematicMixedPreviewSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewGroupSession source,AssetViewportService service,CancellationToken token=default)
-        :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token){}
+        :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token)
+    {EnableStoredView(source.GetStoredLayoutAsync);}
     // The existing actor tile supports the same detached load/upload overrides.
     public MixedCutscenePreviewWindow(CinematicMixedPreviewPlan plan,RenderAssetSnapshot actorModel,GeometryAsset itemGeometry,
         Func<double,CancellationToken,CinematicMixedPreviewFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
@@ -95,14 +96,17 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         var root=new DockPanel{Margin=new Thickness(12)};root.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=root;
         var head=new StackPanel{Margin=new Thickness(0,0,0,9)};DockPanel.SetDock(head,Dock.Top);root.Children.Add(head);
         head.Children.Add(new TextBlock{Text=plan.Entry.DisplayName,FontSize=21,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
-        head.Children.Add(new TextBlock{Text=$"Common stored interval [{plan.Start:0.###}, {plan.End:0.###}) s. Each source is framed independently. Items show geometry only. Scene placement, attachments, runtime retargeting and animation offsets are omitted.",TextWrapping=TextWrapping.Wrap});
+        viewDescription=new TextBlock{Text=SeparateDescription,TextWrapping=TextWrapping.Wrap};
+        head.Children.Add(viewDescription);
+        memory=actorModel.MemoryBudget;viewportService=service;
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};
-        foot.Children.Add(play);
+        var controls=new WrapPanel();
+        controls.Children.Add(play);controls.Children.Add(StoredView);foot.Children.Add(controls);
         slider=new Slider{Minimum=plan.Start,Maximum=plan.End,Value=plan.Start,IsEnabled=false,Margin=new Thickness(0,4,0,6)};
         System.Windows.Automation.AutomationProperties.SetName(slider,"Stored cutscene time (seconds)");foot.Children.Add(slider);
         status=new TextBlock{Text="Preparing exact source poses.",TextWrapping=TextWrapping.Wrap};foot.Children.Add(status);
-        var viewGrid=new Grid();root.Children.Add(viewGrid);viewGrid.Children.Add(tiles);
+        root.Children.Add(viewGrid);viewGrid.Children.Add(tiles);
         AddTile(actorView,Label(plan.Actor.ExactRow?.RoleName,"Character")+" (isolated, in place)");
         var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));mat.Freeze();
         long bytes=itemGeometries.Sum(g=>checked(g.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536));
@@ -187,6 +191,7 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         {
             await load(lifetime.Token);lifetime.Token.ThrowIfCancellationRequested();
             await SeekAsync(plan.Start);lifetime.Token.ThrowIfCancellationRequested();play.IsEnabled=slider.IsEnabled=true;
+            StoredView.IsEnabled=storedProvider!=null;
         }
         catch(Exception error)when(error is not OperationCanceledException){Fail(error);throw;}
     }
@@ -260,6 +265,20 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         string message=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | {itemTimes}";
         preparation?.Dispose();
         ct.ThrowIfCancellationRequested();
+        if(StoredView.IsChecked==true&&receipt is CinematicMixedPreviewGroupFrame group)
+        {
+            if(await PresentStoredAsync(group,ct))
+            {
+                displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;
+                PublishedItemSourceSeconds=published;status.Text=message;HasPublished=true;
+                shield.Visibility=Visibility.Collapsed;return;
+            }
+        }
+        if(storedCanvas!=null)
+        {
+            Hide("Restoring separate views.");
+            ReleaseStoredView();
+        }
         // The live actor mutates before its render receipt. During ordinary
         // playback, retain a real copy of its previous rendered output while
         // every item stays at its old transform. If capture cannot be admitted,
@@ -345,7 +364,7 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed||lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;Hide("Mixed preview unavailable.");status.Text=error.Message;
-        play.IsEnabled=slider.IsEnabled=false;
+        StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
     }
     public ValueTask DisposeAsync()
     {
@@ -369,6 +388,7 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                     retentionSuccesses,retentionAttempts,"frames");
                 diagnostic?.Complete();
             }
+            ReleaseStoredView();
             try{await actorView.DisposeAsync();}
             finally{renderMemory.Dispose();closeRegistration.Dispose();lifetime.Dispose();}
         }

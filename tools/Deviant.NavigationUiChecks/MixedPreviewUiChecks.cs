@@ -245,6 +245,7 @@ internal static class MixedPreviewUiChecks
     {
         Check(typeof(MixedCutscenePreviewWindow).GetConstructor([typeof(CinematicMixedPreviewGroupSession),
             typeof(AssetViewportService),typeof(CancellationToken)])!=null,"window accepts the actual group session");
+        Check(typeof(MixedCutscenePreviewWindow).GetProperty("StoredView")!=null,"optional shared address view has a user control");
         var frameCtor=typeof(CinematicMixedPreviewGroupFrame).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var budget=snapshot.MemoryBudget;
         var revision=snapshot.Revision;
@@ -362,6 +363,78 @@ internal static class MixedPreviewUiChecks
                 Check(Published(w,Math.BitDecrement(plan.End)),"exact group predecessor survives elapsed-time rounding");
             }
             Check(budget.UsedBytes==0,$"{count} items release all render and frame reservations");
+        }
+
+        var pinType=typeof(CinematicRegistryRoleIndex).GetNestedType("AddressPin",BindingFlags.NonPublic)!;
+        var layoutCtor=typeof(CinematicMixedStoredLayout).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var pin=Activator.CreateInstance(pinType,1UL,new DecodedExtent(pair.Entry.Script,0,8),pair.Entry.Script,new SourceExtent("fixture",0,8))!;
+        var anchor=Matrix4x4.CreateRotationZ(MathF.PI/2)*Matrix4x4.CreateTranslation(10,20,0);
+        int requests=0;bool refuse=false;
+        TaskCompletionSource? pending=null;
+        async Task<CinematicMixedStoredLayout> Project(CinematicMixedPreviewGroupFrame frame,CancellationToken token)
+        {
+            requests++;
+            if(pending is {} started){started.TrySetResult();await Task.Delay(Timeout.Infinite,token);}
+            if(refuse)throw new InvalidDataException("Unresolved moving reference.");
+            return (CinematicMixedStoredLayout)layoutCtor.Invoke([pin,anchor,Matrix4x4.CreateTranslation(2,0,0)*anchor,
+                frame.Items.Select(i=>i.PrimitiveTransforms["item"]*anchor).ToArray(),frame.TimelineSeconds]);
+        }
+        async Task SetMode(MixedCutscenePreviewWindow window,bool enabled)
+        {
+            window.StoredView.IsChecked=enabled;
+            while(window.PublicationBlank&&window.LastFailure==null)await Task.Delay(5,ct);
+            if(window.LastFailure!=null)throw new InvalidOperationException(window.LastFailure);
+        }
+        foreach(int n in new[]{1,2,3})
+        {
+            plan=Plan(n);requests=0;
+            await using(var window=Open())
+            {
+                window.EnableStoredView(Project);
+                await window.InitializeAsync();
+                long held=budget.UsedBytes;int baseline=uploads;
+                Check(requests==0&&window.StoredView.IsChecked!=true&&Published(window,plan.Start),
+                    "opening mixed preview requests no optional address or shared geometry");
+                await SetMode(window,true);
+                await window.SeekAsync(4.125);await window.SeekAsync(.75);
+                var canvas=Descendants(window).OfType<CinematicRigCanvas>().Single();
+                var viewport=Descendants(canvas).OfType<Viewport3D>().Single();
+                var models=(Model3DGroup)((ModelVisual3D)viewport.Children[1]).Content;
+                var origin=models.Children[0].Transform.Transform(new Point3D(1,2,0));
+                Check(window.PublishedStoredLayout?.TimelineSeconds==.75&&uploads==baseline&&models.IsFrozen&&
+                    models.Children.Count==n+1&&Math.Abs(origin.X-8)<1e-5&&Math.Abs(origin.Y-23)<1e-5&&
+                    models.Children.Skip(1).Select((m,i)=>Math.Abs(m.Transform.Value.OffsetY-(20+Offset(.75,i)))<1e-5).All(x=>x),
+                    $"{n} same-key items and actor rendered together with one owner and address after reverse seek");
+                await window.SeekAsync(plan.End);
+                Check(Hidden(window)&&window.PublishedStoredLayout==null,"shared endpoint clears the entire frame");
+                await SetMode(window,false);
+                Check(budget.UsedBytes==held&&Published(window,plan.Start)&&window.PublishedStoredLayout==null,
+                    "switching off restores independent clocks, poses and reservation count");
+                refuse=true;
+                await SetMode(window,true);refuse=false;
+                Check(window.StoredView.IsChecked==false&&Published(window,plan.Start)&&
+                    Descendants(window).OfType<TextBlock>().Any(t=>t.Text.Contains("Unresolved moving reference.")),
+                    "unsupported shared placement explains refusal and preserves separate preview");
+                pending=Signal();window.StoredView.IsChecked=true;
+                await pending.Task.WaitAsync(ct);
+                Check(Hidden(window),"shared address loading cannot expose a partial frame");
+                await SetMode(window,false);pending=null;
+                Check(Published(window,plan.Start)&&budget.UsedBytes==held,"cancelled address request cannot republish after switch off");
+                using(var pressure=budget.Reserve(budget.MaximumBytes-held-32768,"optional view pressure"))
+                {
+                    await SetMode(window,true);
+                    Check(window.StoredView.IsChecked==false&&Published(window,plan.Start)&&window.LastFailure==null&&
+                        budget.UsedBytes==held+pressure.Bytes,"shared memory refusal preserves independent view");
+                }
+                await SetMode(window,true);
+                stale=true;
+                try{await window.SeekAsync(.55);throw new Exception("Stale shared frame published.");}
+                catch(InvalidDataException)when(window.LastFailure=="fixture stale group"){}
+                finally{stale=false;}
+                Check(Hidden(window)&&window.PublishedStoredLayout==null&&window.LastFailure=="fixture stale group",
+                    "late source change shields shared frame and invalidates playback");
+            }
+            Check(budget.UsedBytes==0,"shared view releases its mesh and frame reservations");
         }
 
         foreach(string fault in new[]{"count","plan","identity","order","keys","matrix","perspective","clock","actor","stale","upload"})
