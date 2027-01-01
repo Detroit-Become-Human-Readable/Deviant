@@ -16,6 +16,11 @@ internal static class MixedPreviewUiChecks
         if(!condition)throw new InvalidOperationException(label);
         Console.WriteLine("PASS mixed UI: "+label);
     }
+    private sealed class CallbackLease(Action callback):IDisposable
+    {
+        private Action? release=callback;
+        public void Dispose()=>Interlocked.Exchange(ref release,null)?.Invoke();
+    }
     internal static int Run()
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -172,6 +177,63 @@ internal static class MixedPreviewUiChecks
                     "close during retained-pair preparation cancels and clears before mutation");
             }
             finally{holdSample=false;sampleRelease.TrySetResult();}
+        }
+        // Hold a real publication while the actor backend changes, without allowing
+        // an unqualified source or canceled frame to become the published pair.
+        await using(var window=Open(ct))
+        {
+            await window.InitializeAsync();
+            int retained=0,released=0;
+            window.RetainPresentationOverride=()=>{retained++;return new CallbackLease(()=>released++);};
+            hold=true;enter=new(TaskCreationOptions.RunContinuationsAsynchronously);release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var play=Descendants(window).OfType<Button>().Single(b=>Equals(b.Content,"Play"));
+            play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await enter.Task.WaitAsync(ct);
+                Check(retained==1&&released==0&&!window.PublicationBlank&&window.PublishedTimelineSeconds==plan.Start&&window.PublishedItemSeconds==(float)(plan.Start+1),
+                    "ordinary upload retains the last complete rendered pair when available");
+                play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                hold=false;release.TrySetResult();
+                while(released==0)await Task.Delay(5,ct);
+                Check(released==1&&!window.PublicationBlank&&window.PublishedTimelineSeconds>plan.Start,
+                    "new qualified pair replaces and releases retained presentation");
+            }
+            finally{hold=false;release.TrySetResult();}
+            // Resuming and a later source failure must clear the retained visual receipt.
+            stale=true;hold=true;enter=new(TaskCreationOptions.RunContinuationsAsynchronously);release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await enter.Task.WaitAsync(ct);
+                Check(retained==2&&released==1&&!window.PublicationBlank,"second ordinary upload retains independently");
+                hold=false;release.TrySetResult();
+                while(window.LastFailure is null)await Task.Delay(5,ct);
+                Check(released==2&&window.PublicationBlank&&window.PublishedTimelineSeconds is null,"late source fault clears retained rendered pair");
+            }
+            finally{stale=hold=false;release.TrySetResult();}
+        }
+        Check(budget.UsedBytes==0,"retained-presentation lifecycle frees frame reservations");
+        await using(var window=Open(ct))
+        {
+            await window.InitializeAsync();
+            int retained=0,released=0;
+            window.RetainPresentationOverride=()=>{retained++;return new CallbackLease(()=>released++);};
+            hold=true;enter=new(TaskCreationOptions.RunContinuationsAsynchronously);release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var play=Descendants(window).OfType<Button>().Single(b=>Equals(b.Content,"Play"));
+            play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            try
+            {
+                await enter.Task.WaitAsync(ct);
+                Check(retained==1&&released==0&&!window.PublicationBlank,"close begins with retained actual presentation");
+                var closing=window.DisposeAsync().AsTask();
+                Check(window.PublicationBlank&&!closing.IsCompleted,"close hides old receipt before waiting for mutation");
+                hold=false;release.TrySetResult();
+                await closing.WaitAsync(ct);
+                Check(released==1&&window.PublicationBlank&&window.PublishedTimelineSeconds is null&&budget.UsedBytes==0,
+                    "close during retention releases visual and memory without late publication");
+            }
+            finally{hold=false;release.TrySetResult();}
         }
         Check(Application.Current.Windows.Cast<Window>().All(w=>!w.IsVisible),"all preview fixtures remained unshown");
     }

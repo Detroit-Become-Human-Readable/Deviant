@@ -33,12 +33,16 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     private ulong serial;
     private (double Elapsed,double Absolute)? explicitSeek;
     private double displayedTime;
+    private int retentionAttempts,retentionSuccesses;
+    private double retentionTotalMs,retentionMaxMs;
+    private readonly Dictionary<string,int> retentionRefusals=new(StringComparer.Ordinal);
     public bool HasPublished{get;private set;}
     public bool PublicationBlank=>shield.Visibility==Visibility.Visible;
     public double? PublishedTimelineSeconds{get;private set;}
     public float? PublishedActorSeconds{get;private set;}
     public float? PublishedItemSeconds{get;private set;}
     public string? LastFailure{get;private set;}
+    internal Func<IDisposable?>? RetainPresentationOverride {get;set;}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
     // The existing actor tile supports the same detached load/upload overrides.
@@ -164,20 +168,51 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         if(!cameraFitted)FitItem(frame.ItemPrimitiveTransforms,ct);
         preparation?.Dispose();
         ct.ThrowIfCancellationRequested();
-        // The following upload changes the live actor before its frame receipt; the
-        // previous pair is no longer a valid display once this mutation starts.
+        // The live actor mutates before its render receipt. During ordinary
+        // playback, retain a real copy of its previous rendered output while
+        // the item stays at the old transform. If capture cannot be admitted,
+        // use the existing opaque pair shield instead of showing mixed poses.
         using var commitTiming=AssetLoadDiagnostics.Measure("MixedPoseShieldedCommit");
-        Hide("Preparing both preview tiles.");
-        // The shield stays opaque across async upload, failures and cancellation; the actor render host stays visible to obtain a frame receipt. The rigid
-        // transform commit and revealing both controls occur in the same dispatcher turn.
-        if(!await upload(new(frame.ActorPose.Revision,++serial,frame.ActorPose.Primitives),ct)||actorView.LastRenderException is not null)
-            throw new InvalidOperationException("Actor pose upload was unavailable.");
-        await Task.Run(()=>{ct.ThrowIfCancellationRequested();ensureCurrent();},ct);
-        ct.ThrowIfCancellationRequested();
-        foreach(var (key,transform) in transforms)itemModels[key].Model.Transform=transform;
-        cameraFitted=true;displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;PublishedItemSeconds=frame.ItemSourceSeconds;
-        status.Text=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | Item source {frame.ItemSourceSeconds:0.###} s";
-        HasPublished=true;shield.Visibility=Visibility.Collapsed;
+        using var retained=!explicitRequest&&controller.IsPlaying&&!PublicationBlank&&PublishedTimelineSeconds is not null
+            ? RetainPreviousPresentation()
+            : null;
+        if(retained is null)Hide("Preparing both preview tiles.");
+        try
+        {
+            if(!await upload(new(frame.ActorPose.Revision,++serial,frame.ActorPose.Primitives),ct)||actorView.LastRenderException is not null)
+                throw new InvalidOperationException("Actor pose upload was unavailable.");
+            await Task.Run(()=>{ct.ThrowIfCancellationRequested();ensureCurrent();},ct);
+            ct.ThrowIfCancellationRequested();
+            foreach(var (key,transform) in transforms)itemModels[key].Model.Transform=transform;
+            cameraFitted=true;displayedTime=at;PublishedTimelineSeconds=at;PublishedActorSeconds=frame.ActorSourceSeconds;PublishedItemSeconds=frame.ItemSourceSeconds;
+            status.Text=$"Stored time {at:0.###} s | Character source {frame.ActorSourceSeconds:0.###} s | Item source {frame.ItemSourceSeconds:0.###} s";
+            HasPublished=true;shield.Visibility=Visibility.Collapsed;
+        }
+        catch
+        {
+            // Do not uncover a partially mutated renderer on fault, close,
+            // or an explicit seek that superseded this upload.
+            Hide("Preparing both preview tiles.");
+            throw;
+        }
+    }
+    private IDisposable? RetainPreviousPresentation()
+    {
+        var started=System.Diagnostics.Stopwatch.GetTimestamp();
+        retentionAttempts++;
+        try
+        {
+            string refusal="override unavailable";
+            var lease=RetainPresentationOverride is {} retain?retain():actorView.TryRetainPosePresentation(out refusal);
+            if(lease is not null)retentionSuccesses++;
+            else retentionRefusals[refusal]=retentionRefusals.GetValueOrDefault(refusal)+1;
+            return lease;
+        }
+        finally
+        {
+            var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            retentionTotalMs+=elapsed;retentionMaxMs=Math.Max(retentionMaxMs,elapsed);
+        }
     }
     private void FitItem(IReadOnlyDictionary<string,Matrix4x4> transforms,CancellationToken ct)
     {
@@ -222,6 +257,14 @@ public sealed class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         }
         finally
         {
+            if(retentionAttempts>0)
+            {
+                using var diagnostic=WorkflowDiagnostics.Begin("Animation.MixedPresentation");
+                var fallbacks=string.Join(", ",retentionRefusals.OrderBy(p=>p.Key).Select(p=>$"{p.Key}: {p.Value}"));
+                diagnostic?.Progress(FormattableString.Invariant($"Retained frame captures: average {retentionTotalMs/retentionAttempts:0.###} ms, max {retentionMaxMs:0.###} ms; fallbacks: {(fallbacks.Length==0?"none":fallbacks)}"),
+                    retentionSuccesses,retentionAttempts,"frames");
+                diagnostic?.Complete();
+            }
             try{await actorView.DisposeAsync();}
             finally{renderMemory.Dispose();closeRegistration.Dispose();lifetime.Dispose();}
         }
