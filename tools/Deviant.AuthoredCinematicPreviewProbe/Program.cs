@@ -16,6 +16,7 @@ if(args is [var rigidSource,"--rigid-source-lease"]){await RigidSourceLeaseCheck
 if(args is ["--rigid-key-audit"]){RigidItemKeyAudit.Test();return;}
 if(args is [var auditSource,"--rigid-key-audit"]){await RigidItemKeyAudit.RunAsync(auditSource);return;}
 if(args is [var mixedSource,"--mixed-corpus"]){await MixedCorpusChecks.RunAsync(mixedSource);return;}
+if(args is [var pairSource,"--actor-scene"]){await ActorSceneChecks.Run(pairSource);return;}
 if(args is [var maskProof,"--mixed-mask-profile"]){await MixedMaskedActorChecks.RunAsync(maskProof);return;}
 if(args is [var placementSource,"--mixed-placement"]){MixedPlacementChecks.Run(placementSource);return;}
 if(args is [var referenceSource,"--orchard-reference"]){OrchardReferenceChecks.Run(referenceSource);return;}

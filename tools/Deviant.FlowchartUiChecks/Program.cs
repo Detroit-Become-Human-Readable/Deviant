@@ -30,6 +30,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args is ["--pinned-handlers",var handlerApp,var handlerDirectory])
+            return PinnedEvidenceInspectorChecks.RunHandlers(handlerApp,handlerDirectory);
         if(args is ["--evidence-inspector",var desktop])return EvidenceInspectorChecks.Run(desktop);
         if(args is ["--pinned-evidence-inspector",var appPath,var directory])
             return PinnedEvidenceInspectorChecks.Run(appPath,directory);

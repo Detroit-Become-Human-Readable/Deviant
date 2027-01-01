@@ -295,13 +295,14 @@
      <DockPanel x:Name="CutscenePickerPanel" Visibility="Collapsed">
       <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
        <TextBlock Text="Cutscenes" Style="{StaticResource Heading}"/>
-       <TextBlock Text="Search cutscene (role/item names in mixed mode)" Margin="0,0,0,4"/>
-       <TextBox x:Name="CutsceneSearch" TextChanged="CutsceneSearch_Changed" AutomationProperties.Name="Search cutscene names, or role and item names in mixed mode"/>
+       <TextBlock Text="Search cutscene or paired role" Margin="0,0,0,4"/>
+       <TextBox x:Name="CutsceneSearch" TextChanged="CutsceneSearch_Changed" AutomationProperties.Name="Search cutscene names, or role and animation names in paired modes"/>
        <WrapPanel Margin="0,4,0,0">
         <CheckBox x:Name="ActorPreviewCandidates" Content="Actor previews" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Rank overlapping character actions. Models and motion are checked on opening."/>
         <CheckBox x:Name="SequentialActorCandidates" Content="Single actor sequences" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find consecutive actions for one actor. Each clip is checked when sampled."/>
         <CheckBox x:Name="PotentialCombinedAnimations" Content="Potential combined animations" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Find overlapping animations for one role. Playback is not yet verified."/>
         <CheckBox x:Name="MixedActorItemCandidates" Content="Actor + item candidates" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Search by cutscene, animation, role or item name. Timing-only clips play side by side in independent source spaces. Opening checks the source and playback. Narrow large searches to check more matches."/>
+        <CheckBox x:Name="ActorSceneCandidates" Content="Actor + scene object" Margin="0,5,14,0" Checked="ActorPreviewCandidates_Changed" Unchecked="ActorPreviewCandidates_Changed" ToolTip="Look for an actor and an object from the scene on one clock. Search by either role or animation name. Opening verifies both sources."/>
         <CheckBox x:Name="StoredCameraTracks" Content="Stored camera tracks" Margin="0,5,0,0" Checked="StoredCameraTracks_Changed" Unchecked="StoredCameraTracks_Changed" ToolTip="Show cutscenes with decoded primary camera channels. Stored curves are not proof of camera playback."/>
        </WrapPanel>
        <Expander Header="Search coverage" Margin="0,6,0,0">
@@ -314,6 +315,7 @@
       <WrapPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
        <Button x:Name="PreviewCutscene" Content="Preview cutscene" Margin="0" IsEnabled="False" Click="PreviewCutscene_Click"/>
        <Button x:Name="PreviewMixedCutscene" Content="Preview actor + item" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="PreviewMixedCutscene_Click" ToolTip="Open up to two verified characters and three rigid items in separate views. The optional shared view uses stored addresses. Partial previews identify omitted roles."/>
+       <Button x:Name="PreviewActorScene" Content="Preview actor + scene object" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="PreviewActorScene_Click" ToolTip="Check the rig, object hierarchy and stored clock. Open with independent cameras, then optionally compare the stored scene estimate."/>
        <Button x:Name="CheckCombinedCompatibility" Content="Check compatibility" Visibility="Collapsed" Margin="6,0,0,0" IsEnabled="False" Click="CheckCombinedCompatibility_Click" ToolTip="Sample a bounded group of potential combined animations. This does not verify rendered playback."/>
       </WrapPanel>
       <DockPanel x:Name="CutscenePaging" DockPanel.Dock="Bottom" Margin="0,9,0,0" Visibility="Collapsed">
@@ -347,6 +349,9 @@
          <Style TargetType="ScrollViewer" BasedOn="{StaticResource LibraryScroll}"/>
         </ComboBox.Resources>
        </ComboBox>
+       <Button x:Name="SceneObjectPreview" Visibility="Collapsed" Click="SceneObjectPreview_Click"
+               Content="Preview scene object" HorizontalAlignment="Left" Padding="10,5" Margin="0,5,0,0"
+               ToolTip="Verify the original scene path, mesh groups and animation tracks, then preview this action in isolation."/>
        <local:CinematicPlacementInspector x:Name="CutscenePlacement">
         <local:CinematicPlacementInspector.Resources>
          <Style TargetType="ScrollViewer" BasedOn="{StaticResource LibraryScroll}"/>

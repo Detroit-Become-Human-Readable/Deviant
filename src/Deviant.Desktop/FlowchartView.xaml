@@ -61,7 +61,15 @@
         </ComboBoxItem.ContentTemplate>
        </ComboBoxItem>
        <ComboBoxItem x:Name="MessageFilter" Content="Messages"/>
+       <ComboBoxItem x:Name="HandlerFilter" Content="Handler references"/>
       </ComboBox>
+      <StackPanel x:Name="HandlerOptions" Visibility="Collapsed">
+       <Button x:Name="CheckHandler" Click="CheckHandlerClicked" Margin="0,0,0,6"
+               ToolTip="Check the selected method in linked scene scripts. Up to two pages, each with 8 bundles, 4 MiB and 96 scripts.">
+        <TextBlock x:Name="HandlerAction" TextWrapping="Wrap" TextAlignment="Center"/>
+       </Button>
+       <TextBlock x:Name="HandlerStatus" TextWrapping="Wrap" Margin="0,0,0,4" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
       <StackPanel x:Name="MessageOptions" Visibility="Collapsed">
        <Button x:Name="CheckLinkedMessages" Click="CheckMessagesClicked" Margin="0,0,0,6"
                ToolTip="Check a limited set of scene scripts that reference this chart's update object.">

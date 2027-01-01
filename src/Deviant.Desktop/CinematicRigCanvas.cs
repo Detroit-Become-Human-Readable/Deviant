@@ -26,6 +26,8 @@ public sealed class CinematicRigCanvas : Grid
     private Point? drag;
     private ulong lastAddress;
     private bool absoluteMixed;
+    private int? singleRole;
+    private bool sceneObjects,manualOrbit;
     private Vector3 center;
     private double radius,initialRadius;
     private readonly Overlay overlay;
@@ -80,9 +82,10 @@ public sealed class CinematicRigCanvas : Grid
             e.Handled=true;
         };
     }
-    private void Orbit(double dx,double dy){ManualViewRequested?.Invoke();yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
-    private void Zoom(double factor){ManualViewRequested?.Invoke();zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
-    internal void ResetView(){ManualViewRequested?.Invoke();yaw=pitch=0;zoom=1;Refresh();}
+    private void Orbit(double dx,double dy){ManualViewRequested?.Invoke();manualOrbit=true;yaw+=dx;pitch=Math.Clamp(pitch+dy,-1.55,1.55);Refresh();}
+    private void Zoom(double factor){ManualViewRequested?.Invoke();manualOrbit=true;zoom=Math.Clamp(zoom*factor,.2,10);Refresh();}
+    private void DefaultAngles(){yaw=sceneObjects ? .65 : 0;pitch=sceneObjects ? .15 : 0;}
+    internal void ResetView(){ManualViewRequested?.Invoke();manualOrbit=false;DefaultAngles();zoom=1;Refresh();}
 
     internal void SetShot(CinematicShotView? value)
     {
@@ -107,10 +110,25 @@ public sealed class CinematicRigCanvas : Grid
     }
 
     // Reuse the orbit camera without inventing joints for rigid objects.
-    internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead,bool absolute=false)
+    internal void PresentMixed(ulong addressId,Model3DGroup models,(Vector3 Minimum,Vector3 Maximum)? lead,
+        bool absolute=false,bool withSceneObjects=false)
     {
         if(!models.IsFrozen||absolute!=(addressId==0)||labels.Length is <2 or >5||absolute&&labels.Length>3)
             throw new System.IO.InvalidDataException("Invalid shared mixed mesh frame.");
+        PresentModels(addressId,models,absolute,withSceneObjects,null,lead);
+    }
+
+    internal void PresentSingle(Model3DGroup models,int role)
+    {
+        if(!models.IsFrozen||labels.Length!=1||role is not (0 or 1))
+            throw new System.IO.InvalidDataException("Invalid isolated scene pair frame.");
+        PresentModels(0,models,true,role==1,role,null);
+    }
+
+    private void PresentModels(ulong addressId,Model3DGroup models,bool absolute,bool withSceneObjects,
+        int? role,(Vector3 Minimum,Vector3 Maximum)? lead)
+    {
+        singleRole=role;
         var b=models.Bounds;
         if(lead is {} padding)
         {
@@ -123,6 +141,13 @@ public sealed class CinematicRigCanvas : Grid
             throw new System.IO.InvalidDataException("Invalid shared mesh bounds.");
         if(lastAddress!=addressId||initialRadius==0){lastAddress=addressId;initialRadius=extent*1.08;zoom=1;}
         absoluteMixed=absolute;
+        // Axis-aligned panels are edge-on in the default front view. Keep this camera
+        // preference stable through action gaps and leave a manual view untouched.
+        if(sceneObjects!=withSceneObjects)
+        {
+            sceneObjects=withSceneObjects;
+            if(!manualOrbit)DefaultAngles();
+        }
         center=midpoint;radius=Math.Max(initialRadius,extent);
         layout=null;unavailable=null;
         actors.Content=models;viewport.Visibility=Visibility.Visible;
@@ -193,8 +218,9 @@ public sealed class CinematicRigCanvas : Grid
         if(layout==null&&actors.Content!=null)
         {
             double width=w/labels.Length;
-            for(int i=0;i<labels.Length;i++)Text(labels[i],ColorsByActor[i],14+i*width,10,width-22,14);
-            Text((absoluteMixed?"Stored absolute roots":"Stored address estimate")+"    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",Muted,14,h-28,w-28);
+            for(int i=0;i<labels.Length;i++)Text(labels[i],ColorsByActor[singleRole??i],14+i*width,10,width-22,14);
+            Text(singleRole!=null?"Orbit · Scroll to zoom · Home to reset":
+                (absoluteMixed?"Stored absolute roots":"Stored address estimate")+"    ·    Drag to orbit    ·    Scroll to zoom    ·    Home to reset",Muted,14,h-28,w-28);
             return;
         }
         if(layout is not {} current)

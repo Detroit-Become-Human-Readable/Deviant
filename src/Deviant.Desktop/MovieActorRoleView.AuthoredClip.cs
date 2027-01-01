@@ -9,14 +9,19 @@ public partial class MovieActorRoleView
     public Func<AuthoredCinematicClipRequest,bool,CancellationToken,Task>? AuthoredClipProvider{get;set;}
     public Func<CinematicSequenceRequest,CancellationToken,Task>? SequenceProvider{get;set;}
     public Func<MovieCinematicBulkIndex,CinematicRegistryRoleIndex,CinematicRigCompatibilityIndex,CinematicCutsceneEntry,CancellationToken,Task>? MixedSequenceProvider{get;set;}
-    public async Task RunLibraryMixedSequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)
+    public Func<MovieCinematicBulkIndex,CinematicRegistryRoleIndex,CinematicRigCompatibilityIndex,CinematicCutsceneEntry,CancellationToken,Task>? ActorSceneProvider{get;set;}
+    public Task RunLibraryMixedSequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)=>RunPairAsync(entry,false,token);
+    public Task RunLibraryActorSceneAsync(CinematicCutsceneEntry entry,CancellationToken token=default)=>RunPairAsync(entry,true,token);
+    private async Task RunPairAsync(CinematicCutsceneEntry entry,bool scene,CancellationToken token)
     {
-        if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||MixedSequenceProvider is not {} provider||entry.Revision.IndexContentId!=source.IndexContentId||!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||CinematicMixedPreviewPlanner.TryPlanGroup(entry,registry,compatibility,token) is null)
-            throw new InvalidOperationException("Exact actor + item preview is unavailable.");
-        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text="Checking exact stored character and item actions.";
-        try{await provider(cinematic,registry,compatibility,entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)RoleStatus.Text="Isolated actor + item preview complete.";}
-        catch(OperationCanceledException){if(current==generation)RoleStatus.Text="Actor + item preview cancelled.";}
-        catch(Exception error){if(current==generation)RoleStatus.Text="Actor + item preview unavailable: "+error.Message;}
+        if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||(scene?ActorSceneProvider:MixedSequenceProvider) is not {} provider||entry.Revision.IndexContentId!=source.IndexContentId||!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||
+            (scene?CinematicActorScenePlan.TryPlan(entry,registry,compatibility)==null:
+                CinematicMixedPreviewPlanner.TryPlanGroup(entry,registry,compatibility,token)==null))
+            throw new InvalidOperationException(scene?"Actor and scene object preview unavailable.":"Exact actor + item preview is unavailable.");
+        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text=scene?"Checking actor and scene object actions.":"Checking exact stored character and item actions.";
+        try{await provider(cinematic,registry,compatibility,entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)RoleStatus.Text=scene?"Actor and scene object preview complete.":"Isolated actor + item preview complete.";}
+        catch(OperationCanceledException){if(current==generation)RoleStatus.Text=scene?"Pair preview cancelled.":"Actor + item preview cancelled.";}
+        catch(Exception error){if(current==generation)RoleStatus.Text=(scene?"Actor and scene object unavailable. ":"Actor + item preview unavailable: ")+error.Message;}
         finally{if(ReferenceEquals(authoredActionCancellation,own))authoredActionCancellation=null;authoredActionActive=false;UpdateButtons();}
     }
     public async Task RunLibrarySequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)

@@ -48,7 +48,7 @@ public sealed partial class MixedCutscenePreviewWindow
         Hide("Switching views…");
         try
         {
-            if(StoredView.IsChecked!=true){ReleaseStoredView();viewDescription.Text=SeparateDescription;}
+            if(StoredView.IsChecked!=true){DisableSceneObjects();ReleaseStoredView();viewDescription.Text=SeparateDescription;}
             await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);
         }
         catch(OperationCanceledException){ }
@@ -152,7 +152,17 @@ public sealed partial class MixedCutscenePreviewWindow
                 foreach(var prop in props){token.ThrowIfCancellationRequested();Add(prop.Geometry,prop.Matrix,prop.Color);}
                 group.Freeze();return group;
             },token);
+            var scene=await PrepareSceneObjectsAsync(frame,models,vertices,indices,parts,token);
             checkingSource=true;
+            if(scene!=null)
+            {
+                try{await Task.Run(sceneMeshes!.Source.EnsureCurrent,token);}
+                catch(Exception error)when(SceneRefusal(error))
+                {
+                    token.ThrowIfCancellationRequested();
+                    RefuseSceneObjects(error);scene=null;
+                }
+            }
             await Task.Run(ensureCurrent,token);
             checkingSource=false;
             token.ThrowIfCancellationRequested();
@@ -162,14 +172,16 @@ public sealed partial class MixedCutscenePreviewWindow
                     items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")));
                 viewGrid.Children.Insert(1,storedCanvas);
             }
-            storedCanvas.PresentMixed(layout.AddressId,models,layout.CameraLeadBounds,layout.UsesAbsoluteOwners);
+            storedCanvas.PresentMixed(layout.AddressId,scene?.Models??models,layout.CameraLeadBounds,layout.UsesAbsoluteOwners,scene!=null);
             publishedLayout=layout;
             tiles.Visibility=Visibility.Hidden;
             storedCpu?.Dispose();storedGpu?.Dispose();
             storedCpu=cpu;storedGpu=gpu;cpu=gpu=null;
-            viewDescription.Text=layout.UsesAbsoluteOwners?
+            viewDescription.Text=scene!=null?
+                "Stored scene estimate · Green objects follow their own action intervals. Runtime substitutions, attachments and the game camera are unverified.":layout.UsesAbsoluteOwners?
                 "Stored absolute roots · All tracks play in their original coordinates. No scene geometry, hand attachment or game camera is applied.":
                 "Stored address estimate · All displayed roles share one orbit camera. Geometry only. Scene placement and attachments are unverified.";
+            PublishSceneObjects(scene);
             return true;
         }
         catch(Exception error)when(!checkingSource&&error is InvalidDataException or ViewportGpuBudgetException or ArchiveException {Code:"AssetMemoryLimit"})
@@ -178,6 +190,7 @@ public sealed partial class MixedCutscenePreviewWindow
             changingMode=true;
             try{StoredView.IsChecked=false;}
             finally{changingMode=false;}
+            DisableSceneObjects();ReleaseSceneObjects();
             viewDescription.Text="Separate views · "+(error is InvalidDataException?error.Message:"Not enough memory for the shared view.");
             return false;
         }

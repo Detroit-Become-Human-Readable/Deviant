@@ -148,9 +148,10 @@ public sealed class FlowchartMessageInspection : IDisposable
             catch { reservation.Dispose(); throw; }
         }, token);
 
-    private static async Task<FlowchartMessageReport> Search(FlowchartChapterEvidence chapter,
+    internal static async Task<FlowchartMessageReport> Search(FlowchartChapterEvidence chapter,
         FlowchartVariableOwner update, IReadOnlyList<ResourceRecord> catalog, IFlowchartDiscoverySource source,
-        FlowchartMessageCollector collector, Action current, CancellationToken token)
+        FlowchartMessageCollector collector, Action current, CancellationToken token,
+        FlowchartHandlerInspection.HandlerScan? handlers = null)
     {
         var receipts = new List<FlowchartEvidenceSource>();
         var links = new List<GroupReference>();
@@ -192,9 +193,21 @@ public sealed class FlowchartMessageInspection : IDisposable
         }
         if (!FlowchartEvidenceDiscovery.DistinctRows([.. chapter.SceneHints.Select(h => h.Row), .. rows.Values]))
             throw new InvalidDataException("Overlapping scene resources.");
-        foreach (var group in targets)
+        if (handlers != null) handlers.Candidates = targets.Length;
+        for (int index = handlers?.Start ?? 0; index < targets.Length; index++)
         {
             current();
+            var group = targets[index];
+            // Handler lookups have one explicit continuation. Stop at a whole bundle
+            // boundary so a later page never replays a previously admitted bundle.
+            if (handlers != null && rows.TryGetValue(group.Key, out var candidate) &&
+                candidate.StoredSize is > 0 and <= BundleBytes &&
+                (bundles >= BundleLimit || candidate.StoredSize > BundleBytes - bundleBytes ||
+                 chunks >= ChunkLimit || chunks > 0 && group.Count() > ChunkLimit - chunks))
+            {
+                handlers.Next = index;
+                break;
+            }
             if (!rows.TryGetValue(group.Key, out var row) || !FlowchartEvidenceDiscovery.IsValid(row) ||
                 chapter.Sources.Any(s => s.Identity.Ordinal == row.Ordinal) ||
                 bundles >= BundleLimit || row.StoredSize > BundleBytes - bundleBytes || chunks >= ChunkLimit)
@@ -218,8 +231,10 @@ public sealed class FlowchartMessageInspection : IDisposable
                 var decoded = new Lua51ChunkReader().Read(member.BytecodeBytes.Span, member.Identity,
                     chapter.Revision, member.BytecodeSpan, [input.Source.Extent], new(MaximumRetainedBytes: 32 << 20), token);
                 if (decoded.Value is not { } lua || ScriptOwner(lua) != link.Owner) { collector.Skip(); continue; }
+                if (handlers != null && !handlers.MayReference(member.BytecodeBytes.Span)) continue;
                 var operands = Lua51OperandReader.Read(decoded, new(MaximumAnalysisBytes: 32 << 20), token);
-                collector.Add(operands, link.Bind(row), key, link.Update, token);
+                if (handlers != null) handlers.Add(operands, link.Bind(row), key, link.Update!, token);
+                else collector.Add(operands, link.Bind(row), key, link.Update, token);
             }
         }
         return collector.Report(groups, bundles) with { Sources = receipts.AsReadOnly() };

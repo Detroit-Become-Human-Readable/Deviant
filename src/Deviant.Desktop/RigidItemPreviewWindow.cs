@@ -88,7 +88,9 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     private readonly RootTrace? trace;
     internal Point? OverviewMarker=>trace?.Marker;
     internal int OverviewSamples=>trace?.Count??0;
-    private readonly NativeRigidItemAnimationSession session;
+    private readonly IRigidPreviewSource session;
+    private NativeRigidItemAnimationSession? Item=>session as NativeRigidItemAnimationSession;
+    private bool OwnerOnly=>Item?.OwnerOnly==true;
     private readonly CinematicTimelinePreview? timeline;
     private readonly List<(string Key,GeometryModel3D Model)> models=[];
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(1000d/30)};
@@ -114,6 +116,8 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     private double PreviewDuration=>session.PreviewSegment?.Duration??session.Duration;
     private double SampleTime(double elapsed)=>session.PreviewSegment?.SourceSeconds(elapsed)??elapsed;
     public RigidItemPreviewWindow(NativeRigidItemAnimationSession source,CinematicTimelinePreview? timeline=null)
+        :this((IRigidPreviewSource)source,timeline){}
+    internal RigidItemPreviewWindow(IRigidPreviewSource source,CinematicTimelinePreview? timeline=null)
     {
         session=source??throw new ArgumentNullException(nameof(source));this.timeline=timeline;
         Title=$"Rigid item animation — {source.StoredLabel}";Width=1050;Height=690;MinWidth=680;MinHeight=460;
@@ -122,11 +126,20 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         var head=new StackPanel{Margin=new Thickness(0,0,0,12)};DockPanel.SetDock(head,Dock.Top);panel.Children.Add(head);
         head.Children.Add(new TextBlock{Text=source.StoredLabel,FontSize=20,FontWeight=FontWeights.SemiBold});
         head.Children.Add(new TextBlock{Text=source.ClipName,TextWrapping=TextWrapping.Wrap});
-        head.Children.Add(new TextBlock{Text=(source.PreviewSegment is not null
+        if(source is EnvironmentRolePreview scene)
+        {
+            Title=$"Scene object — {source.StoredLabel}";
+            var point=scene.Occurrence.StoredWorld.Translation;
+            head.Children.Add(new TextBlock{Text=$"Isolated scene object · {scene.Meshes.Count} meshes · {scene.Occurrence.InstancePath.Count} catalog links. "+
+                $"Stored scene position ({point.X:0.###}, {point.Y:0.###}, {point.Z:0.###}) is shown for reference only. "+
+                "The preview uses the clip root and child motion. In-game placement and materials are unverified.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
+        }
+        else head.Children.Add(new TextBlock{Text=(source.PreviewSegment is not null
             ?"Stored cutscene segment, isolated object. Timing only; scene placement/synchronization unverified. FBX exports the full source clip. "
-            :source.PreviewSegmentRequested?"Stored action timing unavailable; full source clip shown. ":"")+
+            :Item?.PreviewSegmentRequested==true?"Stored action timing unavailable; full source clip shown. ":"")+
             "Isolated source-space motion; cinematic RelativeTo placement is unresolved. Geometry-only preview and animated FBX (ordinary mesh nodes, no character skeleton or material textures).",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
-        if(source.OwnerOnly)head.Children.Add(new TextBlock{Text="One stored root track controls the object. Child nodes keep their local transforms.",
+        if(OwnerOnly)head.Children.Add(new TextBlock{Text="One stored root track controls the object. Child nodes keep their local transforms.",
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);panel.Children.Add(footer);
         time=new Slider{Minimum=0,Maximum=PreviewDuration,Value=0,Margin=new Thickness(0,4,0,5)};time.ValueChanged+=(_,_)=>{if(!updating){Pause();SetTime(time.Value);}};footer.Children.Add(time);
@@ -134,10 +147,11 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         play=new Button{Content="Play",MinWidth=80,Margin=new Thickness(0,0,6,0)};play.Click+=(_,_)=>{if(timer.IsEnabled)Pause();else Start();};buttons.Children.Add(play);
         loop=new CheckBox{Content="Loop",IsChecked=true,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4,0,14,0)};buttons.Children.Add(loop);
         follow=new CheckBox{Content="Follow item",IsChecked=true,Margin=new Thickness(0,0,14,0),VerticalAlignment=VerticalAlignment.Center,
-            Visibility=source.OwnerOnly?Visibility.Visible:Visibility.Collapsed,ToolTip="Keep the object in view. Turn off to frame the full source motion."};
+            Visibility=OwnerOnly?Visibility.Visible:Visibility.Collapsed,ToolTip="Keep the object in view. Turn off to frame the full source motion."};
         buttons.Children.Add(follow);
         export=new Button{Content="Export animated FBX",Margin=new Thickness(0,0,6,0)};export.Click+=Export_Click;buttons.Children.Add(export);
         cancel=new Button{Content="Cancel export",IsEnabled=false};cancel.Click+=(_,_)=>exportCancellation?.Cancel();buttons.Children.Add(cancel);
+        if(Item==null)export.Visibility=cancel.Visibility=Visibility.Collapsed;
         status=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,7,0,0)};footer.Children.Add(status);
         cameraValues=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(8,3,0,0)};
         footer.Children.Add(new Expander{Header="Stored camera values",Visibility=timeline is not null&&source.PreviewSegment is not null?Visibility.Visible:Visibility.Collapsed,IsExpanded=false,Content=cameraValues,Margin=new Thickness(0,6,0,0)});
@@ -148,7 +162,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
         group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
-        renderMemory=source.MemoryBudget.Reserve(checked(source.Geometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536+(session.OwnerOnly?RootTrace.Capacity*128L:0)),"rigid WPF mesh data");
+        renderMemory=source.MemoryBudget.Reserve(checked(source.Geometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536+(OwnerOnly?RootTrace.Capacity*128L:0)),"rigid WPF mesh data");
         try
         {
             var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));
@@ -163,18 +177,22 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
                 mesh.Freeze();var model=new GeometryModel3D(mesh,mat){BackMaterial=mat};group.Children.Add(model);models.Add((part.Key,model));
             }
             view.Children.Add(new ModelVisual3D{Content=group});
-            if(source.OwnerOnly)
+            if(OwnerOnly)
             {
                 MeasureOwnerMesh();
                 trace=new RootTrace(camera){Visibility=Visibility.Collapsed,IsHitTestVisible=false,ClipToBounds=true};
-                trace.Count=session.CopyOwnerPath(SampleTime(0),SampleTime(PreviewDuration),trace.Samples);
+                trace.Count=Item!.CopyOwnerPath(SampleTime(0),SampleTime(PreviewDuration),trace.Samples);
                 surface.Child=null;
                 var grid=new Grid();grid.Children.Add(view);grid.Children.Add(trace);surface.Child=grid;
                 follow.Checked+=(_,_)=>SetTime(time.Value);
                 follow.Unchecked+=(_,_)=>SetTime(time.Value);
                 view.SizeChanged+=(_,_)=>FitOwner(true);
             }
-            else FitCamera();
+            else
+            {
+                FitCamera();
+                if(source is EnvironmentRolePreview)view.SizeChanged+=(_,_)=>{if(!disposed)FrameSceneObject();};
+            }
             SetTime(0);
         }
         catch{renderMemory.Dispose();throw;}
@@ -202,13 +220,13 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
             p.Model.Transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
                 m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
         }
-        if(session.OwnerOnly)FitOwner();
+        if(OwnerOnly)FitOwner();
         updating=true;try{time.Value=elapsed;}finally{updating=false;}
         string clock=session.PreviewSegment is {} segment
             ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
             :$"{time.Value:F2} / {session.Duration:F2} s";
         if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";cameraValues.Text=sample.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";}
-        if(session.OwnerOnly&&follow.IsChecked!=true)clock+=" • Root path · yellow ring marks the current position";
+        if(OwnerOnly&&follow.IsChecked!=true)clock+=" • Root path · yellow ring marks the current position";
         status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
     // Owner-only tracks leave the entire subtree rigid. Bound it once in root
@@ -234,7 +252,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
 
     private void FitOwner(bool resized=false)
     {
-        if(disposed||CurrentWorld.Count==0||session.OwnerMotionBounds is not {} path)return;
+        if(disposed||CurrentWorld.Count==0||Item?.OwnerMotionBounds is not {} path)return;
         var center=Vector3.Transform(localCenter,CurrentWorld[0]);double radius=itemRadius;
         if(follow.IsChecked!=true)
         {
@@ -267,9 +285,27 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         }
         var center=(min+max)/2;double d=Math.Max(.1,(max-min).Length());
         var c=new Point3D(center.X,center.Y,center.Z);var offset=new Vector3D(d*.95,d*.36,d*1.9);
+        sceneCenter=c;sceneRadius=d*.5;
+        // Look across the thinner horizontal dimension so a sliding panel
+        // remains legible even when its modeled face runs along Z.
+        sceneFacingX=max.X-min.X<max.Z-min.Z;
         camera.Position=c+offset;camera.LookDirection=-offset;camera.UpDirection=new Vector3D(0,1,0);
         camera.NearPlaneDistance=Math.Max(.001,d*.01);camera.FarPlaneDistance=Math.Max(10,d*12);
     }
+    private Point3D sceneCenter;
+    private double sceneRadius;
+    private bool sceneFacingX;
+    private void FrameSceneObject()
+    {
+        if(view.ActualWidth<2||view.ActualHeight<2)return;
+        double tangent=Math.Tan(camera.FieldOfView*Math.PI/360)*Math.Min(1,view.ActualHeight/view.ActualWidth);
+        double distance=sceneRadius/Math.Sin(Math.Atan(.9*tangent));
+        var offset=sceneFacingX?new Vector3D(1.9,.29,.55):new Vector3D(.55,.29,1.9);
+        offset.Normalize();offset*=distance;
+        camera.Position=sceneCenter+offset;camera.LookDirection=-offset;
+        camera.FarPlaneDistance=distance+sceneRadius*3;
+    }
+
     private void Start()
     {
         if(time.Value>=PreviewDuration)SetTime(0);
@@ -278,7 +314,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     private void Pause(){timer.Stop();watch.Stop();play.Content="Play";}
     private async void Export_Click(object sender,RoutedEventArgs e)
     {
-        if(exportCancellation is not null)return;
+        if(Item==null||exportCancellation is not null)return;
         var name=string.Concat(session.StoredLabel.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));
         var dialog=new SaveFileDialog{Filter="FBX model (*.fbx)|*.fbx",FileName=name+"-animated.fbx",AddExtension=true,DefaultExt=".fbx",OverwritePrompt=true};
         if(dialog.ShowDialog(this)!=true)return;
@@ -287,12 +323,12 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     public async Task<bool> ExportToAsync(string path,CancellationToken token=default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);Dispatcher.VerifyAccess();
-        if(exportCancellation is not null)return false;
+        if(Item is not {} item||exportCancellation is not null)return false;
         Pause();var own=exportCancellation=CancellationTokenSource.CreateLinkedTokenSource(token);ProcessingChanged?.Invoke(this,EventArgs.Empty);export.IsEnabled=false;cancel.IsEnabled=true;play.IsEnabled=false;time.IsEnabled=false;
         status.Text="Exporting exact ordinary-node animation…";
         try
         {
-            await Task.Run(()=>session.ExportFbxAsync(path,new(Overwrite:true,MediaPackaging:FbxMediaPackaging.Embedded),token:own.Token),own.Token);
+            await Task.Run(()=>item.ExportFbxAsync(path,new(Overwrite:true,MediaPackaging:FbxMediaPackaging.Embedded),token:own.Token),own.Token);
             status.Text="Animated geometry FBX saved. Source transforms preserved; full scene placement and textures not exported.";return true;
         }
         catch(OperationCanceledException){status.Text="Export cancelled; no partial FBX published.";return false;}

@@ -6,7 +6,7 @@ public partial class AudioWindow
 {
     private Task OpenMixedCinematicSequenceAsync(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,CancellationToken token)=>
         TrackLibraryTask(OpenMixedCinematicSequenceCoreAsync(cinematic,registry,compatibility,entry,token));
-    private async Task OpenMixedCinematicSequenceCoreAsync(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,CancellationToken token)
+    private async Task OpenMixedCinematicSequenceCoreAsync(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,CancellationToken token,bool scenePair=false)
     {
         var owner=session??throw new InvalidOperationException("Open a workspace first.");
         if(!IsWorkspaceValidated||currentView!="animation"||closingInProgress)throw new InvalidOperationException("Animation workspace unavailable.");
@@ -16,6 +16,17 @@ public partial class AudioWindow
         await using var catalog=new TextureCatalogSession(owner.Snapshot,entry.Revision,referenceProvider:refs);
         using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
         var models=new NativeModelSession(texture,budget);
+        if(scenePair)
+        {
+            using var pair=await Task.Run(()=>CinematicActorSceneSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
+            Verify();await EnsureViewportServiceAsync(token);Verify();
+            await using var preview=new ActorScenePreviewWindow(pair,viewportService!,token){Owner=this};
+            preview.ShowDialog();
+            token.ThrowIfCancellationRequested();
+            if(preview.LastFailure is {} reason)throw new InvalidOperationException(reason);
+            if(!preview.HasPublished)throw new OperationCanceledException(token);
+            return;
+        }
         using var mixed=await Task.Run(()=>CinematicMixedPreviewGroupSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
         Verify();await EnsureViewportServiceAsync(token);Verify();
         await using var window=new MixedCutscenePreviewWindow(mixed,viewportService!,token){Owner=this};

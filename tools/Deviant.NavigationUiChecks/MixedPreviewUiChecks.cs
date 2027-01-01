@@ -31,7 +31,9 @@ internal static class MixedPreviewUiChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatch));
         try
         {
-            var work=RunAsync();
+            // Retail fixture requires an explicit local index. Ordinary UI checks are archive-free.
+            var work=Environment.GetEnvironmentVariable("DEVIANT_TEST_MIXED_SCENE_INDEX") is {Length:>0} index
+                ?MixedSceneObjectChecks.RunAsync(index):RunAsync();
             _=work.ContinueWith(_=>dispatch.BeginInvoke(new Action(()=>pump.Continue=false)),TaskScheduler.Default);
             Dispatcher.PushFrame(pump);work.GetAwaiter().GetResult();return 0;
         }
@@ -461,11 +463,36 @@ internal static class MixedPreviewUiChecks
             window.EnableStoredView((frame,_)=>Task.FromResult((CinematicMixedStoredLayout)layoutCtor.Invoke(
                 [null,Matrix4x4.Identity,Matrix4x4.CreateTranslation(11,4,0),
                     new[]{frame.Items[0].PrimitiveTransforms["item"]},frame.TimelineSeconds,plan.Entry.Script])));
+            int attempts=0;
+            var loadingScene=Signal();
+            window.EnableSceneObjects(async token=>
+            {
+                if(++attempts==1)throw new InvalidDataException("Unqualified scene object.");
+                loadingScene.TrySetResult();
+                await Task.Delay(Timeout.Infinite,token);
+                throw new InvalidOperationException("Scene load escaped cancellation.");
+            });
             await window.InitializeAsync();
+            Check(attempts==0&&window.SceneObjectsView.Visibility==Visibility.Collapsed,"no scene lookup on isolated initialization");
             Check(plan.AbsoluteCandidate&&window.StoredView.IsChecked!=true&&window.StoredView.Content.ToString()!.Contains("absolute roots")&&
                 new CinematicAnimationLibraryView.CutsceneChoice(plan.Entry,1,1){MixedGroup=plan}.DisplayLabel.StartsWith("Absolute roots"),
                 "absolute roots are explicitly labeled and disabled by default");
             await SetMode(window,true);await window.SeekAsync(4);await window.SeekAsync(.75);
+            Check(attempts==0&&window.SceneObjectsView.Visibility==Visibility.Visible&&window.SceneObjectsView.IsChecked!=true,
+                "scene objects require separate opt-in");
+            window.SceneObjectsView.IsChecked=true;
+            while(window.PublicationBlank&&window.LastFailure==null)await Task.Delay(5,ct);
+            Check(attempts==1&&window.SceneObjectsView.IsChecked==false&&window.SceneDiagnostic=="Unqualified scene object."&&
+                !window.PublicationBlank&&window.PublishedStoredLayout?.TimelineSeconds==.75&&window.PublishedTimelineSeconds==.75&&
+                window.PublishedSceneObjects.Count==0&&window.StoredView.IsChecked==true,
+                "optional scene refusal preserves absolute actors and items");
+            window.SceneObjectsView.IsChecked=true;
+            await loadingScene.Task.WaitAsync(ct);
+            Check(window.PublicationBlank&&window.PublishedSceneObjects.Count==0,"pending scene has no half-published geometry");
+            window.SceneObjectsView.IsChecked=false;
+            while(window.PublicationBlank&&window.LastFailure==null)await Task.Delay(5,ct);
+            Check(window.PublishedStoredLayout?.TimelineSeconds==.75&&window.PublishedSceneObjects.Count==0&&
+                window.LastFailure==null&&attempts==2,"switching off cancels scene loading without failing the actor preview");
             var viewport=Views(window).Single(v=>v.Camera is OrthographicCamera);
             var models=(Model3DGroup)((ModelVisual3D)viewport.Children[1]).Content;
             Check(models.Children.Count==2&&models.Children[0].Transform.Value.OffsetX==11&&

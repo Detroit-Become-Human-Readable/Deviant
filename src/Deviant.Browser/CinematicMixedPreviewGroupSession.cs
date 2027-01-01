@@ -15,8 +15,11 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
     public RenderAssetSnapshot ActorModel{get;}
     public RenderAssetSnapshot? SecondActorModel=>placement.Second?.Model;
     public IReadOnlyList<GeometryAsset> ItemGeometries{get;}
-    private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler,PlacementSource placement)
-    {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;this.placement=placement;}
+    private readonly MovieCinematicBulkIndex index;
+    private readonly CinematicRegistryRoleIndex registry;
+    private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler,
+        PlacementSource placement,MovieCinematicBulkIndex index,CinematicRegistryRoleIndex registry)
+    {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;this.placement=placement;this.index=index;this.registry=registry;}
 
     public static async Task<CinematicMixedPreviewGroupSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
         CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,
@@ -172,7 +175,7 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
                     new CinematicRegistryRoleIndex.AddressPin(local.Address.ObjectGuid,new(entry.Script,local.Address.GuidOffset,8),null,extents[0]):
                     actorRow.RelativeRole?.NestedKey.Key is ulong guid?registry.FindMixedAddress(guid):null;
                 return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled,
-                    new(source,pin,actor,second,rigidSources,budget));
+                    new(source,pin,actor,second,rigidSources,budget),index,registry);
             }
             catch{sampled.Dispose();throw;}
         }

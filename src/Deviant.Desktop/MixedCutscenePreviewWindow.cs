@@ -76,7 +76,10 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         :this(source.Plan,source.ActorModel,source.ItemGeometry,source.SampleAt,source.EnsureCurrent,service,token){}
     public MixedCutscenePreviewWindow(CinematicMixedPreviewGroupSession source,AssetViewportService service,CancellationToken token=default)
         :this(source.Plan,source.ActorModel,source.ItemGeometries,source.SampleAt,source.EnsureCurrent,service,token,secondModel:source.SecondActorModel)
-    {if(!source.Plan.TimingOnly)EnableStoredView(source.GetStoredLayoutAsync);}
+    {
+        if(!source.Plan.TimingOnly)EnableStoredView(source.GetStoredLayoutAsync);
+        if(source.HasSceneObjectCandidates)EnableSceneObjects(source.OpenSceneObjectsAsync);
+    }
     // The existing actor tile supports the same detached load/upload overrides.
     public MixedCutscenePreviewWindow(CinematicMixedPreviewPlan plan,RenderAssetSnapshot actorModel,GeometryAsset itemGeometry,
         Func<double,CancellationToken,CinematicMixedPreviewFrame> sample,Action ensureCurrent,AssetViewportService? service,CancellationToken token=default,
@@ -147,17 +150,18 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                 TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)});
         if(plan.OmittedRoles.Count!=0)
         {
-            var coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing only the verified roles.",
+            coverage=new TextBlock{Text=$"{plan.CoverageLabel} · Showing only the verified roles.",
                 FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0)};
             head.Children.Add(coverage);
             string reasons="Omitted · "+string.Join(" · ",plan.OmittedRoles);
-            head.Children.Add(new TextBlock{Text=reasons,ToolTip=reasons,TextTrimming=TextTrimming.CharacterEllipsis});
+            omissions=new TextBlock{Text=reasons,ToolTip=reasons,TextTrimming=TextTrimming.CharacterEllipsis};
+            head.Children.Add(omissions);
         }
         memory=actorModel.MemoryBudget;viewportService=service;
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
         play=new Button{Content="Play",Width=80,HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false};
         var controls=new WrapPanel();
-        controls.Children.Add(play);controls.Children.Add(StoredView);foot.Children.Add(controls);
+        controls.Children.Add(play);controls.Children.Add(StoredView);controls.Children.Add(SceneObjectsView);foot.Children.Add(controls);
         slider=new Slider{Minimum=plan.Start,Maximum=plan.End,Value=plan.Start,IsEnabled=false,Margin=new Thickness(0,4,0,6)};
         System.Windows.Automation.AutomationProperties.SetName(slider,"Stored cutscene time (seconds)");foot.Children.Add(slider);
         status=new TextBlock{Text="Preparing exact source poses.",TextWrapping=TextWrapping.Wrap};foot.Children.Add(status);
@@ -287,6 +291,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         bool explicitRequest=request is {} requested&&requested.Elapsed==elapsed;
         double at=explicitRequest?request!.Value.Absolute:ToAbsolute(elapsed);
         explicitSeek=null;ct.ThrowIfCancellationRequested();
+        if(StoredView.IsChecked!=true||SceneObjectsView.IsChecked!=true)ReleaseSceneObjects();
         if(at==plan.End){displayedTime=at;Hide("End of the common interval. All source poses stop at this exclusive boundary.");status.Text=$"Stored time {at:0.###} s (end).";return;}
         // Normal playback can retain the last complete group and its timestamp while
         // preparing immutable data. An explicit seek still clears the visual receipt.
@@ -444,7 +449,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed||lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;Hide("Mixed preview unavailable.");status.Text=error.Message;
-        StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
+        SceneObjectsView.IsEnabled=StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
     }
     public ValueTask DisposeAsync()
     {
@@ -468,6 +473,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
                     retentionSuccesses,retentionAttempts,"frames");
                 diagnostic?.Complete();
             }
+            ReleaseSceneObjects();
             ReleaseStoredView();
             try
             {

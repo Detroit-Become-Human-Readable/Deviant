@@ -16,6 +16,10 @@ public partial class CinematicAnimationLibraryView
     {
         public bool ShowCameraTracks {get;init;}
         public CinematicMixedPreviewGroupPlan? MixedGroup {get;init;}
+        public CinematicActorScenePlan? ActorScene {get;init;}
+        private string PairLabel(CinematicActorScenePlan pair)=>
+            $"{ActorScenePreviewWindow.Role(pair.Actor,"Actor")} + {ActorScenePreviewWindow.Role(pair.SceneObject,"Object")} · "+
+            $"{pair.End-pair.Start:0.##} s · {Entry.DisplayName}"+(Versions>1?$" v{Version}":"")+CameraLabel;
         public string MixedLabel
         {
             get
@@ -30,7 +34,7 @@ public partial class CinematicAnimationLibraryView
             }
         }
         public string CameraLabel=>ShowCameraTracks&&Entry.CameraTracks is {ObservedActions:>0} c?$" | {c.ObservedActions:N0} camera {(c.ObservedActions==1?"action":"actions")}{(c.Complete?"":" (partial census)") }":"";
-        public string DisplayLabel=>MixedGroup is not null?MixedLabel+CameraLabel:$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
+        public string DisplayLabel=>ActorScene is {} pair?PairLabel(pair):MixedGroup is not null?MixedLabel+CameraLabel:$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"")+CameraLabel;
     }
     public sealed record CutsceneActionChoice(CinematicActionReference Action,int Occurrence)
     {
@@ -212,6 +216,8 @@ public partial class CinematicAnimationLibraryView
     private void ClearCutsceneCandidates()
     {
         CutscenePlacement?.Clear();
+        if(SceneObjectPreview is not null)SceneObjectPreview.Visibility=Visibility.Collapsed;
+        if(CutsceneModels is not null)CutsceneModels.Visibility=Visibility.Visible;
         cutsceneCandidateLease?.Dispose();cutsceneCandidateLease=null;cutsceneCandidates=[];
         if(CutsceneModels is null)return;bool old=updating;updating=true;
         try{CutsceneModels.ItemsSource=null;CutsceneModels.SelectedItem=null;CutsceneCandidateStatus.Text="Select a stored animation.";}
@@ -253,7 +259,7 @@ public partial class CinematicAnimationLibraryView
         try
         {
             ClearGlobalResults(true);ClearCutsceneResults(true);BrowseByCutscene.IsChecked=true;cutsceneModeActive=true;
-            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";ActorPreviewCandidates.IsChecked=false;PotentialCombinedAnimations.IsChecked=false;SequentialActorCandidates.IsChecked=false;MixedActorItemCandidates.IsChecked=false;StoredCameraTracks.IsChecked=false;AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
+            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";ActorPreviewCandidates.IsChecked=false;PotentialCombinedAnimations.IsChecked=false;SequentialActorCandidates.IsChecked=false;MixedActorItemCandidates.IsChecked=false;ActorSceneCandidates.IsChecked=false;StoredCameraTracks.IsChecked=false;AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
         }
         finally{updating=old;}
         UpdateBrowseHeadings();RefreshCutsceneList(entry);UpdateButtons();
@@ -295,9 +301,10 @@ public partial class CinematicAnimationLibraryView
         try
         {
             string term=CutsceneSearch.Text.Trim();bool cameraOnly=CameraOnly;
-            bool mixed=MixedActorItemCandidates.IsChecked==true;
-            bool sequential=!mixed&&SequentialActorCandidates.IsChecked==true;
-            bool wantsCombined=!mixed&&!sequential&&PotentialCombinedAnimations.IsChecked==true&&ActorPreviewCandidates.IsChecked!=true;
+            bool scenePairs=ActorSceneCandidates.IsChecked==true;
+            bool mixed=!scenePairs&&MixedActorItemCandidates.IsChecked==true;
+            bool sequential=!scenePairs&&!mixed&&SequentialActorCandidates.IsChecked==true;
+            bool wantsCombined=!scenePairs&&!mixed&&!sequential&&PotentialCombinedAnimations.IsChecked==true&&ActorPreviewCandidates.IsChecked!=true;
             if(combinedChecks is not null&&(!wantsCombined||!CurrentCombinedChecks(term)))ClearCombinedChecks();
             var mixedCached=mixedRankCache;
             if(mixedCached is not null&&(!mixed||!ReferenceEquals(mixedCached.Cinematic,index)||!ReferenceEquals(mixedCached.Registry,projectedRegistry)||
@@ -309,11 +316,16 @@ public partial class CinematicAnimationLibraryView
             using var scratch=memory.Reserve(cached is not null||mixedCached is not null?checked(4096L+all.Count*16L):checked(4096L+all.Count*160L+all.Sum(e=>8L*Math.Min(512,e.StoredName?.Length??0))),"cutscene search scratch");
             // Exact source identity stays on each entry; the cache holds only one budgeted query
             // result and its version-name ordering. A page turn never reruns the overlap sweep.
-            var alphabetic=cached?.Alphabetic??mixedCached?.Alphabetic??all.Where(e=>MatchesCutsceneFilter(e,term,cameraOnly,mixed)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+            var alphabetic=cached?.Alphabetic??mixedCached?.Alphabetic??all.Where(e=>
+                MatchesCutsceneFilter(e,term,cameraOnly,mixed)||scenePairs&&(!cameraOnly||e.CameraTracks is {ObservedActions:>0})&&
+                e.ExactIndexedAnimations.Count==2&&e.ExactIndexedAnimations.Any(a=>
+                    a.RoleName.Contains(term,StringComparison.OrdinalIgnoreCase)||a.StoredActionName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
             var sorted=alphabetic;
             CinematicSequenceDiscoveryResult? ranked=null;CinematicOverlapCensus.Result? combined=null;
             CinematicMixedPreviewCensus.Result? mixedResult=null;
-            if(mixed&&projectedRegistry is {} mixedRegistry&&projectedCompatibility is {} mixedCompatibility)
+            if(scenePairs&&projectedRegistry is {} sceneRegistry&&projectedCompatibility is {} sceneRigs)
+                sorted=alphabetic.Where(e=>CinematicActorScenePlan.TryPlan(e,sceneRegistry,sceneRigs)!=null).ToArray();
+            else if(mixed&&projectedRegistry is {} mixedRegistry&&projectedCompatibility is {} mixedCompatibility)
             {
                 mixedResult=mixedCached?.Result??CinematicMixedPreviewCensus.Scan(alphabetic,mixedRegistry,mixedCompatibility,memory,includeGroups:true);
                 sorted=mixedResult.Candidates.ToArray();
@@ -358,10 +370,11 @@ public partial class CinematicAnimationLibraryView
             else for(int i=0;i<sorted.Length;)
             {
                 int j=i+1;while(j<sorted.Length&&StringComparer.OrdinalIgnoreCase.Equals(sorted[i].DisplayName,sorted[j].DisplayName))j++;
-                for(int at=Math.Max(i,start);at<Math.Min(j,end);at++)page.Add(new(sorted[at],at-i+1,j-i){ShowCameraTracks=cameraOnly});
+                for(int at=Math.Max(i,start);at<Math.Min(j,end);at++)page.Add(new(sorted[at],at-i+1,j-i){ShowCameraTracks=cameraOnly,
+                    ActorScene=scenePairs?CinematicActorScenePlan.TryPlan(sorted[at],projectedRegistry!,projectedCompatibility!):null});
                 if(j>=end)break;i=j;
             }
-            long pageBytes=checked(4096L+page.Count*(combined is null&&mixedResult is null?512L:2048L));
+            long pageBytes=checked(4096L+page.Count*(!scenePairs&&combined is null&&mixedResult is null?512L:2048L));
             try{cutscenePageLease=memory.Reserve(pageBytes,"cutscene search page");}
             catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"&&combinedRankCache is not null){ClearCombinedRankCache();cutscenePageLease=memory.Reserve(pageBytes,"cutscene search page");}
             cutscenePage=page.ToArray();
@@ -379,7 +392,9 @@ public partial class CinematicAnimationLibraryView
             }
             bool old=updating;updating=true;try{CutsceneList.ItemsSource=cutscenePage;CutsceneList.SelectedItem=preferred is null?null:cutscenePage.SingleOrDefault(e=>ReferenceEquals(e.Entry,preferred));}finally{updating=old;}
             if(CutsceneList.SelectedItem is CutsceneChoice)RefreshCutsceneActions(true);
-            if(mixedResult is {} census)
+            if(scenePairs)CutsceneCount.Text=sorted.Length==0?"No matching actor and scene object pairs.":
+                $"{sorted.Length:N0} actor + scene object {(sorted.Length==1?"candidate":"candidates")}. Geometry and motion are checked on opening.";
+            else if(mixedResult is {} census)
                 CutsceneCount.Text=$"{sorted.Length:N0} actor + item {(sorted.Length==1?"candidate":"candidates")} from {census.Visited:N0}/{census.Matches:N0} matching retained lists checked. Up to two characters and three stored items. Source and motion are validated when opened."+
                     (!census.Complete?" Partial scan reached its work limit; narrow the cutscene, role or item search.":"");
             else if(sequential)CutsceneCount.Text=sorted.Length==0?"No single actor sequences match the retained timing and rig data."
@@ -439,10 +454,52 @@ public partial class CinematicAnimationLibraryView
         {
             cutsceneCandidateLease=memory.Reserve(checked(4096L+result.Count*512L),"cutscene exact model choices");cutsceneCandidates=result.ToArray();
             bool old=updating;updating=true;try{CutsceneModels.ItemsSource=cutsceneCandidates;CutsceneModels.SelectedItem=null;}finally{updating=old;}
-            CutsceneCandidateStatus.Text=result.Count==0?(compatibility.ForAction(a,registry)?.ExternalReferenceBlockedReason(a)??"No matching model was found. The animation preview is unavailable."):$"{result.Count:N0} {(result.Count==1?"model":"models")} available. Choose one to preview or export.";
+            bool sceneObject=EnvironmentRolePreview.CanInspect(a,registry);
+            SceneObjectPreview.Visibility=sceneObject?Visibility.Visible:Visibility.Collapsed;
+            CutsceneModels.Visibility=sceneObject&&result.Count==0?Visibility.Collapsed:Visibility.Visible;
+            CutsceneCandidateStatus.Text=result.Count>0?$"{result.Count:N0} {(result.Count==1?"model":"models")} available. Choose one to preview or export.":
+                sceneObject?"This role points into a scene. Check the object and its motion for isolated playback.":
+                compatibility.ForAction(a,registry)?.ExternalReferenceBlockedReason(a)??"No matching model was found. The animation preview is unavailable.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneCandidates();CutsceneCandidateStatus.Text="Associated choices exceed spare memory.";}
         UpdateButtons();
+    }
+    private async void SceneObjectPreview_Click(object sender,RoutedEventArgs args)
+    {
+        if(operation!=null||!IsCutsceneFirst||!CurrentCutsceneSources()||research?.LibrarySnapshot is not {} source||
+            projectedCinematic is not {} index||projectedRegistry is not {} registry||budget is not {} memory||
+            CutsceneList.SelectedItem is not CutsceneChoice list||Animations.SelectedItem is not CutsceneActionChoice row||
+            !cutscenePage.Any(e=>ReferenceEquals(e,list))||!cutsceneActionPage.Any(e=>ReferenceEquals(e,row))||
+            !list.Entry.ExactIndexedAnimations.Any(a=>ReferenceEquals(a,row.Action))||!EnvironmentRolePreview.CanInspect(row.Action,registry))return;
+        var current=generation;
+        bool Active()=>current==generation&&IsLoaded&&CurrentCutsceneSources()&&ReferenceEquals(research?.LibrarySnapshot,source)&&
+            ReferenceEquals(CutsceneList.SelectedItem,list)&&ReferenceEquals(Animations.SelectedItem,row);
+        using var own=new CancellationTokenSource();
+        operation=own;UpdateButtons();LibraryStatus.Text="Checking the scene object and its animation tracks…";
+        try
+        {
+            using var preview=await Task.Run(()=>EnvironmentRolePreview.OpenAsync(source,index,registry,row.Action,memory,own.Token),own.Token);
+            own.Token.ThrowIfCancellationRequested();
+            if(!Active())return;
+            index.EnsureCurrent(source);registry.EnsureCurrent(source);
+            using var window=new RigidItemPreviewWindow(preview){Owner=Window.GetWindow(this)};
+            window.ShowDialog();
+            if(Active())LibraryStatus.Text="Scene object preview closed.";
+        }
+        catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Scene object preview cancelled or timed out.";}
+        catch(Exception error)
+        {
+            if(!Active())return;
+            LibraryStatus.Text="Scene object preview unavailable.";
+            CutsceneCandidateStatus.Text=error switch
+            {
+                ArchiveException {Code:"AssetMemoryLimit"}=>"Insufficient free memory for this scene object.",
+                ArchiveException {Code:"SourceChanged"}=>"The archive changed. Reopen it to check this scene object.",
+                System.IO.InvalidDataException=>error.Message,
+                _=>"The scene object or its animation could not be verified."
+            };
+        }
+        finally{if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
     private ModelChoice? SelectedLibraryModel()=>IsCutsceneFirst?(CutsceneModels.SelectedItem as CutsceneModelChoice)?.Model:Models.SelectedItem as ModelChoice;
     private ClipChoice? SelectedCutsceneClip(ModelChoice model)
@@ -467,7 +524,7 @@ public partial class CinematicAnimationLibraryView
         try
         {
             if(sender is CheckBox {IsChecked:true})
-                foreach(var filter in new[]{ActorPreviewCandidates,PotentialCombinedAnimations,SequentialActorCandidates,MixedActorItemCandidates})
+                foreach(var filter in new[]{ActorPreviewCandidates,PotentialCombinedAnimations,SequentialActorCandidates,MixedActorItemCandidates,ActorSceneCandidates})
                     if(!ReferenceEquals(sender,filter))filter.IsChecked=false;
         }
         finally{updating=old;}

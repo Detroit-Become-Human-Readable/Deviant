@@ -12,7 +12,7 @@ using Deviant.Formats.Scenes;
 namespace Deviant.Browser;
 
 /// <summary>Isolated source-space rigid object animation. No scene RelativeTo transform, live performer or synthetic skeleton.</summary>
-public sealed partial class NativeRigidItemAnimationSession : IDisposable
+public sealed partial class NativeRigidItemAnimationSession : IRigidPreviewSource
 {
     private readonly ArchiveSnapshot source;
     private readonly CinematicActionReference action;
@@ -321,12 +321,17 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
     // scanning, substitute action, role composition or permission to bypass index membership.
     internal static AuthoredCinematicSegmentSpec? ReadVerifiedSegmentSpec(CinematicActionReference action,byte[] bytes,CancellationToken token)
     {
+        var decoded=ReadVerifiedAction(action,bytes,token);
+        return action.AuxiliaryGraph is null?AuthoredCinematicSegmentSpec.FromAction(decoded):null;
+    }
+    internal static MovieTimelineAction ReadVerifiedAction(CinematicActionReference action,byte[] bytes,CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(MovieTimelineReader.ScriptResourceType,bytes,action.ActionStart,token);
         if(decoded.EndOffset!=action.ActionEnd||Hash(decoded.EncodedAction.Span)!=action.ActionSha256||
            decoded.AnimationReference!=action.RawClip||decoded.StoredAliasKeys!=action.Keys)
             throw new InvalidDataException("Exact rigid cinematic action proof changed.");
-        return action.AuxiliaryGraph is null?AuthoredCinematicSegmentSpec.FromAction(decoded):null;
+        return decoded;
     }
     private static async Task ValidateRowAsync(ArchiveSnapshot source,ArchiveResourceResolver resolver,ResourceIdentity identity,
         string hash,int limit,AssetMemoryBudget budget,CancellationToken token,Action<byte[]>? inspect=null)

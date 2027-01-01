@@ -76,6 +76,7 @@ public partial class FlowchartView
     private void ShowEventInspector()
     {
         if(MessageOptions.Visibility==Visibility.Visible)ResetMessages();
+        if(HandlerOptions.Visibility==Visibility.Visible){RetireHandlers();EvidenceList.ItemsSource=null;ClearEvidenceDetails();}
         RetireRelated();
         EvidencePanel.Visibility=Visibility.Collapsed;
         EventInspector.Visibility=Visibility.Visible;
@@ -95,6 +96,7 @@ public partial class FlowchartView
         evidenceCancellation=null;
         request?.Cancel();
         RetireMessages();
+        RetireHandlers();
         chartMessages=null;
         RetireRelated();
         evidenceResult?.Dispose();
@@ -132,7 +134,7 @@ public partial class FlowchartView
         EvidenceScroll.ScrollToTop();
         if(evidenceResult!=null)
         {
-            if(CheckEvidenceSource()){if(EvidenceFilter.SelectedItem==MessageFilter)FilterEvidence();RefreshRelatedAction();EvidenceSearch.Focus();}
+            if(CheckEvidenceSource()){if(EvidenceFilter.SelectedItem==MessageFilter||EvidenceFilter.SelectedItem==HandlerFilter)FilterEvidence();RefreshRelatedAction();EvidenceSearch.Focus();}
             return;
         }
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
@@ -260,6 +262,8 @@ public partial class FlowchartView
     private void FilterEvidence()
     {
         if(EvidenceFilter.SelectedIndex<0||chartMessages==null)return;
+        if(EvidenceFilter.SelectedItem==HandlerFilter){RetireMessages();FilterHandlers();return;}
+        RetireHandlers();
         if(EvidenceFilter.SelectedItem==MessageFilter){FilterMessages(chartMessages);return;}
         RetireMessages();
         bool reads=EvidenceFilter.SelectedItem==ExternalReadFilter;
@@ -294,6 +298,7 @@ public partial class FlowchartView
     private void EvidenceSelected(object sender,SelectionChangedEventArgs args)
     {
         ClearEvidenceDetails();
+        if(EvidenceFilter.SelectedItem==HandlerFilter){CancelHandlerRequest();ShowHandler();return;}
         if(EvidenceList.SelectedItem is MessageRow message){ShowMessage(message);return;}
         if(EvidenceList.SelectedItem is ExternalRead read)
         {

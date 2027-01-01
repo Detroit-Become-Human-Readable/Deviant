@@ -60,6 +60,23 @@ public static partial class MovieAddressEvidenceReader
     {
         if (external.Count is < 1 or > MaximumActions || items.Count is < 1 or > MaximumActions)
             throw new InvalidDataException("Invalid external reference scope.");
+        VerifyReferences(script, row, identity, revision, source, external, items, token);
+    }
+
+    /// <summary>Check unique direct registry aliases without requiring a local fallback item.</summary>
+    public static void VerifyExternalAliases(byte[] script, ResourceRecord row, ResourceIdentity identity,
+        SourceRevision revision, SourceExtent source, IReadOnlyList<MovieAliasEntry> external,
+        CancellationToken token = default)
+    {
+        if (external.Count is < 1 or > MaximumActions || external.Select(a => a.Key).Distinct().Count() != external.Count)
+            throw new InvalidDataException("Invalid direct alias scope.");
+        VerifyReferences(script, row, identity, revision, source, external, [], token);
+    }
+
+    private static void VerifyReferences(byte[] script, ResourceRecord row, ResourceIdentity identity,
+        SourceRevision revision, SourceExtent source, IReadOnlyList<MovieAliasEntry> external,
+        IReadOnlyList<MovieStoredObjectTarget> items, CancellationToken token)
+    {
         var resolver = OpenScript(script, row, identity, revision, source, token).Objects;
         try
         {

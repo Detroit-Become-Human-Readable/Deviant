@@ -62,6 +62,43 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
     internal sealed record AddressPin(ulong Guid,DecodedExtent Declaration,ResourceIdentity? Collection,SourceExtent Source);
     private readonly Dictionary<ulong,AddressPin> mixedAddresses=new();
     private AssetMemoryBudget.Reservation? addressMemory;
+    private readonly Dictionary<ulong,CinematicAuthoredDeclaration> sceneAddresses=new();
+    private AssetMemoryBudget.Reservation? sceneAddressMemory;
+    internal CinematicAuthoredDeclaration? SceneAddress(ulong guid)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        return sceneAddresses.GetValueOrDefault(guid);
+    }
+
+    // Only the full, current registry graph can establish a unique external scene address.
+    // Retain compact locators after item admission. Never search archive groups on a frame.
+    private void RetainSceneAddresses(MovieCinematicBulkIndex cinematic,SceneGameObjectRegistryIndex registry,
+        AssetMemoryBudget budget,CancellationToken token)
+    {
+        const int maximum=512;
+        foreach(var row in cinematic.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if(sceneAddresses.Count>=maximum)return;
+            if(row.RelativeRole is not {NestedKey:{Status:MovieAliasNestedKeyStatus.Unique,Key:>0}} alias||
+                alias.Key!=row.Keys.Secondary||sceneAddresses.ContainsKey(alias.NestedKey.Key.Value)||
+                !EnvironmentRolePreview.CanInspect(row,this))continue;
+            var result=registry.ResolveStoredAlias(alias,Revision);
+            if(result is not {Status:GameObjectRegistryStatus.Unique,Group:{Complete:true} group,Collection:{} collection,
+                    Membership:{} membership,Declaration:{Catalog:null,CharacterCatalog:null,ChildPath:null,
+                    AuthoredPathStatus:GameObjectAuthoredPathStatus.Absent} target}||
+                target.Guid!=alias.NestedKey.Key||target.GroupIdentity!=group.Identity||target.GuidExtent.Container!=group.Identity||
+                group.Revision!=Revision||collection.Revision!=Revision||membership.Extent.Container!=collection.Identity||
+                membership.Type!=19000||membership.Id!=group.NativeId)continue;
+            if(sceneAddressMemory==null)
+            {
+                try{sceneAddressMemory=budget.Reserve(4096L+maximum*1024L,"optional scene address locators");}
+                catch(ArchiveException error)when(error.Code=="AssetMemoryLimit"){return;}
+            }
+            sceneAddresses.Add(target.Guid,new(target.Guid,group.Identity,group.NativeId,group.Source,target.GuidExtent,
+                collection.Identity,collection.NativeId,collection.Source,membership.Extent,result.UsedNegativeMarkerCoverage));
+        }
+    }
     internal AddressPin? FindMixedAddress(ulong guid)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
@@ -172,8 +209,13 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
             }
             token.ThrowIfCancellationRequested();registry.EnsureCurrent(source);cinematic.EnsureCurrent(source);
             var index=new CinematicRegistryRoleIndex(source,dep,packages,results,registry.SourceBytesRead,physical,retained,authored);
-            try{index.RetainMixedAddresses(cinematic,registry,budget,token);index.EnsureCurrent(source);return index;}
-            catch{index.addressMemory?.Dispose();throw;}
+            try
+            {
+                index.RetainMixedAddresses(cinematic,registry,budget,token);
+                index.RetainSceneAddresses(cinematic,registry,budget,token);
+                index.EnsureCurrent(source);return index;
+            }
+            catch{index.sceneAddressMemory?.Dispose();index.addressMemory?.Dispose();throw;}
         }
         catch{authored.Dispose();retained.Dispose();throw;}
         async Task<CinematicCharacterCatalogMetadata> ReadModelAsync(uint id)
@@ -223,6 +265,6 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
             p.Capture(source.IndexPath)!=source.IndexStamp||p.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=dependencyStamp||
             source.Volumes.Where(v=>packages.Contains(v.Package)).Any(v=>p.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Cinematic registry role source changed.");
     }
-    public void Dispose(){if(disposed)return;disposed=true;addressMemory?.Dispose();mixedAddresses.Clear();authored.Dispose();retained.Dispose();byRole.Clear();}
+    public void Dispose(){if(disposed)return;disposed=true;sceneAddressMemory?.Dispose();sceneAddresses.Clear();addressMemory?.Dispose();mixedAddresses.Clear();authored.Dispose();retained.Dispose();byRole.Clear();}
     private static uint Word(ReadOnlySpan<byte> data,int offset)=>BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);
 }
