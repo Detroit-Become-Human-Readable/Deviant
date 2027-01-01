@@ -227,7 +227,7 @@ internal sealed class MixedPreviewFrameSampler : IDisposable
                 foreach(string key in keys)
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!transforms.TryGetValue(key,out var matrix)||!Finite(matrix)||matrix.M14!=0||matrix.M24!=0||matrix.M34!=0||matrix.M44!=1)throw new InvalidDataException("Mixed rigid primitive transform unavailable, nonfinite or non-affine.");
+                    if(!transforms.TryGetValue(key,out var matrix)||!ValidItemMatrix(matrix))throw new InvalidDataException("Mixed rigid primitive transform unavailable, nonfinite or non-affine.");
                     exact.Add(key,matrix);
                 }
                 ensureCurrent();token.ThrowIfCancellationRequested();
@@ -248,6 +248,7 @@ internal sealed class MixedPreviewFrameSampler : IDisposable
             if(faults is not null)throw new AggregateException(faults);
         }
     }
+    internal static bool ValidItemMatrix(Matrix4x4 m)=>Finite(m)&&m.M14==0&&m.M24==0&&m.M34==0&&m.M44==1;
     private static bool Finite(Matrix4x4 m)=>
         float.IsFinite(m.M11)&&float.IsFinite(m.M12)&&float.IsFinite(m.M13)&&float.IsFinite(m.M14)&&
         float.IsFinite(m.M21)&&float.IsFinite(m.M22)&&float.IsFinite(m.M23)&&float.IsFinite(m.M24)&&

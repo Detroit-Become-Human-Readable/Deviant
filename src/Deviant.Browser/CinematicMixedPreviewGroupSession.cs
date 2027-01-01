@@ -1,0 +1,254 @@
+using System.Collections.ObjectModel;
+using System.Numerics;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Formats.Narrative;
+
+namespace Deviant.Browser;
+
+/// <summary>One isolated character with one to three independently declared rigid items.
+/// All selected sources must qualify together. No attachment or shared world placement is inferred.</summary>
+public sealed class CinematicMixedPreviewGroupSession : IDisposable
+{
+    private readonly MixedGroupFrameSampler sampler;
+    public CinematicMixedPreviewGroupPlan Plan=>sampler.Plan;
+    public RenderAssetSnapshot ActorModel{get;}
+    public IReadOnlyList<GeometryAsset> ItemGeometries{get;}
+    private CinematicMixedPreviewGroupSession(RenderAssetSnapshot actorModel,IReadOnlyList<GeometryAsset> geometries,MixedGroupFrameSampler sampler)
+    {ActorModel=actorModel;ItemGeometries=geometries;this.sampler=sampler;}
+
+    public static async Task<CinematicMixedPreviewGroupSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
+        CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry,
+        ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+        if(entry.Revision!=revision||index.Revision!=revision||!index.Cutscenes.Any(e=>ReferenceEquals(e,entry))||
+            !ReferenceEquals(provider.SharedMemoryBudget,budget)||!ReferenceEquals(models.MemoryBudget,budget)||
+            provider.Revision!=revision||models.Revision!=revision||
+            CinematicMixedPreviewPlanner.TryPlanGroup(entry,registry,compatibility,token) is not {} plan)
+            throw new InvalidDataException("No exact mixed character and complete stored item group interval is retained.");
+        index.EnsureCurrent(source);registry.EnsureCurrent(source);
+        var actorRow=plan.Actor.ExactRow!;
+        if(!index.Rows.Any(r=>ReferenceEquals(r,actorRow))||
+            plan.Items.Any(i=>!index.Rows.Any(r=>ReferenceEquals(r,i.Item.ExactRow))||
+                !i.Item.ExactRow!.StoredItems.Any(link=>ReferenceEquals(link,i.ItemLink))))
+            throw new InvalidDataException("Mixed group source membership changed.");
+        using var loading=ArchiveSourceSession.Acquire(source,budget.Reserve);
+        var script=Row(entry.Script,4288,MovieTimelineReader.MaximumBulkInputBytes);
+        var extents=new List<SourceExtent>{Extent(script,entry.ScriptSha256)};
+        foreach(var selected in plan.Items)
+        {
+            token.ThrowIfCancellationRequested();
+            var item=selected.ItemLink;var itemRow=selected.Item.ExactRow!;
+            var catalog=Row(item.Model.Catalog,3,9260,item.Target.CatalogId);
+            var clip=Row(itemRow.Clip!,2033,8*1024*1024,itemRow.RawClip.Id);
+            _=Row(item.Model.Container!,29,long.MaxValue);
+            extents.Add(Extent(catalog,item.Model.CatalogSha256!));extents.Add(Extent(clip,item.Tracks.ClipSha256!));
+        }
+        // One exact stored script buffer. The existing pair proof verifies
+        // every retained list action, and each selected role on the common
+        // group interval; no additional archive read or inferred clock.
+        var proofs=new List<CinematicMixedPreviewSession.MixedFreshProof>(plan.Items.Count);
+        using(var scratch=budget.Reserve(checked(script.StoredSize*4L+16L*1024*1024),"mixed group exact list clock proof"))
+        {
+            var raw=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,(int)script.StoredSize,token).ConfigureAwait(false);
+            foreach(var selected in plan.Items)
+            {
+                token.ThrowIfCancellationRequested();
+                var pair=new CinematicMixedPreviewPlan(entry,plan.Actor,plan.ActorBinding,selected.Item,selected.ItemLink,plan.Start,plan.End);
+                proofs.Add(CinematicMixedPreviewSession.RevalidateStoredList(pair,raw,token));
+            }
+        }
+        var actorRequest=AuthoredCinematicClipRequest.Create(source,index,registry,compatibility,actorRow,true,entry);
+        var owned=new List<IDisposable>();T Own<T>(T value) where T:IDisposable{owned.Add(value);return value;}
+        try
+        {
+            Own(budget.Reserve(checked(64L*1024*(1+plan.Items.Count)),"mixed group preview metadata"));
+            var verifier=Own(await new SourceExtentVerifier().AcquireAsync(source,extents.Distinct().ToArray(),token,32L*1024*1024).ConfigureAwait(false));
+            var actor=Own(await CinematicSequenceSession.OpenActorAsync(source,actorRequest,provider,models,budget,token).ConfigureAwait(false));
+            if(!ReferenceEquals(actor.Request.Action,actorRow)||actor.Clip.Descriptor.Identity!=actorRow.Clip||
+                proofs.Any(p=>actor.Segment.TimelineStart!=p.Actor.Clock.StartSeconds||actor.Segment.TimelineEnd!=p.Actor.Clock.EndSeconds))
+                throw new InvalidDataException("Mixed group exact actor source or bound clock changed.");
+            int count=plan.Items.Count;
+            var rigidSources=new NativeRigidItemAnimationSession[count];
+            var itemSegments=new AuthoredCinematicSegment[count];var keys=new string[count][];var nodes=new int[count];
+            var itemSamplers=new Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>[count];
+            for(int i=0;i<count;i++)
+            {
+                token.ThrowIfCancellationRequested();var selected=plan.Items[i];var itemRow=selected.Item.ExactRow!;
+                var rigid=Own(await NativeRigidItemAnimationSession.OpenAsync(source,index,itemRow,selected.ItemLink,budget,token,previewStoredSegment:true).ConfigureAwait(false));
+                if(rigid.Clip!=itemRow.Clip||rigid.Catalog!=selected.ItemLink.Model.Catalog||rigid.Revision!=revision||
+                    rigid.PreviewSegment is not {} segment||segment.TimelineStart!=proofs[i].Item.Clock.StartSeconds||
+                    segment.TimelineEnd!=proofs[i].Item.Clock.EndSeconds)
+                    throw new InvalidDataException("Mixed group exact rigid source or bound clock changed.");
+                rigidSources[i]=rigid;itemSegments[i]=segment;
+                var primitiveKeys=rigid.Geometry.Primitives.Select(p=>p.Key).ToArray();
+                keys[i]=primitiveKeys;nodes[i]=rigid.NodeIdentities.Count;
+                itemSamplers[i]=(seconds,ct)=>{
+                    var hierarchy=rigid.WorldPose(seconds,ct);
+                    var transforms=new Dictionary<string,Matrix4x4>(StringComparer.Ordinal);
+                    foreach(string key in primitiveKeys){ct.ThrowIfCancellationRequested();transforms.Add(key,rigid.PrimitiveWorld(key,hierarchy));}
+                    return transforms;
+                };
+            }
+            void EnsureCurrent()
+            {
+                verifier.EnsureUnchanged();actor.Request.EnsureCurrent(source);actor.Clip.EnsureUnchanged();
+                foreach(var rigid in rigidSources)rigid.EnsureUnchanged();
+            }
+            var sampled=new MixedGroupFrameSampler(plan,actor.Segment,itemSegments,keys,nodes,budget,
+                EnsureCurrent,(seconds,ct)=>actor.Clip.CreateIsolatedFrame(seconds,ct,inPlace:true),itemSamplers,owned.ToArray());
+            owned.Clear();
+            try
+            {
+                // All selected actors/items must really coexist at all three
+                // proof samples before any renderer is allowed to open them.
+                using(var first=sampled.SampleAt(plan.Start,token)){}
+                using(var mid=sampled.SampleAt(plan.Start+(plan.End-plan.Start)*.5,token)){}
+                using(var last=sampled.SampleAt(Math.BitDecrement(plan.End),token)){}
+                token.ThrowIfCancellationRequested();
+                return new(actor.Model,Array.AsReadOnly(rigidSources.Select(r=>r.Geometry).ToArray()),sampled);
+            }
+            catch{sampled.Dispose();throw;}
+        }
+        finally{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();}
+
+        ResourceRecord Row(ResourceIdentity id,uint type,long maximum,uint? nativeId=null)
+        {
+            if(id.IndexContentId!=revision.IndexContentId||id.MemberPath is not null||source.FindRecord(id.Ordinal) is not {Validity:ResourceValidity.Valid} row||
+                row.Type!=type||row.StoredSize<=0||row.StoredSize>maximum||nativeId is uint wanted&&wanted!=row.Id||
+                source.Records.Count(r=>r.Type==type&&r.Id==row.Id)!=1)throw new InvalidDataException("Mixed group source row unavailable or ambiguous.");
+            return row;
+        }
+        static SourceExtent Extent(ResourceRecord row,string hash)=>new(row.VolumeName,row.Offset,row.StoredSize,hash);
+    }
+
+    public CinematicMixedPreviewGroupFrame SampleAt(double timelineSeconds,CancellationToken token=default)=>sampler.SampleAt(timelineSeconds,token);
+    public void EnsureCurrent()=>sampler.EnsureCurrent();
+    public void Dispose()=>sampler.Dispose();
+}
+
+/// <summary>One independently sampled stored rigid item's root-local geometry transforms.</summary>
+public sealed record CinematicMixedItemFrame(CinematicMixedItemPlan Plan,float SourceSeconds,
+    IReadOnlyDictionary<string,Matrix4x4> PrimitiveTransforms)
+{
+    public ResourceIdentity Clip=>Plan.Item.ExactRow!.Clip!;
+}
+
+/// <summary>One atomically admitted actor and complete ordered item set; caller owns the frame.</summary>
+public sealed class CinematicMixedPreviewGroupFrame : IDisposable
+{
+    private ModelAnimationFrame? actor;
+    private IReadOnlyList<CinematicMixedItemFrame>? items;
+    private IDisposable? reservation;
+    public CinematicMixedPreviewGroupPlan Plan{get;}
+    public double TimelineSeconds{get;}
+    public float ActorSourceSeconds{get;}
+    public ResourceIdentity ActorClip=>Plan.Actor.ExactRow!.Clip!;
+    public ModelAnimationFrame ActorPose=>actor??throw new ObjectDisposedException(nameof(CinematicMixedPreviewGroupFrame));
+    public IReadOnlyList<CinematicMixedItemFrame> Items=>items??throw new ObjectDisposedException(nameof(CinematicMixedPreviewGroupFrame));
+    internal CinematicMixedPreviewGroupFrame(CinematicMixedPreviewGroupPlan plan,double timeline,float actorSeconds,
+        ModelAnimationFrame actor,IReadOnlyList<CinematicMixedItemFrame> items,IDisposable reservation)
+    {Plan=plan;TimelineSeconds=timeline;ActorSourceSeconds=actorSeconds;this.actor=actor;this.items=items;this.reservation=reservation;}
+    public void Dispose(){items=null;try{Interlocked.Exchange(ref actor,null)?.Dispose();}finally{Interlocked.Exchange(ref reservation,null)?.Dispose();}}
+}
+
+internal sealed class MixedGroupFrameSampler : IDisposable
+{
+    private readonly CinematicMixedPreviewGroupPlan plan;
+    internal CinematicMixedPreviewGroupPlan Plan=>plan;
+    private readonly AuthoredCinematicSegment actorSegment;
+    private readonly AuthoredCinematicSegment[] itemSegments;
+    private readonly string[][] keys;
+    private readonly AssetMemoryBudget budget;
+    private readonly long frameBytes;
+    private readonly Action ensureCurrent;
+    private readonly Func<float,CancellationToken,ModelAnimationFrame> actor;
+    private readonly Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>[] items;
+    private IDisposable[]? owned;
+    private readonly object sync=new();
+
+    internal MixedGroupFrameSampler(CinematicMixedPreviewGroupPlan plan,AuthoredCinematicSegment actorSegment,
+        AuthoredCinematicSegment[] itemSegments,string[][] keys,int[] nodes,AssetMemoryBudget budget,Action ensureCurrent,
+        Func<float,CancellationToken,ModelAnimationFrame> actor,
+        Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>[] items,IDisposable[] owned)
+    {
+        int count=plan.Items.Count;
+        if(count is <1 or >CinematicMixedPreviewPlanner.MaximumGroupItems||itemSegments.Length!=count||keys.Length!=count||
+            nodes.Length!=count||items.Length!=count||!double.IsFinite(plan.Start)||!double.IsFinite(plan.End)||plan.End<=plan.Start||
+            actorSegment.TimelineStart!=plan.Actor.Start||actorSegment.TimelineEnd!=plan.Actor.End||
+            plan.Start<actorSegment.TimelineStart||plan.End>actorSegment.TimelineEnd||
+            plan.Items.Select(i=>i.Item.RoleKey).Append(plan.Actor.RoleKey).Distinct().Count()!=count+1||
+            plan.Items.Select(i=>i.Item.ActionIndex).Append(plan.Actor.ActionIndex).Distinct().Count()!=count+1||
+            plan.Items.Select(i=>i.ItemLink.Target.ObjectGuid).Append(plan.ActorBinding.ObjectGuid).Distinct().Count()!=count+1)
+            throw new InvalidDataException("Mixed group source frame admission has invalid clocks or role scope.");
+        long bytes=4096;
+        for(int i=0;i<count;i++)
+        {
+            if(itemSegments[i].TimelineStart!=plan.Items[i].Item.Start||itemSegments[i].TimelineEnd!=plan.Items[i].Item.End||
+                plan.Start<itemSegments[i].TimelineStart||plan.End>itemSegments[i].TimelineEnd||nodes[i] is <2 or >4096||
+                keys[i].Length is <1 or >8192||keys[i].Any(string.IsNullOrWhiteSpace)||
+                keys[i].Distinct(StringComparer.Ordinal).Count()!=keys[i].Length)
+                throw new InvalidDataException("Mixed group item has invalid clock or rigid geometry scope.");
+            bytes=checked(bytes+4096L+keys[i].Length*256L+nodes[i]*64L);
+        }
+        this.plan=plan with{Items=Array.AsReadOnly(plan.Items.ToArray())};this.actorSegment=actorSegment;
+        this.itemSegments=itemSegments.ToArray();this.keys=keys.Select(k=>k.ToArray()).ToArray();
+        this.budget=budget;frameBytes=bytes;this.ensureCurrent=ensureCurrent;this.actor=actor;
+        this.items=items.ToArray();this.owned=owned.ToArray();
+    }
+
+    internal CinematicMixedPreviewGroupFrame SampleAt(double timeline,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock(sync)
+        {
+            ObjectDisposedException.ThrowIf(owned is null,this);token.ThrowIfCancellationRequested();
+            if(!plan.Contains(timeline))throw new ArgumentOutOfRangeException(nameof(timeline));
+            ensureCurrent();
+            float actorSeconds=actorSegment.SourceSeconds(timeline-actorSegment.TimelineStart);
+            ModelAnimationFrame? pose=null;
+            IDisposable? reservation=budget.Reserve(frameBytes,"mixed group rigid frame transforms");
+            try
+            {
+                pose=actor(actorSeconds,token);token.ThrowIfCancellationRequested();
+                if(pose.Revision!=plan.Entry.Revision||pose.Primitives.Count==0)
+                    throw new InvalidDataException("Mixed group actor pose unavailable or foreign.");
+                var results=new CinematicMixedItemFrame[items.Length];
+                for(int i=0;i<items.Length;i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    float seconds=itemSegments[i].SourceSeconds(timeline-itemSegments[i].TimelineStart);
+                    var transforms=items[i](seconds,token);token.ThrowIfCancellationRequested();
+                    if(transforms.Count!=keys[i].Length)throw new InvalidDataException("Mixed group item primitive count changed.");
+                    var exact=new Dictionary<string,Matrix4x4>(StringComparer.Ordinal);
+                    foreach(string key in keys[i])
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(!transforms.TryGetValue(key,out var matrix)||!MixedPreviewFrameSampler.ValidItemMatrix(matrix))
+                            throw new InvalidDataException("Mixed group item primitive unavailable, nonfinite or non-affine.");
+                        exact.Add(key,matrix);
+                    }
+                    results[i]=new(plan.Items[i],seconds,new ReadOnlyDictionary<string,Matrix4x4>(exact));
+                }
+                ensureCurrent();token.ThrowIfCancellationRequested();
+                var frame=new CinematicMixedPreviewGroupFrame(plan,timeline,actorSeconds,pose,Array.AsReadOnly(results),reservation);
+                pose=null;reservation=null;return frame;
+            }
+            finally{try{pose?.Dispose();}finally{reservation?.Dispose();}}
+        }
+    }
+
+    internal void EnsureCurrent(){lock(sync){ObjectDisposedException.ThrowIf(owned is null,this);ensureCurrent();}}
+    public void Dispose()
+    {
+        lock(sync)
+        {
+            var prior=owned;if(prior is null)return;owned=null;
+            List<Exception>? faults=null;
+            for(int i=prior.Length-1;i>=0;i--)try{prior[i].Dispose();}catch(Exception error){(faults??=[]).Add(error);}
+            if(faults is not null)throw new AggregateException(faults);
+        }
+    }
+}

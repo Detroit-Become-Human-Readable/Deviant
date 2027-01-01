@@ -32,7 +32,7 @@ internal static class MixedCorpusChecks
         {
             Console.WriteLine($"CORPUS lists={cinema.Cutscenes.Count}, rows={cinema.Rows.Count}, scripts={cinema.VisitedScripts}/{cinema.Scope.Candidates.Count}, complete={cinema.CompleteCandidateScope}, optional={cinema.CutsceneCoverageDiagnostic??"none"}, bytes={admitted}");
             var rows=cinema.Cutscenes;
-            int listed=0,groupsInspected=0;var openedGroups=new HashSet<long>();
+            int listed=0,groupsInspected=0;var openedGroups=new HashSet<long>();var groupPositives=new List<CinematicCutsceneEntry>();
             foreach(var entry in rows)
             {
                 token.ThrowIfCancellationRequested();
@@ -107,6 +107,7 @@ internal static class MixedCorpusChecks
                 if(groupPlan is not null)
                 {
                     Count("ExactGroupPlan");
+                    groupPositives.Add(entry);
                     if(groupPlan.Items.Count>1)
                     {
                         Count("ExactMultiItemGroupPlan");
@@ -193,6 +194,72 @@ internal static class MixedCorpusChecks
             }
             Console.WriteLine($"ACTUAL MIXED opened={opened}/{Math.Min(3,positives.Count)}");
             if(opened==0)throw new InvalidDataException("No real mixed actor/item source pair qualified.");
+
+            int groupOpened=0;
+            var selectedGroups=groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:>1}).Take(4)
+                .Concat(groupPositives.Where(e=>CinematicMixedPreviewPlanner.TryPlanGroup(e,registry,compatibility,token) is {Items.Count:1}).Take(1)).ToArray();
+            foreach(var entry in selectedGroups)
+            {
+                long before=budget.UsedBytes;
+                using var bound=CancellationTokenSource.CreateLinkedTokenSource(token);bound.CancelAfter(TimeSpan.FromSeconds(45));var ct=bound.Token;
+                try
+                {
+                    await using var refs=new CatalogReferenceProvider(source,budget);
+                    await using var catalog=new TextureCatalogSession(source,entry.Revision,referenceProvider:refs);
+                    using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
+                    var models=new NativeModelSession(texture,budget);
+                    using var group=await CinematicMixedPreviewGroupSession.OpenAsync(source,cinema,registry,compatibility,entry,refs,models,budget,ct);
+                    var plan=group.Plan;
+                    using var first=group.SampleAt(plan.Start,ct);
+                    using var later=group.SampleAt(plan.Start+(plan.End-plan.Start)*.65,ct);
+                    using var predecessor=group.SampleAt(Math.BitDecrement(plan.End),ct);
+                    using var reverse=group.SampleAt(plan.Start,ct);
+                    if(!ReferenceEquals(first.Plan,plan)||first.TimelineSeconds!=plan.Start||predecessor.TimelineSeconds!=Math.BitDecrement(plan.End)||
+                        first.ActorClip!=plan.Actor.ExactRow!.Clip||first.ActorPose.Revision!=entry.Revision||
+                        first.Items.Count!=plan.Items.Count||later.Items.Count!=first.Items.Count||reverse.Items.Count!=first.Items.Count||
+                        group.ItemGeometries.Count!=first.Items.Count||first.ActorPose.Primitives.Count==0||
+                        first.ActorSourceSeconds!=reverse.ActorSourceSeconds)
+                        throw new InvalidDataException("Group frame source/clock receipt differs.");
+                    int vertices=0,changed=0;var propChanges=new List<string>();
+                    foreach(var (key,primitive) in first.ActorPose.Primitives)
+                    {
+                        var next=later.ActorPose.Primitives[key];var back=reverse.ActorPose.Primitives[key];
+                        if(!primitive.Positions.SequenceEqual(back.Positions)||primitive.Positions.Count!=next.Positions.Count)
+                            throw new InvalidDataException("Group reverse actor pose or extent changed.");
+                        foreach(var pair in primitive.Positions.Zip(next.Positions))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if(!float.IsFinite(pair.First.X)||!float.IsFinite(pair.First.Y)||!float.IsFinite(pair.First.Z)||
+                                !float.IsFinite(pair.Second.X)||!float.IsFinite(pair.Second.Y)||!float.IsFinite(pair.Second.Z))
+                                throw new InvalidDataException("Nonfinite group actor vertex.");
+                            vertices++;if(System.Numerics.Vector3.DistanceSquared(pair.First,pair.Second)>1e-10)changed++;
+                        }
+                    }
+                    for(int i=0;i<first.Items.Count;i++)
+                    {
+                        var a=first.Items[i];var b=later.Items[i];var c=reverse.Items[i];var last=predecessor.Items[i];
+                        var expected=plan.Items[i];
+                        if(a.Plan!=expected||b.Plan!=expected||c.Plan!=expected||last.Plan!=expected||
+                            a.Clip!=expected.Item.ExactRow!.Clip||!float.IsFinite(a.SourceSeconds)||!float.IsFinite(b.SourceSeconds)||!float.IsFinite(last.SourceSeconds)||
+                            a.SourceSeconds!=c.SourceSeconds||a.PrimitiveTransforms.Count!=group.ItemGeometries[i].Primitives.Count||
+                            a.PrimitiveTransforms.Count!=b.PrimitiveTransforms.Count||
+                            a.PrimitiveTransforms.Any(p=>p.Value!=c.PrimitiveTransforms[p.Key]))
+                            throw new InvalidDataException("Group item identity, extent or reverse pose changed.");
+                        int moved=a.PrimitiveTransforms.Count(p=>p.Value!=b.PrimitiveTransforms[p.Key]);
+                        propChanges.Add($"{expected.ItemLink.Target.StoredObjectLabel}:{moved}/{a.PrimitiveTransforms.Count}");
+                    }
+                    bool refused=false;try{using var invalid=group.SampleAt(plan.End,ct);}catch(ArgumentOutOfRangeException){refused=true;}
+                    if(!refused)throw new InvalidDataException("Group exclusive endpoint not refused.");
+                    Console.WriteLine($"ACTUAL GROUP {entry.Script.Ordinal}/{entry.ListStart} {entry.DisplayName} actor={plan.Actor.ExactRow.RoleName} items={plan.Items.Count} interval=[{plan.Start},{plan.End}) verticesChanged={changed}/{vertices} itemTransformsChanged={string.Join(",",propChanges)} reverseExact=True endRefused=True");
+                    groupOpened++;
+                }
+                catch(Exception e)when(e is InvalidDataException or IOException or InvalidOperationException or OperationCanceledException or ArchiveException)
+                {Console.WriteLine($"GROUP NOT QUALIFIED {entry.Script.Ordinal}/{entry.ListStart}: {e.GetType().Name}: {e.Message}");}
+                finally{if(budget.UsedBytes!=before)throw new InvalidDataException("Actual group session ledger leaked.");}
+            }
+            Console.WriteLine($"ACTUAL GROUP opened={groupOpened}/{selectedGroups.Length}");
+            if(selectedGroups.Length==0||groupOpened!=selectedGroups.Length)throw new InvalidDataException("Exact selected real group proof failed.");
+
         }
         foreach(var item in counts.OrderBy(x=>x.Key))Console.WriteLine($"{item.Key} = {item.Value}");
         Console.WriteLine($"Budget final {budget.UsedBytes}; peak {budget.PeakBytes}; admitted {admitted}; elapsed {watch.Elapsed.TotalSeconds:F2}s");

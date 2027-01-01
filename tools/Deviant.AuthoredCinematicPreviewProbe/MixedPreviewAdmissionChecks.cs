@@ -173,6 +173,88 @@ internal static class MixedPreviewAdmissionChecks
         Check(disposed==1&&budget.UsedBytes==0,"session source owners released once, zero ledger");
         try{using var invalid=Sample(plan.Start);throw new InvalidOperationException("disposed sampler admitted frame");}
         catch(ObjectDisposedException){Check(true,"disposed session refuses any new frame");}
+
+        // The same sampler contract used by the real group session. Each
+        // item has an independent stored clock and may reuse primitive keys.
+        var groupSamplerType=typeof(CinematicMixedPreviewSession).Assembly.GetType("Deviant.Browser.MixedGroupFrameSampler")!;
+        var groupCtor=groupSamplerType.GetConstructors(Private).Single();
+        var sampleGroup=groupSamplerType.GetMethod("SampleAt",Private)!;
+        var segCtor=typeof(AuthoredCinematicSegment).GetConstructors(Private).Single();
+        for(int count=1;count<=3;count++)
+        {
+            var itemPlans=Enumerable.Range(0,count).Select(i=>
+            {
+                ulong role=22UL+(ulong)i;
+                var link=plan.ItemLink with{Target=plan.ItemLink.Target with{AliasKey=role,ObjectGuid=202UL+(ulong)i}};
+                var clock=plan.Item with{ActionIndex=i+1,RoleKey=role,Start=plan.Item.Start!.Value-i*.375,
+                    ExactRow=plan.Item.ExactRow! with{Keys=new(role,0),Clip=Id(201+i),StoredItems=[link]}};
+                return new CinematicMixedItemPlan(clock,link);
+            }).ToArray();
+            var groupPlan=new CinematicMixedPreviewGroupPlan(plan.Entry,plan.Actor,plan.ActorBinding,itemPlans,plan.Start,plan.End);
+            var segments=itemPlans.Select(i=>(AuthoredCinematicSegment)segCtor.Invoke([i.Item.Start!.Value,i.Item.End!.Value,0f,1f,0f,4f,0d])).ToArray();
+            int sourceChecks=0,actorSamples=0,ownerReleases=0;var itemSamples=new int[count];
+            bool failLast=false,staleLate=false,badKey=false,badMatrix=false,nonAffineLast=false,foreign=false;
+            CancellationTokenSource? cancel=null;
+            var itemFunctions=Enumerable.Range(0,count).Select(i=>(Func<float,CancellationToken,IReadOnlyDictionary<string,Matrix4x4>>)((seconds,ct)=>{
+                ct.ThrowIfCancellationRequested();itemSamples[i]++;
+                if(i==count-1&&failLast)throw fault;
+                if(i==0)cancel?.Cancel();
+                return new Dictionary<string,Matrix4x4>{{i==count-1&&badKey?"foreign":"item",
+                    i==count-1&&badMatrix?Matrix4x4.Identity with{M41=float.NaN}:
+                    i==count-1&&nonAffineLast?Matrix4x4.Identity with{M14=.5f}:Matrix4x4.CreateTranslation(seconds,i,0)}};
+            })).ToArray();
+            Func<float,CancellationToken,ModelAnimationFrame> groupActor=(seconds,ct)=>{
+                ct.ThrowIfCancellationRequested();actorSamples++;
+                return (ModelAnimationFrame)frameCtor.Invoke([foreign?new SourceRevision("foreign","stamp"):Revision,
+                    new Dictionary<string,MeshPrimitive>{{"actor",part}},budget.Reserve(1024,"fixture group actor")]);
+            };
+            var groupOwners=new IDisposable[]{budget.Reserve(512,"fixture group owner"),new CountDispose(()=>ownerReleases++)};
+            using var groupSampler=(IDisposable)groupCtor.Invoke([groupPlan,actorSegment,segments,
+                Enumerable.Range(0,count).Select(_=>new[]{"item"}).ToArray(),Enumerable.Repeat(2,count).ToArray(),
+                budget,(Action)(()=>{sourceChecks++;if(staleLate&&sourceChecks==2)throw new ArchiveException("SourceChanged","fixture late stale");}),
+                groupActor,itemFunctions,groupOwners]);
+            CinematicMixedPreviewGroupFrame? Group(double seconds,CancellationToken ct=default)=>
+                (CinematicMixedPreviewGroupFrame?)Invoke(sampleGroup,groupSampler,seconds,ct);
+            long groupHeld=budget.UsedBytes;
+            using(var all=Group(groupPlan.Start))
+            {
+                Check(all is not null&&all.TimelineSeconds==groupPlan.Start&&all.ActorClip==plan.Actor.ExactRow!.Clip&&
+                    all.ActorPose.Revision==Revision&&all.Items.Count==count&&all.Items.Select(i=>i.Plan.Item.ActionIndex).SequenceEqual(Enumerable.Range(1,count)),
+                    $"group {count}: exact actor and every selected item published together");
+                Check(all!.Items.Select((i,j)=>i.Clip==itemPlans[j].Item.ExactRow!.Clip&&
+                    i.SourceSeconds==segments[j].SourceSeconds(groupPlan.Start-segments[j].TimelineStart)&&
+                    i.PrimitiveTransforms["item"]==Matrix4x4.CreateTranslation(i.SourceSeconds,j,0)).All(x=>x)&&
+                    sourceChecks==2&&actorSamples==1&&itemSamples.All(n=>n==1),$"group {count}: independent clocks, same primitive key and source checks");
+            }
+            Check(budget.UsedBytes==groupHeld,$"group {count}: whole frame memory released");
+            using(var last=Group(Math.BitDecrement(groupPlan.End)))Check(last!.TimelineSeconds==Math.BitDecrement(groupPlan.End),$"group {count}: exact terminal predecessor");
+            try{using var invalid=Group(groupPlan.End);throw new InvalidOperationException("group endpoint admitted");}
+            catch(ArgumentOutOfRangeException){Check(true,$"group {count}: exclusive endpoint publishes nothing");}
+            failLast=true;
+            try{using var invalid=Group(groupPlan.Start);throw new InvalidOperationException("last item error hidden");}
+            catch(InvalidDataException error)when(ReferenceEquals(error,fault)){Check(budget.UsedBytes==groupHeld,$"group {count}: last-item failure releases actor and prior items");}
+            failLast=false;sourceChecks=0;staleLate=true;
+            Check(Refuse(()=>Group(groupPlan.Start))&&budget.UsedBytes==groupHeld,$"group {count}: late stale source rejects complete prepared frame");staleLate=false;
+            badKey=true;Check(Refuse(()=>Group(groupPlan.Start)), $"group {count}: missing exact primitive refused");badKey=false;
+            badMatrix=true;Check(Refuse(()=>Group(groupPlan.Start)), $"group {count}: nonfinite matrix refused");badMatrix=false;
+            nonAffineLast=true;Check(Refuse(()=>Group(groupPlan.Start)), $"group {count}: non-affine matrix refused");nonAffineLast=false;
+            foreign=true;Check(Refuse(()=>Group(groupPlan.Start))&&budget.UsedBytes==groupHeld,$"group {count}: foreign actor refused without leak");foreign=false;
+            using(var ct=new CancellationTokenSource())
+            {
+                cancel=ct;var previousCalls=itemSamples.ToArray();
+                try{using var invalid=Group(groupPlan.Start,ct.Token);throw new InvalidOperationException("late cancellation ignored");}
+                catch(OperationCanceledException){Check(itemSamples.Skip(1).SequenceEqual(previousCalls.Skip(1))&&budget.UsedBytes==groupHeld,$"group {count}: mid-item cancellation stops remaining sources and frees memory");}
+                finally{cancel=null;}
+            }
+            var done=Group(groupPlan.Start)!;done.Dispose();done.Dispose();
+            try{_=done.Items;throw new InvalidOperationException("disposed group readable");}
+            catch(ObjectDisposedException){Check(true,$"group {count}: disposed group cannot expose items");}
+            groupSampler.Dispose();groupSampler.Dispose();
+            Check(ownerReleases==1&&budget.UsedBytes==0,$"group {count}: all retained owners released once");
+            try{using var invalid=Group(groupPlan.Start);throw new InvalidOperationException("disposed group sampler accepted frame");}
+            catch(ObjectDisposedException){Check(true,$"group {count}: disposed sampler refuses new frame");}
+        }
+
     }
     private sealed class CountDispose(Action done):IDisposable{public void Dispose()=>done();}
 }
