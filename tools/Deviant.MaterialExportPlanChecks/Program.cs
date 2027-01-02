@@ -10,6 +10,11 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--authored-glb", var authoredGlb])
+{
+    AuthoredMeshImportChecks.RunActual(authoredGlb);
+    return;
+}
 if (args is ["--pinned-overlay-origins", var pinnedOrigins])
 {
     await OverlayOriginDiscoveryChecks.InspectPinnedAsync(pinnedOrigins);
@@ -30,6 +35,8 @@ if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
     ProjectTextureStoreChecks.Reopen(fixtureDirectory, fingerprint);
     return;
 }
+
+AuthoredMeshImportChecks.Run();
 
 static void Require(bool ok, string message)
 {
