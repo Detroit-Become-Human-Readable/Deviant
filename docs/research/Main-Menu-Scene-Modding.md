@@ -109,3 +109,52 @@ The pinned SDK's `docs/script-model.md` identifies registrar `0x140490A10` as th
 The `object` and `parent` descriptors use the same native game-object type registration helper; the context uses the string registration path. Both creator registrations also attach a `Hidden` property. The other recovered creator registrar at `0x1404A4900` explicitly marks its methods deprecated in favor of this service. Separately, the `AddToSceneGraph`/`RemoveFromSceneGraph` descriptions at `0x1408EDD50`/`0x1408EDD6D` describe a **locator**, not a generic model or game-object spawn operation. Do not call those as a mesh-instantiation shortcut.
 
 This narrows the next live experiment to the existing engine-service creator and exact authored template/context, but the new instance return shape, ownership transfer, registration/activation requirements, menu template validity, and native model-loading contract still need independent evidence. No creator or destruction method has been invoked by Deviant; no new live attempt was made after the prior window approval timeout.
+### Native creation status versus script-instance lookup
+
+The exact registered creator pointers are thunks 0x14045D610 and
+0x14045D620, which jump to 0x140487860 and 0x140487A90. Both native
+implementations call common creator 0x140463A00. Each tests the temporary
+resolved object, sets a byte success status (0x1404879BC and 0x140487BA8),
+then releases the temporary handle; the first explicitly returns the
+zero-extended byte at 0x140487A6C. This is evidence of a boolean-style native
+status, **not a returned instance object**. The scripting marshaller still
+needs independent qualification. Do not pass the status value to a cleanup
+method.
+
+The embedded Luna prototype 12 writes its native game-object argument into a
+script instance table, records the native root controller, and indexes the
+table by context. Prototype 13 retrieves the context entry, while prototype
+21 exposes the (template UUID, context) lookup and returns nil when the
+template is absent. Prototype 15 removes the context's Lua entry and clears
+its native object association; it does not invoke native destruction.
+Prototype 1 generates or retrieves an object's context string through the
+engine's variable services. It is not a read-only allocation probe: when
+missing it may create/increment variables. Therefore no speculative use of
+this helper with active menu objects.
+
+All 855 stored type-63 SBCHK script collections (185,052,925 bytes) were
+read a second time with exact NUL-terminated controls. Observations:
+87,358 references to the template lookup across 855 collections; 9,128 to
+the template-instance factory across 855; 31,131 to the context helper
+across 692; 216 to GetObjectFromComInstance across 36. No exact
+Retrieve, RetrieveByName, GetDbTypeFromName, GetDbIdFromTypeAndName or
+CreateObjectInstance call strings were found in these collections.
+SceneStart positive control again yielded 472 references.
+These are exact stored strings, not an execution count.
+
+Pinned sample script collections 1307, 1308, 22042, 43577 and 137238
+independently confirm that the generated template factory receives a native
+game-object argument and context, while separate event callbacks look up
+the template UUID/context. In collection 22042, chunk offset 0x2B90, a game
+script at line 28 retrieves an existing component from a variable container,
+passes it to GAME_ENGINE_SERVICE.GetObjectFromComInstance, and stores the
+returned value as a game-object variable. This qualifies a native reverse
+lookup *for an already known component*, not a lookup of arbitrary model
+catalogs. The path from a new native creator invocation to the corresponding
+new component or Lua context remains to be established. The authored Broom
+label search has seven hits but no standalone model/character-catalog
+associations; it is not yet an eligible template merely because its mesh
+can be decoded.
+
+No runtime call, object creation, game modification or native model load was
+performed by this investigation.
