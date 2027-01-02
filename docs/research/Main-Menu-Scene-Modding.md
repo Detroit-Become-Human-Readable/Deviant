@@ -465,3 +465,37 @@ Both real WPF editor workflows passed in light/dark and
 reopen, zero reset, cancellation and preservation on invalid
 input. This is catalog-local detached behavior only. It does not
 establish a live newly loaded object in Chloe's menu.
+
+### Native loaded-object lookup versus archive fallback
+
+The exact-build verifier now also checks 44 native resource
+lookup anchors. One real dependency request path at 0x14058828F
+first calls 0x14053CE50, which resolves the class and looks up
+the complete resource ID in its loaded-object table. A hit
+returns without consulting the archive list. Only a miss
+calls 0x14053CEA0, passing no preferred archive. The fallback
+walks the manager list +0x178 from last to first and stops at
+the first typed ID match (per-archive lookup 0x140529E60).
+When supplied a nonnull archive record, it skips any other
+record instead. Its result includes the selected archive
+record at output +0x10. This establishes one ordinary lookup
+path, not a guarantee all callers use the same policy.
+
+Per-archive lookup rejects zero and signed-negative IDs before
+searching the complete type/ID in low-byte buckets. Full retail
+IDX/DEP census confirms all 373748 top-level IDs and 1002543
+dependency IDs are positive signed 32-bit, with largest ID
+528436 in the observed data. The class object table hashes
+the ID with its high bit cleared for bucket selection, but
+compares the full original ID at record +8 and walks the
+linked chain +0x18. One insertion helper at 0x140589670
+prepends a record without its own duplicate check; callers
+could still enforce uniqueness. No ownership, free-ID allocator,
+or safe overwrite of already-loaded objects is inferred.
+
+Therefore a detached preview with original retail keys cannot
+be registered as a safe test merely because its archive is later
+in the list. The already-loaded class objects may win, and
+archive-removal cleanup can resolve class-global IDs. Fresh
+collision-free identities and verified owned lifetime remain
+required before attempting a runtime custom asset.

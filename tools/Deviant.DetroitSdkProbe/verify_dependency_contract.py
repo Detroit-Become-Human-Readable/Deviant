@@ -205,6 +205,77 @@ def verify_archive_lifecycle(exe):
     print("Add registers before load, returns no success status, and removes by matching name; "
           "unload ownership/override behavior is not qualified.")
 
+def verify_resource_lookup(exe):
+    """Prove selected static lookup behavior; not a callable API."""
+    pe = pefile.PE(data=exe, fast_load=True)
+    base = pe.OPTIONAL_HEADER.ImageBase
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    ins = {}
+    for start, end in [(0x14053ce50, 0x14053ce93), (0x14053cea0, 0x14053d16b),
+                      (0x140529e60, 0x14052a034), (0x140589480, 0x1405895f4),
+                      (0x140589670, 0x14058970f), (0x14058828f, 0x14058830f)]:
+        ins.update((i.address,(i.mnemonic,i.op_str)) for i in
+                   md.disasm(pe.get_data(start-base,end-start),start))
+    anchors = {
+        # Resource request checks the registered class object before archive fallback.
+        0x140588293: ("call", "0x14053ce50"),
+        0x140588298: ("test", "rax, rax"),
+        0x14058829b: ("jne", "0x140588273"),
+        0x1405882b2: ("mov", "qword ptr [rsp + 0x20], 0"),
+        0x1405882bf: ("call", "0x14053cea0"),
+        0x1405882c9: ("test", "rdi, rdi"),
+        0x14053ce5c: ("call", "0x1405665b0"),
+        0x14053ce7c: ("call", "0x140589480"),
+        # The fallback checks each archive from last to first.
+        # A non-null supplied record restricts that search to that record.
+        0x14053cef6: ("test", "r8d, r8d"),
+        0x14053cef9: ("jle", "0x14053d15f"),
+        0x14053ceff: ("mov", "eax, dword ptr [rcx + 0x180]"),
+        0x14053cf07: ("sub", "eax, 1"),
+        0x14053cf1d: ("mov", "rbp, qword ptr [rsp + 0x80]"),
+        0x14053cf30: ("mov", "rax, qword ptr [r15 + 0x178]"),
+        0x14053cf37: ("mov", "r14, qword ptr [rax + rsi*8]"),
+        0x14053cf3b: ("cmp", "r14, rbp"),
+        0x14053cf40: ("test", "rbp, rbp"),
+        0x14053cf43: ("jne", "0x14053cf60"),
+        0x14053cf57: ("call", "0x140529e60"),
+        0x14053cf5e: ("jne", "0x14053cf6b"),
+        0x14053cf60: ("sub", "rsi, 1"),
+        0x14053cf64: ("jns", "0x14053cf30"),
+        0x14053d147: ("mov", "qword ptr [rbx + 0x10], r14"),
+        # Native per-archive lookup rejects non-positive signed IDs and
+        # compares full type/ID inside low-byte buckets.
+        0x140529e71: ("test", "r9d, r9d"),
+        0x140529e74: ("jg", "0x140529e7f"),
+        0x140529eb8: ("and", "ebx, 0x800000ff"),
+        0x140529ef5: ("cmp", "dword ptr [r11], r13d"),
+        0x140529f48: ("mov", "edx, dword ptr [rdi + rcx*4 + 0x400]"),
+        0x140529f4f: ("cmp", "edx, r10d"),
+        0x140529fcf: ("cmp", "dword ptr [rcx], r13d"),
+        0x140529fde: ("call", "0x14052c300"),
+        # Class-global table hash ignores high bit only for bucket
+        # selection; equality compares full ID and follows the chain.
+        0x1405894d9: ("lea", "rsi, [rcx + 0x1f8]"),
+        0x140589503: ("mov", "rdx, qword ptr [rdi + 0x200]"),
+        0x140589593: ("btr", "eax, 0x1f"),
+        0x14058959d: ("div", "dword ptr [rcx]"),
+        0x1405895b0: ("cmp", "dword ptr [rbx + 8], r14d"),
+        0x1405895b6: ("mov", "rbx, qword ptr [rbx + 0x18]"),
+        # One insertion helper prepends the record without a duplicate
+        # check in that helper. Other callers may enforce uniqueness.
+        0x1405896b1: ("mov", "eax, dword ptr [rsi + 8]"),
+        0x1405896bd: ("btr", "eax, 0x1f"),
+        0x1405896c1: ("div", "dword ptr [rbx + 0x208]"),
+        0x1405896c9: ("mov", "rax, qword ptr [r8 + rdx*8]"),
+        0x1405896cd: ("mov", "qword ptr [r8 + rdx*8], rsi"),
+        0x1405896e0: ("mov", "qword ptr [rsi + 0x18], rax"),
+        0x1405896e4: ("mov", "qword ptr [rax + 0x10], rsi"),
+    }
+    for address, expected in anchors.items():
+        need(ins.get(address)==expected,f"Native typed lookup evidence changed at {address:x}")
+    print(f"PASS {len(anchors)} native typed lookup anchors: loaded object before archive fallback; exact positive signed ID; reverse archive selection.")
+    print("No claim that duplicate IDs are safe or that all callers share one override policy.")
+
 def inspect_table(idx, dep):
     need(idx[:20] == dep[:20] == MAGIC, "Unexpected header magic")
     need(struct.unpack_from(">I", idx, 20)[0] == struct.unpack_from(">I", dep, 20)[0] == 18,
@@ -214,8 +285,11 @@ def inspect_table(idx, dep):
          and len(idx) == 105 + 28 * declared, "Owner count/extent mismatch")
     # Unique matching outer rows are a separate observation, not a nested-ID lookup.
     top = {}
+    max_typed_id = 0
     for ordinal, row in enumerate(struct.iter_unpack(">7I", memoryview(idx)[105:])):
         key = row[0], row[2]
+        need(0 < row[2] < 2**31, "Non-positive native archive ID")
+        max_typed_id = max(max_typed_id, row[2])
         top[key] = (ordinal, row[3], row[4], row[5], row[6]) if key not in top else None
     by_word2 = {}
     by_key = {}
@@ -236,6 +310,8 @@ def inspect_table(idx, dep):
         ascending = True
         for ref in struct.iter_unpack(">5I", memoryview(dep)[at:at + 20 * count]):
             t, i, w2, w3, w4 = ref
+            need(0 < i < 2**31, "Non-positive native dependency ID")
+            max_typed_id = max(max_typed_id, i)
             key = (t, i)
             need(key not in keys and w2 not in word2s, "Duplicate within an owner")
             keys.add(key)
@@ -261,6 +337,8 @@ def inspect_table(idx, dep):
             stats["nonempty"] += 1
             stats["ascending_word2"] += ascending
     need(at == len(dep), "Unexpected table suffix")
+    need(max_typed_id == 528436, "Native typed ID range changed")
+    print("All exact archive and DEP IDs are positive signed 32-bit; max 528436.")
     need(stats == {"refs": 1002543, "nonempty": 117586,
                    "ascending_word2": 82069, "typed_variant_refs": 112,
                    "word4_variant_refs": 112, "unique_top_refs": 547368}, "Corpus counts changed")
@@ -280,6 +358,7 @@ def main():
     dep = read_exact(root, "BigFile_PC.dep", DEP_SHA, 26030856)
     verify_instructions(exe)
     verify_archive_lifecycle(exe)
+    verify_resource_lookup(exe)
     inspect_table(idx, dep)
 
 
