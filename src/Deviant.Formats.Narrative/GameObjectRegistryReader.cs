@@ -294,6 +294,9 @@ public sealed record GameObjectRegistryResolution(GameObjectRegistryStatus Statu
 }
 
 /// <summary>Compact exact declaration and collection lookup. Context zero is explicit stored scope, not runtime activation.</summary>
+public sealed record GameObjectDeclarationMatch(string? GroupName,GameObjectRegistryObject Declaration);
+public sealed record GameObjectDeclarationPage(int MatchCount,IReadOnlyList<GameObjectDeclarationMatch> Matches,
+    bool IncompleteScope,bool Truncated);
 public sealed class GameObjectRegistryGraph
 {
     private readonly SourceRevision revision;
@@ -326,6 +329,26 @@ public sealed class GameObjectRegistryGraph
         this.ambiguousGroupIds.UnionWith(ambiguousGroupIds??new HashSet<uint>());
         this.ambiguousCollectionIds=collections.GroupBy(c=>c.NativeId).Where(g=>g.Count()!=1).Select(g=>g.Key).ToHashSet();
         this.ambiguousCollectionIds.UnionWith(ambiguousCollectionIds??new HashSet<uint>());
+    }
+    /// <summary>Search retained authored declarations, not live actors. An incomplete source
+    /// never proves absence and even a unique label is not a unique runtime instance.</summary>
+    public GameObjectDeclarationPage Search(string term,int limit=128,bool includeGroupName=false,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(term);
+        if(term.Length>120||limit is <1 or >512)throw new ArgumentOutOfRangeException(nameof(limit));
+        token.ThrowIfCancellationRequested();
+        var rows=new List<GameObjectDeclarationMatch>();int total=0;
+        bool Has(string? text)=>text?.Contains(term,StringComparison.OrdinalIgnoreCase)==true;
+        foreach(var group in groups.Values.OrderBy(g=>g.Identity.Ordinal))
+        foreach(var item in group.Objects)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!Has(item.StoredLabel)&&!Has(item.ChildPath?.StoredPath)&&
+                !(includeGroupName&&Has(group.StoredName)))continue;
+            total++;
+            if(rows.Count<limit)rows.Add(new(group.StoredName,item));
+        }
+        return new(total,rows.AsReadOnly(),!complete,total>rows.Count);
     }
     public GameObjectRegistryResolution Resolve(ulong guid,MovieAliasTargetContextEvidence context,SourceRevision sourceRevision)
     {

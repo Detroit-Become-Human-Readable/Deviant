@@ -278,7 +278,17 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
             (guid,context,current)=>graph!.Resolve(guid,context,current),
             id=>sceneRoots.GetValueOrDefault(id));
     }
-    public bool IsQualifiedSceneCatalog(uint id)=>sceneRoots.ContainsKey(id);
+    public GameObjectDeclarationPage SearchDeclarations(string term,int limit=128,bool includeGroupName=false,CancellationToken token=default)
+    {
+        EnsureCurrent(snapshot);token.ThrowIfCancellationRequested();
+        var result=graph!.Search(term,limit,includeGroupName,token);
+        EnsureCurrent(snapshot);return result;
+    }
+    public GameObjectSceneRoot? GetQualifiedSceneCatalog(uint id)
+    {
+        EnsureCurrent(snapshot);
+        return sceneRoots.GetValueOrDefault(id);
+    }    public bool IsQualifiedSceneCatalog(uint id)=>sceneRoots.ContainsKey(id);
     public async Task<IReadOnlyList<SceneScriptGameObjectLink>> ReadScriptAsync(long ordinal,CancellationToken token=default)
     {
         EnsureCurrent(snapshot);token.ThrowIfCancellationRequested();

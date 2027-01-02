@@ -8,7 +8,7 @@ using Deviant.Formats.Containers;
 using Deviant.Formats.Narrative;
 using Deviant.Formats.Scenes;
 
-if(args.Length==2&&args[1]=="--cross-group"){await CrossGroupActualChecks.RunAsync(args[0]);return;}
+if(args.Length>=3&&args[0]=="--find-declarations"){await MenuDeclarationSearch.RunAsync(args[1],args[2..]);return;}if(args.Length==2&&args[1]=="--cross-group"){await CrossGroupActualChecks.RunAsync(args[0]);return;}
 int passed=0;
 void Check(bool test,string name){if(!test)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
@@ -354,6 +354,12 @@ using(var deniedLedger=new CinematicAuthoredPathLedger(new AssetMemoryBudget(1))
     Check(deniedLedger.Retain(rolePath).Status==CinematicAuthoredPathStatus.RetentionCapped&&deniedLedger.Partial&&deniedLedger.Count==0,
         "optional memory refusal retains no authored path without aborting role indexing");
 var graph=new GameObjectRegistryGraph(rev,[fixture],[coll]);
+var search=graph.Search("OBJECT",1);
+Check(search.MatchCount==2&&search.Matches.Count==1&&search.Truncated&&!search.IncompleteScope,"authored name search is case-insensitive and bounded");
+Check(graph.Search("stored_path").Matches.Single().Declaration.Guid==childGuid,"authored path search retains exact declaration");
+var namedGroup=new GameObjectRegistryGraph(rev,[fixture with{StoredName="Menu_Proof"}],[coll],false);
+Check(namedGroup.Search("menu").MatchCount==0&&namedGroup.Search("menu",includeGroupName:true) is {MatchCount:2,IncompleteScope:true},"group names explicit, absent incomplete scope is not proof");
+try{graph.Search("object",token:new CancellationToken(true));throw new InvalidOperationException("search cancellation missed");}catch(OperationCanceledException){Check(true,"declaration search cancellation");}
 Check(graph.Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.Unique,"unique exact declaration and collection");
 Check(graph.Resolve(rootGuid,unavailable,rev).Status==GameObjectRegistryStatus.ContextUnavailable,"absent context is not inferred");
 Check(graph.Resolve(rootGuid,new(MovieAliasTargetContextStatus.Numeric,9,ValueOffset:1),rev).Status==GameObjectRegistryStatus.ContextUnavailable,"nonzero context not substituted");

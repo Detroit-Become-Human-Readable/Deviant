@@ -1,0 +1,84 @@
+# Main-menu scene modding: stored evidence and runtime acceptance
+
+The initial acceptance case is a harmless visible prop in the Chloe menu,
+with the character and menu behavior unchanged. A native prop isolates scene
+registration and lifetime from custom-mesh conversion. A custom authored mesh
+is a separate second milestone. No game or save modification has been attempted
+by these tools.
+
+## Supported retail build and external research
+
+The installed Steam retail executable SHA-256 is
+`ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
+It matches the retail build listed by
+[BZIUKK/DetroitSDK](https://github.com/BZIUKK/DetroitSDK/tree/a206b9d6d8d5bfb03be98c909c301e26137386b5)
+at the pinned revision. Its MIT [license](https://github.com/BZIUKK/DetroitSDK/blob/a206b9d6d8d5bfb03be98c909c301e26137386b5/LICENSE)
+was checked directly. Third-party portions retain their own notices.
+No SDK code or binary is included in this change. The SDK describes a
+version-gated single-player Lua host with scene events, frame/unload callbacks
+and a camera query surface. Its
+[recovered method table](https://github.com/BZIUKK/DetroitSDK/blob/a206b9d6d8d5bfb03be98c909c301e26137386b5/docs/com-instance-methods.md)
+lists object-instance creation and scene-graph add/remove methods, but the
+entries do not establish a callable receiver, parameter ABI, return ownership
+or safe release sequence. The particle-emitter Spawn methods are not generic
+mesh instance creation. Do not call these entries on name/address evidence.
+
+## Exact installed archive observations
+
+Index SHA-256 `e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4`.
+
+- Authored GameObject registry: 1,153 of 1,156 groups qualified, 41,742
+  declarations, 67 candidate scene roots. Search is explicitly incomplete;
+  name matches are declarations, not runtime objects.
+- MENU group ordinal 300: the authored Chloe object has GUID
+  5082626218708112551 and character catalog 1462. Its parent is the MENU
+  declaration GUID 4877423232076103185. The group names camera locators for
+  main, close-up, options and profile; these have not been matched to a
+  live camera transform.
+- MENU group ordinal 648: AREA MENU GUID 9162631772504386887, mesh catalog
+  3096, resolves by the existing qualified catalog/dependency association
+  to native scene container ordinal 137178. Gallery also refers to this
+  catalog; don't infer menu-only ownership.
+- Independently decoding ordinal 137178 yielded 39 objects, 16 nodes, four
+  root nodes, one native CAMERA entity (ID 338, NODE ID 467794), one catalog
+  instance and zero scene diagnostics. That instance is MENU_GAME_INSIDE,
+  catalog 3095, index ordinal 137179. The camera node has an available
+  composed transform, but the separately stored world matrix is identity;
+  the runtime selected camera and coordinate convention need positive proof.
+- Static instance search checked 66 of 67 exact DEP roots, 189,346,329
+  stored bytes; the omitted ordinal 75233 exceeds the configured per-source
+  cap. MENU_GAME_INSIDE occurs exactly once in the qualified scope, in the
+  menu section. No Chloe/dummy/cube or box/crate/prop label is found among
+  its 250 qualified static catalog instances.
+- The authored registry includes a logical CubeBlocker and an Objet dummy,
+  neither with standalone mesh catalog evidence. Eden Club has exact
+  cardboard-box child paths but the child path is not a standalone catalog
+  or a runtime load proof. Model selection still needs a qualified
+  renderable catalog/mesh and lifetime, not a guessed object name.
+
+## Reproduce read-only
+
+`Deviant.SceneGameObjectRegistryProbe --find-declarations <BigFile_PC.idx> MENU CHLOE DUMMY CUBE`
+uses the existing source-pinned registry and returns bounded authored
+name/path matches with incomplete scope. The synthetic registry suite checks
+case-insensitive matching, exact path ownership, explicit group-name search,
+truncation and cancellation.
+
+`Deviant.SceneProbe --find-scene-instances <BigFile_PC.idx> MENU_GAME_INSIDE`
+returns the independently decoded static catalog instance, exact node and
+typed catalog candidates. It has a total stored-byte cap, per-container
+stored and decoded caps, bounded output and source-stamp checks.
+`Deviant.SceneProbe section <BigFile_PC.idx> 137178` and
+`... structure <BigFile_PC.idx> 137178` independently verify native scene
+and node evidence.
+
+## Live acceptance, not yet implemented
+
+Use the exact locally owned retail build and a separately reviewed loader
+candidate. First observe scene lifecycle and camera, then qualify one native
+renderable prop, its creation/interface/deletion contract and scene owner.
+Only then test a single reversible placement under the exact menu scene
+lifetime. Demonstrate baseline, visible prop, and removal/unload across a
+return to menu with recorded actual viewport evidence. Do not write the
+retail archive, alter Chloe or hide cleanup failure. A subsequent custom mesh
+test must independently prove the conversion and asset-load route.
