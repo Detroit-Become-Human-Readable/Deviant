@@ -149,6 +149,55 @@ internal static class OverlayOriginDiscoveryChecks
                         catch(TextureFormatException error){Console.WriteLine($"NO EXACT FIT offset={offset}: {error.Message}");}
                     }
                     Console.WriteLine($"REAL DETACHED SMALL EDITS {successes}/{attempts}; original storage unchanged. No package/load claim.");
+                    // A visibly distinct 64x64 authored patch spans two compressed segments.
+                    // Its expected decoded bytes are computed independently before resizing.
+                    var desired=parsed.Segments.DecodedPrefix.ToArray();
+                    for(int y=40;y<104;y++)for(int x=40;x<104;x++)
+                    {
+                        int k=(y*width+x)*4;
+                        desired[k]=(byte)((x/8+y/8)%2==0?0xe0:0x20);
+                        desired[k+1]=0x60;desired[k+2]=0xf8;desired[k+3]=255;
+                    }
+                    string Digest(ReadOnlySpan<byte> x)=>Convert.ToHexStringLower(SHA256.HashData(x));
+                    var resized=DetachedResizedTextureWriter.Rewrite(payload.OriginalBytes.Span,payload.Identity,rev,payload.Extent,
+                        payload.Type,padded,[new(0,mip.DecodedSha256,desired)],token);
+                    var resizedPayload=payload with{OriginalBytes=resized.StoredBytes,Sha256=resized.CandidateSha256,
+                        Extent=payload.Extent with{Length=resized.StoredBytes.Length,PayloadSha256=resized.CandidateSha256}};
+                    var resizedDecoded=decoder.ReadDetailed(source with{Payloads=[resizedPayload]},token);
+                    if(resized.StoredBytes.Length==payload.OriginalBytes.Length || !resized.ChangedSegments.SequenceEqual([0,1]) ||
+                        resizedDecoded.SupportedMips.Single().DecodedSha256!=Digest(desired) || resized.DecodedSha256!=Digest(desired) ||
+                        Digest(payload.OriginalBytes.Span)!=sha)throw new InvalidDataException("Actual resized candidate failed exact desired pixel/extent proof.");
+                    Console.WriteLine($"PASS ACTUAL RESIZE {payload.OriginalBytes.Length}->{resized.StoredBytes.Length} bytes, 4096 authored pixels, changed segments={string.Join(',',resized.ChangedSegments)}, ETF {resized.CandidateSha256}, mip {resized.DecodedSha256}; stock hash unchanged.");
+                    using var previewMemory=budget.Reserve(40L<<20,"detached real index preview");
+                    var plan=await ArchiveAppendPlanner.PreviewRawTextureAsync(snapshot,ordinal,sha,resized.StoredBytes,
+                        resized.CandidateSha256,2048,token);
+                    byte[] recordedIndex=File.ReadAllBytes(indexPath);var beforeIndex=recordedIndex.ToArray();
+                    long appendOffset=(snapshot.Volumes.Single(v=>v.Package==6).Stamp.Length+2047L)&~2047L;
+                    var expectedRow=snapshot.Records[(int)ordinal] with{Offset=appendOffset,StoredSize=resized.StoredBytes.Length};
+                    int rowAt=105+checked((int)ordinal)*28;
+                    BinaryPrimitives.WriteUInt32BigEndian(recordedIndex.AsSpan(rowAt+12),(uint)appendOffset);
+                    BinaryPrimitives.WriteUInt32BigEndian(recordedIndex.AsSpan(rowAt+16),(uint)resized.StoredBytes.Length);
+                    if(plan.OriginalRow!=snapshot.Records[(int)ordinal] || plan.ProposedRow!=expectedRow ||
+                        plan.OriginalVolumeLength!=snapshot.Volumes.Single(v=>v.Package==6).Stamp.Length ||
+                        plan.NewVolumeLength!=appendOffset+resized.StoredBytes.Length || plan.IndexBytes.Span.SequenceEqual(beforeIndex) ||
+                        !plan.IndexBytes.Span.SequenceEqual(recordedIndex) || !plan.AppendBytes.Span.SequenceEqual(resized.StoredBytes.Span) ||
+                        plan.NativeWrite!="Unsupported" || plan.Sidecars.Single(x=>x.Role=="sidecar").Sha256!="c47f0fde7bd550ac88fca73ce67c97500460b788af5add98d18e756892ffee9e" ||
+                        Digest(File.ReadAllBytes(indexPath))!=snapshot.IndexContentId)
+                        throw new InvalidDataException("The actual detached index/append plan differs from independent field reconstruction.");
+                    Console.WriteLine($"PASS ACTUAL INDEX PREVIEW row={ordinal} offset={appendOffset} stored={resized.StoredBytes.Length} gap={plan.AlignmentPadding} index={plan.ProposedIndexSha256}; actual retail index and sidecar unchanged; no full volume copy.");
+                }
+                if(width==2048)
+                {
+                    using var rejectedMemory=budget.Reserve(80L<<20,"opaque-gap refusal");
+                    var input=parsed.Segments.DecodedPrefix.AsSpan(0,4).ToArray();var changed=input.ToArray();changed[0]^=1;
+                    try
+                    {
+                        DetachedResizedTextureWriter.Rewrite(payload.OriginalBytes.Span,payload.Identity,rev,payload.Extent,payload.Type,
+                            padded,[new(0,Convert.ToHexStringLower(SHA256.HashData(input)),changed)],token);
+                        throw new InvalidDataException("Opaque real gap accepted.");
+                    }
+                    catch(TextureFormatException e) when(e.Message.Contains("oversized gaps",StringComparison.Ordinal))
+                    {Console.WriteLine("PASS actual 2048x2048 opaque-gap origin refused without mutation.");}
                 }
                 foreach(var use in uses.Take(1))
                 {

@@ -18,7 +18,24 @@ public static class ArchiveRelocator
 
     public static ArchiveRelocationResult Relocate(ArchiveSnapshot snapshot, ArchiveContentVerification verification,
         ReadOnlyMemory<byte> indexBytes, IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> volumeBytes,
-        long ordinal, string expectedStoredPayloadSha256, int alignment = 1, CancellationToken token = default)
+        long ordinal, string expectedStoredPayloadSha256, int alignment = 1, CancellationToken token = default) =>
+        RelocateCore(snapshot,verification,indexBytes,volumeBytes,ordinal,expectedStoredPayloadSha256,
+            null,null,alignment,token);
+
+    /// <summary>Appends caller-qualified replacement bytes to a fully verified small detached archive.
+    /// Only unflagged ETF_RAW_ rows with no alternate size or sidecars are supported. This method
+    /// verifies storage and index integrity, not native payload semantics or retail compatibility.</summary>
+    public static ArchiveRelocationResult AppendReplacement(ArchiveSnapshot snapshot, ArchiveContentVerification verification,
+        ReadOnlyMemory<byte> indexBytes, IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> volumeBytes,
+        long ordinal, string expectedStoredPayloadSha256, ReadOnlyMemory<byte> replacement,
+        string expectedReplacementSha256, int alignment = 1, CancellationToken token = default) =>
+        RelocateCore(snapshot,verification,indexBytes,volumeBytes,ordinal,expectedStoredPayloadSha256,
+            replacement,expectedReplacementSha256,alignment,token);
+
+    private static ArchiveRelocationResult RelocateCore(ArchiveSnapshot snapshot, ArchiveContentVerification verification,
+        ReadOnlyMemory<byte> indexBytes, IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> volumeBytes,
+        long ordinal, string expectedStoredPayloadSha256, ReadOnlyMemory<byte>? replacement,
+        string? expectedReplacementSha256, int alignment, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(verification);
@@ -93,6 +110,10 @@ public static class ArchiveRelocator
         }
 
         var source = snapshot.Records[(int)ordinal];
+        if (replacement.HasValue && (source.Type != 2229 || source.AlternativeSize != 0 ||
+            replacement.Value.Length is < 1 or > MaximumSourceBytes ||
+            expectedReplacementSha256 != Hash(replacement.Value.Span)))
+            throw Error("UnsupportedReplacement", "Only a bounded digest-verified ETF_RAW_ replacement without alternate size is supported.");
         if (source.Flags != 0 || (source.AlternativeSize != 0 && source.AlternativeSize != source.StoredSize))
             throw Error("UnsupportedRelocationFlags", "The selected row has unqualified flags or an alternate size.");
         if (source.StoredSize == 0)
@@ -106,7 +127,8 @@ public static class ArchiveRelocator
             throw Error("StaleRelocationPayload", "The selected stored payload digest does not match.");
 
         long destination = AlignUp(originalVolume.Length, alignment);
-        long destinationEnd = checked(destination + source.StoredSize);
+        ReadOnlySpan<byte> appended = replacement.HasValue ? replacement.Value.Span : payload;
+        long destinationEnd = checked(destination + appended.Length);
         if (destination > uint.MaxValue || destinationEnd > uint.MaxValue)
             throw Error("RelocationFieldOverflow", "The appended range cannot fit the native 32-bit extent.");
         if (sourceLength + destinationEnd - originalVolume.Length > MaximumSourceBytes)
@@ -114,12 +136,15 @@ public static class ArchiveRelocator
         token.ThrowIfCancellationRequested();
         var newVolume = new byte[(int)destinationEnd];
         originalVolume.Span.CopyTo(newVolume);
-        payload.CopyTo(newVolume.AsSpan((int)destination));
-        var relocated = source with { Offset = destination };
+        appended.CopyTo(newVolume.AsSpan((int)destination));
+        var relocated = source with { Offset = destination, StoredSize = appended.Length };
         IndexLayout.WriteRecord(encoded.AsSpan(IndexLayout.HeaderLength + (int)ordinal * IndexLayout.RecordLength,
             IndexLayout.RecordLength), relocated, ordinal);
         token.ThrowIfCancellationRequested();
-        return new(source, relocated, encoded, newVolume, payloadHash);
+        string appendedHash=Hash(newVolume.AsSpan((int)destination));
+        if (appendedHash != (replacement.HasValue ? expectedReplacementSha256 : payloadHash))
+            throw Error("StaleRelocationPayload", "The appended bytes changed during detached reconstruction.");
+        return new(source, relocated, encoded, newVolume, appendedHash);
     }
 
     private static long AlignUp(long value, int alignment) => checked((value + alignment - 1) & ~(long)(alignment - 1));

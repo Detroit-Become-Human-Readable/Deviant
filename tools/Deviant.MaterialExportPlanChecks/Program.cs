@@ -113,11 +113,13 @@ static async Task Synthetic()
 await Synthetic();
 FileTextRoundtripChecks.Run();
 DetachedTextureBufferChecks.Run();
+DetachedResizedTextureChecks.Run();
 MaterialDetachedEligibilityChecks.Run();
 NativeMaterialBindingCensusChecks.Run();
 if (args.Length == 0)
 {
     await DetachedTextureBufferChecks.CheckArchiveRoundTripAsync();
+    await DetachedResizedTextureChecks.CheckAppendReplacementAsync();
     return;
 }
 if (args.Length != 2 || args[0] is not ("--pinned" or "--pinned-local" or "--pinned-etf"))

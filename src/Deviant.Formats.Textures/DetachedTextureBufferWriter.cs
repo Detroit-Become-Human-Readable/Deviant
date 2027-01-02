@@ -211,7 +211,7 @@ public static class DetachedTextureBufferWriter
 
     // Prevent read-ahead past the first stream end from hiding trailing bytes. A strict
     // independent inflater consumes at most one byte per source read and checks Adler-32.
-    private static bool InflatesExactly(byte[] stored, ReadOnlySpan<byte> desired, CancellationToken token)
+    internal static bool InflatesExactly(byte[] stored, ReadOnlySpan<byte> desired, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (stored.Length < 6 || (stored[0] & 15) != 8 || (stored[0] >> 4) > 7 ||
@@ -241,7 +241,7 @@ public static class DetachedTextureBufferWriter
         { token.ThrowIfCancellationRequested(); return base.ReadByte(); }
     }
     // No path is opened by this API, but do not publish ambiguous or unsafe source receipts.
-    private static bool SafeRelativeSource(string name) =>
+    internal static bool SafeRelativeSource(string name) =>
         !string.IsNullOrWhiteSpace(name) && name == name.Trim() &&
         !name.Contains(':') && !name.Any(char.IsControl) &&
         name.Split('/', '\\').All(part => part.Length != 0 && part is not ("." or "..") && part == part.Trim());
