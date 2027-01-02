@@ -146,8 +146,8 @@ public sealed partial class CinematicMixedPreviewGroupSession : IDisposable
             }
             void EnsureCurrent()
             {
-                verifier.EnsureUnchanged();actor.Request.EnsureCurrent(source);actor.Clip.EnsureUnchanged();
-                if(second!=null){second.Request.EnsureCurrent(source);second.Clip.EnsureUnchanged();}
+                verifier.EnsureUnchanged();actor.Request.EnsureCurrent(source,parallelVolumes:true);actor.Clip.EnsureUnchanged();
+                if(second!=null){second.Request.EnsureCurrent(source,parallelVolumes:true);second.Clip.EnsureUnchanged();}
                 maskClip?.EnsureUnchanged();
                 foreach(var rigid in rigidSources)rigid.EnsureUnchanged();
             }

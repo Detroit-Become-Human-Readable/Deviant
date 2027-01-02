@@ -141,11 +141,32 @@ public sealed class AuthoredCinematicClipRequest
         ResourceRecord Record(ResourceIdentity id,uint type)
         {if(id.IndexContentId!=Revision.IndexContentId||id.MemberPath is not null||id.Ordinal<0||id.Ordinal>=source.Records.Count||source.Records[(int)id.Ordinal] is not {Validity:ResourceValidity.Valid} row||row.Type!=type)throw new InvalidDataException("Exact authored source identity unavailable.");return row;}
     }
-    internal void EnsureCurrent(ArchiveSnapshot source)
+    private static readonly ParallelOptions VolumeChecks = new()
+    {
+        MaxDegreeOfParallelism = 4,
+        TaskScheduler = TaskScheduler.Default
+    };
+
+    internal void EnsureCurrent(ArchiveSnapshot source, bool parallelVolumes = false)
     {
         var p=new FileRevisionProvider();
         if(Revision!=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp)||p.Capture(source.IndexPath)!=source.IndexStamp||p.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=dependencyStamp||
-            source.Volumes.Any(v=>p.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Authored cinematic source revision changed.");
+            VolumesChanged(source.Volumes, p, parallelVolumes))throw new ArchiveException("SourceChanged","Authored cinematic source revision changed.");
     }
+    private static bool VolumesChanged(IReadOnlyList<VolumeSource> volumes, FileRevisionProvider provider, bool parallel)
+    {
+        // Each actor and each barrier still observes every current path. Never cache
+        // a stamp across calls or share an observation across expected revisions.
+        if (!parallel || Environment.ProcessorCount < 4 || volumes is not VolumeSource[] { Length: >= 16 } batch)
+            return volumes.Any(v => provider.Capture(v.FilePath) != v.Stamp);
+
+        var checks = Parallel.For(0, batch.Length, VolumeChecks, (i, state) =>
+        {
+            var volume = batch[i];
+            if (provider.Capture(volume.FilePath) != volume.Stamp) state.Stop();
+        });
+        return !checks.IsCompleted;
+    }
+
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 }

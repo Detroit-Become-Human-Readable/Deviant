@@ -242,9 +242,10 @@ internal static class MixedPreviewAdmissionChecks
                     new Dictionary<string,MeshPrimitive>{{"actor",part}},budget.Reserve(1024,"second group actor")]);
             };
             var groupOwners=new IDisposable[]{budget.Reserve(512,"fixture group owner"),new CountDispose(()=>ownerReleases++)};
+            Action? volumeCheck=null;
             using var groupSampler=(IDisposable)groupCtor.Invoke([groupPlan,actorSegment,segments,
                 Enumerable.Range(0,count).Select(_=>new[]{"item"}).ToArray(),Enumerable.Repeat(2,count).ToArray(),
-                budget,(Action)(()=>{sourceChecks++;if(staleLate&&sourceChecks==2)throw new ArchiveException("SourceChanged","fixture late stale");}),
+                budget,(Action)(()=>{sourceChecks++;volumeCheck?.Invoke();if(staleLate&&sourceChecks==2)throw new ArchiveException("SourceChanged","fixture late stale");}),
                 groupActor,itemFunctions,groupOwners,twoActors?actorSegment:null,twoActors?sampleSecond:null]);
             CinematicMixedPreviewGroupFrame? Group(double seconds,CancellationToken ct=default)=>
                 (CinematicMixedPreviewGroupFrame?)Invoke(sampleGroup,groupSampler,seconds,ct);
@@ -290,6 +291,27 @@ internal static class MixedPreviewAdmissionChecks
                 catch(OperationCanceledException){Check(itemSamples.Skip(1).SequenceEqual(previousCalls.Skip(1))&&budget.UsedBytes==groupHeld,$"group {count}: mid-item cancellation stops remaining sources and frees memory");}
                 finally{cancel=null;}
             }
+            if(twoActors&&count==1)MixedVolumeChecks.Run(Check,verify=>
+            {
+                // Each source boundary joins both actors' volume checks. A cancellation
+                // there must suppress publication and release any partially made pose.
+                foreach(int stop in new[]{0,1,2})
+                {
+                    using var ct=new CancellationTokenSource();
+                    int barriers=0,initialActors=actorSamples;
+                    volumeCheck=()=>{verify();if(++barriers==stop)ct.Cancel();};
+                    if(stop==0)ct.Cancel();
+                    try{using var invalid=Group(groupPlan.Start,ct.Token);throw new InvalidOperationException("cancelled group published");}
+                    catch(OperationCanceledException error)when(error.CancellationToken==ct.Token)
+                    {
+                        Check(barriers==stop&&actorSamples==initialActors+(stop==2?1:0)&&budget.UsedBytes==groupHeld,
+                            $"cancel at volume boundary {stop} releases the frame");
+                    }
+                }
+                volumeCheck=verify;
+                using(var again=Group(groupPlan.Start))Check(again?.SecondActor!=null,"actor checks recover after cancellation");
+                volumeCheck=null;
+            });
             var done=Group(groupPlan.Start)!;done.Dispose();done.Dispose();
             try{_=done.Items;throw new InvalidOperationException("disposed group readable");}
             catch(ObjectDisposedException){Check(true,$"group {count}: disposed group cannot expose items");}
