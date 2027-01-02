@@ -34,6 +34,14 @@ internal static class NativeRigidMeshRecipeChecks
         Reject(Wire(json[..^1]+",\"Version\":1}",authored));
         Reject(Wire(json.Replace("\"NativeMeshId\":5,",""),authored));
         Reject(Wire(json.Replace("\"Version\":1","\"Version\":2"),authored));
+        var v2=r with{Version=2};
+        var version2Wire=Wire(JsonSerializer.Serialize(v2),authored);
+        version2Wire[7]=(byte)'2';
+        using(var parsed2=NativeRigidMeshRecipe.Read(version2Wire,budget))
+            if(parsed2.Receipt!=v2||!parsed2.AuthoredGlb.Span.SequenceEqual(authored))
+                throw new InvalidDataException("Version2 recipe wire differs.");
+        var mismatched=good.ToArray();mismatched[7]=(byte)'2';Reject(mismatched);
+        mismatched=version2Wire.ToArray();mismatched[7]=(byte)'3';Reject(mismatched);
         var changed=good.ToArray();changed[^1]^=1;Reject(changed);
         changed=good.ToArray();changed[80]^=1;Reject(changed);
         Reject(good[..^1]);Reject([..good,0]);

@@ -50,6 +50,9 @@ public sealed class NativeRigidMeshRecipe:IDisposable
             throw Bad("This mesh does not meet the currently qualified small rigid-container profile.");
         using var input=budget.Reserve(authoredGlb.Length,"authored mesh selection input");
         byte[] authored=authoredGlb.ToArray();
+        int recipeVersion;
+        using(var imported=AuthoredStaticMeshImporter.ReadGlb(authored,budget.Reserve,token))
+            recipeVersion=imported.Geometry.Primitives is [{Positions.Count:24,Indices.Count:36}]?1:2;
         var container=new ResourceIdentity(snapshot.IndexContentId,mesh.Ordinal);
         string catalogHash;
         using(var baseReader=new LocalizationReferenceReader())
@@ -78,7 +81,7 @@ public sealed class NativeRigidMeshRecipe:IDisposable
             var members=lease.Directory.Objects.Where(x=>x.Identity==mesh&&x.NativeType==2130).ToArray();
             if(members is not [var frame])throw Bad("The selected native mesh member is unavailable or ambiguous.");
             using var gpu=await NativeGpuReader.ReadAsync(lease,mesh,token).ConfigureAwait(false);
-            receipt=new(1,snapshot.IndexContentId,catalog.Ordinal,catalogRow.Id,container.Ordinal,containerRow.Id,
+            receipt=new(recipeVersion,snapshot.IndexContentId,catalog.Ordinal,catalogRow.Id,container.Ordinal,containerRow.Id,
                 frame.NativeId,containerRow.AlternativeSize,catalogHash,depHash,lease.StoredSource.Extent.PayloadSha256!,
                 Hash(frame.RawPayload.Span),gpu.PhysicalExtent.PayloadSha256!,Hash(authored));
             lease.EnsureUnchanged();
@@ -96,7 +99,7 @@ public sealed class NativeRigidMeshRecipe:IDisposable
         if(json.Length>ManifestLimit)throw Bad("Recipe manifest too large.");
         using var stored=budget.Reserve(checked(3L*authoredGlb.Length+2L*json.Length+HeaderLength),"rigid recipe creation");
         byte[] bytes=new byte[checked(HeaderLength+json.Length+authoredGlb.Length)];
-        "DMSHRCP1"u8.CopyTo(bytes);
+        (receipt.Version==1?"DMSHRCP1"u8:"DMSHRCP2"u8).CopyTo(bytes);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8),json.Length);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(12),authoredGlb.Length);
         SHA256.HashData(json).CopyTo(bytes,16);SHA256.HashData(authoredGlb.Span).CopyTo(bytes,48);
@@ -111,7 +114,8 @@ public sealed class NativeRigidMeshRecipe:IDisposable
         token.ThrowIfCancellationRequested();
         var wire=bytes.Span;
         if(wire.Length<HeaderLength+29||wire.Length>HeaderLength+ManifestLimit+AuthoredStaticMeshImporter.MaximumInputBytes||
-            !wire[..8].SequenceEqual("DMSHRCP1"u8))throw Bad("Invalid native mesh recipe header.");
+            (!wire[..8].SequenceEqual("DMSHRCP1"u8)&&!wire[..8].SequenceEqual("DMSHRCP2"u8)))throw Bad("Invalid native mesh recipe header.");
+        int wireVersion=wire[7]-(byte)'0';
         int m=BinaryPrimitives.ReadInt32LittleEndian(wire[8..]),g=BinaryPrimitives.ReadInt32LittleEndian(wire[12..]);
         if(m is <1 or >ManifestLimit||g is <28 or >AuthoredStaticMeshImporter.MaximumInputBytes||
             (long)HeaderLength+m+g!=wire.Length)throw Bad("Invalid native mesh recipe extent.");
@@ -129,6 +133,7 @@ public sealed class NativeRigidMeshRecipe:IDisposable
                 r=doc.RootElement.Deserialize<NativeRigidMeshReceipt>(Json)??throw Bad("Missing recipe receipt.");
             }
             catch(JsonException e){throw new InvalidDataException("Malformed native mesh recipe manifest.",e);}
+            if(r.Version!=wireVersion)throw Bad("Recipe version does not match its header.");
             Validate(r,body);token.ThrowIfCancellationRequested();
             return new(r,json,body,reservation);
         }
@@ -185,7 +190,9 @@ public sealed class NativeRigidMeshRecipe:IDisposable
         using var imported=AuthoredStaticMeshImporter.ReadGlb(glb,budget.Reserve,token);
         using var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,budget.Reserve,
             AuthoredGpuStreamProfile.ObservedRigidSplit,token);
-        var result=DetachedRigidContainerWriter.Rewrite(lease.StoredSource.OriginalBytes.Span,containerId,lease.Revision,
+        var result=r.Version==1?DetachedRigidContainerWriter.Rewrite(lease.StoredSource.OriginalBytes.Span,containerId,lease.Revision,
+            lease.StoredSource.Extent,r.AlternativeSize,r.NativeMeshId,r.OriginalMetadataSha256,r.OriginalGpuSha256,encoded,token):
+            DetachedRigidContainerWriter.RewriteVariable(lease.StoredSource.OriginalBytes.Span,containerId,lease.Revision,
             lease.StoredSource.Extent,r.AlternativeSize,r.NativeMeshId,r.OriginalMetadataSha256,r.OriginalGpuSha256,encoded,token);
         lease.EnsureUnchanged();
         if(provider.Capture(path)!=stamp)throw Bad("Local DEP source changed during replay.");
@@ -195,7 +202,7 @@ public sealed class NativeRigidMeshRecipe:IDisposable
     private static void Validate(NativeRigidMeshReceipt r,ReadOnlySpan<byte> glb)
     {
         ArgumentNullException.ThrowIfNull(r);
-        if(r.Version!=1||r.CatalogOrdinal is <0 or >500000||r.ContainerOrdinal is <0 or >500000||
+        if(r.Version is not (1 or 2)||r.CatalogOrdinal is <0 or >500000||r.ContainerOrdinal is <0 or >500000||
             r.CatalogOrdinal==r.ContainerOrdinal||r.AlternativeSize is <1 or >1<<20||
             !new[]{r.IndexContentId,r.CatalogTableSha256,r.DependencySha256,r.OriginalContainerSha256,
                 r.OriginalMetadataSha256,r.OriginalGpuSha256,r.AuthoredGlbSha256}.All(Digest)||

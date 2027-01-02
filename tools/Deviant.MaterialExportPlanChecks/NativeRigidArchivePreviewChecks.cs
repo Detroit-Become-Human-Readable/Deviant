@@ -150,7 +150,9 @@ internal static class NativeRigidArchivePreviewChecks
                 var models=new NativeModelSession(textures,budget);
                 using var loaded=await models.LoadAsync(native,c,[new NativeModelSelection(member.Identity,0)],token:token);
                 var mesh=loaded.Meshes.Values.Single();
-                if(mesh.Geometry.Primitives.Single().Positions.Count!=24||mesh.Geometry.Primitives.Single().Indices.Count!=36)
+                var expectedMesh=(await recipe.ReplayArchiveAsync(source,budget,token)).Mesh.Geometry.Primitives.Single();
+                if(!mesh.Geometry.Primitives.Single().Positions.SequenceEqual(expectedMesh.Positions)||
+                    !mesh.Geometry.Primitives.Single().Indices.SequenceEqual(expectedMesh.Indices))
                     throw new InvalidDataException("Normal model browser failed to load the detached authored geometry.");
                 Console.WriteLine($"NORMAL MODEL LOADER: {loaded.Meshes.Count} mesh, {loaded.Materials.Count} materials, {loaded.Materials.Values.Sum(m=>m.TexturesBySlot.Count)} textures, {loaded.Materials.Values.Count(m=>m.PreparationComplete)} complete materials, {loaded.Issues.Count} issues.");
                 foreach(var material in loaded.Materials.Values)

@@ -10,6 +10,10 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--variable-rigid",var rigidIndex,var variableFixtures])
+{
+    await VariableRigidMeshChecks.RunAsync(rigidIndex,variableFixtures);return;
+}
 if(args is ["--check-fbx-adapter",var blenderExe,var authoredFixtures])
 {
     await AuthoredFbxAdapterChecks.RunAsync(blenderExe,authoredFixtures);return;

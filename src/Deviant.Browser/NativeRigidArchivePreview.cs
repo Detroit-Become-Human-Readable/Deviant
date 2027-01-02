@@ -41,7 +41,7 @@ public static class NativeRigidArchivePreview
             catalog.Flags!=1||container.Flags!=1||catalog.Offset%Alignment!=0||container.Offset%Alignment!=0)
             throw Bad("Only the complete observed one-reference PC v18 catalog profile is qualified.");
         var rebuilt=await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false);
-        if(rebuilt.AlternativeSize!=r.AlternativeSize||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
+        if((r.Version==1&&rebuilt.AlternativeSize!=r.AlternativeSize)||rebuilt.AlternativeSize is <1 or >1<<20||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
         var catalogId=new ResourceIdentity(snapshot.IndexContentId,catalog.Ordinal);
         var containerId=new ResourceIdentity(snapshot.IndexContentId,container.Ordinal);
         var resourceResolver=new ArchiveResourceResolver(snapshot);
@@ -84,7 +84,7 @@ public static class NativeRigidArchivePreview
     {
         ValidateOwner(owner1,catalog);ValidateOwner(owner2,container);
         var newCatalog=catalog with{Ordinal=0,Offset=0,Package=0,VolumeName="preview.dat"};
-        var newContainer=container with{Ordinal=1,Offset=Alignment,StoredSize=rebuilt.StoredBytes.Length,
+        var newContainer=container with{Ordinal=1,Offset=Alignment,StoredSize=rebuilt.StoredBytes.Length,AlternativeSize=(uint)rebuilt.AlternativeSize,
             Package=0,VolumeName="preview.dat"};
         byte[] index=new byte[IndexLayout.HeaderLength+2*IndexLayout.RecordLength];
         IndexLayout.WriteHeader(index.AsSpan(0,IndexLayout.HeaderLength),snapshot.Version,

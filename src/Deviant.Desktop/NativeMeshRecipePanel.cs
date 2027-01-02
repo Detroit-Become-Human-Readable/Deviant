@@ -48,7 +48,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         var stack=new StackPanel{Margin=new Thickness(10)};
         stack.Children.Add(new TextBlock{Text="Static mesh replacement",FontWeight=FontWeights.SemiBold,
             FontSize=16,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,5)});
-        stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Currently supports compatible single-part rigid 24-vertex meshes.",TextWrapping=TextWrapping.Wrap});
+        stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Select a supported original rigid mesh, then import a single-part static replacement with normals and UVs.",TextWrapping=TextWrapping.Wrap});
         stack.Children.Add(Choose);stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
         stack.Children.Add(Status);stack.Children.Add(Details);
         stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not include original game assets, modify the game or install a mod.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
@@ -129,10 +129,18 @@ internal sealed class NativeMeshRecipePanel:UserControl
                 checkedRecipe.Receipt.CatalogId!=src.FindRecord(owner.Ordinal)?.Id||checkedRecipe.Receipt.ContainerId!=src.FindRecord(member.Ordinal)?.Id||
                 !member.MemberPath!.EndsWith("/2130/"+checkedRecipe.Receipt.NativeMeshId.ToString(System.Globalization.CultureInfo.InvariantCulture),StringComparison.Ordinal))
                 throw new InvalidDataException("Prepared recipe does not match the selected source.");
+            var counts=await Task.Run(()=>
+            {
+                using var imported=AuthoredStaticMeshImporter.ReadGlb(checkedRecipe.AuthoredGlb,memory.Reserve,operation.Token);
+                var part=imported.Geometry.Primitives.Single();
+                return (Vertices:part.Positions.Count,Triangles:part.Indices.Count/3);
+            },operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if(current!=generation)return;
             var replacement=memory.Reserve(result.LongLength,"prepared mesh recipe");
             ResetRecipe();retained=replacement;recipe=result;
             Status.Text="Validated. Ready to save the detached recipe.";
-            Details.Text=$"24 vertices • 12 triangles • {result.Length:N0} bytes. In-game compatibility not verified.";
+            Details.Text=$"{counts.Vertices:N0} vertices | {counts.Triangles:N0} triangles | {result.Length:N0} bytes. In-game compatibility not verified.";
         }
         catch(OperationCanceledException){if(current==generation)Status.Text=recipe!=null?"Cancelled. Previous recipe remains ready.":"Cancelled.";}
         catch(Exception error) when(error is not OutOfMemoryException and not StackOverflowException)

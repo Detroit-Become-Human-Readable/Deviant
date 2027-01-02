@@ -25,7 +25,14 @@ internal static class DetachedRigidMeshRenderChecks
 
         var budget=new AssetMemoryBudget(384L<<20);
         var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
-        if(snapshot.IndexContentId!="33bd9e829a2f5fe328914c51d9244f5fc57a4ec85e08e7830bb325f17eaf7569"||snapshot.Records.Count!=2)
+        var fixture=snapshot.IndexContentId switch
+        {
+            "33bd9e829a2f5fe328914c51d9244f5fc57a4ec85e08e7830bb325f17eaf7569"=>("cube",24,36),
+            "401f8b7ee902cfb9585f916ad4deeb65436b876c9e54cf85eb931d1d619dd0c5"=>("prism",36,60),
+            "6261c691445b16fe0ff947bb496cd33e0656eafe25f25847dc3b9f4525236a4d"=>("column",72,132),
+            _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
+        };
+        if(snapshot.Records.Count!=2)
             throw new InvalidDataException("Expected the exact detached local fixture.");
         var output=Path.GetFullPath(outputDirectory);
         if(!Directory.Exists(output))throw new InvalidDataException("Existing output directory required.");
@@ -43,7 +50,7 @@ internal static class DetachedRigidMeshRenderChecks
                 using var model=await loader.LoadSnapshotAsync(native,new(snapshot.IndexContentId,0),
                     [new NativeModelSelection(member.Identity,0)],token:token);
                 var mesh=model.Meshes.Values.Single();var geometry=mesh.Geometry.Primitives.Single();
-                if(geometry.Positions.Count!=24||geometry.Indices.Count!=36||model.Materials.Values.Count(m=>m.PreparationComplete)!=1)
+                if(geometry.Positions.Count!=fixture.Item2||geometry.Indices.Count!=fixture.Item3||model.Materials.Values.Count(m=>m.PreparationComplete)!=1)
                     throw new InvalidDataException("Normal browser did not prepare the exact detached authored mesh.");
                 using var service=new AssetViewportService();service.SetGpuMaximum(128L<<20);
                 await using var view=new AssetViewport{Width=Width,Height=Height};view.SetService(service);
@@ -84,8 +91,8 @@ internal static class DetachedRigidMeshRenderChecks
                     if(foreground<1000||changed<1000)throw new InvalidDataException($"Detached mesh frame is blank or static: foreground={foreground}, angles={changed}.");
                     var target=host.RenderBuffer?.ColorBuffer?.Resource as D3D.Texture2D??throw new InvalidDataException("No actual render target.");
                     var format=target.Description.Format;
-                    Save(first,format,Path.Combine(output,"detached-cube-angle1.png"));
-                    Save(second,format,Path.Combine(output,"detached-cube-angle2.png"));
+                    Save(first,format,Path.Combine(output,$"detached-{fixture.Item1}-angle1.png"));
+                    Save(second,format,Path.Combine(output,$"detached-{fixture.Item1}-angle2.png"));
                     Console.WriteLine($"PASS DETACHED AUTHORED NATIVE RENDER, {foreground} foreground pixels, {changed} cross-angle pixels, raw hash={Hash(first)} and {Hash(second)}, format={format}. No game render proof.");
                 }
                 finally{host.EndD3D();}

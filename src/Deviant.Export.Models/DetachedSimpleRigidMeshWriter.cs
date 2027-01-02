@@ -20,7 +20,7 @@ public sealed record DetachedSimpleRigidMeshCandidate(ResourceIdentity OriginalI
 
 /// <summary>Exact same-shape replacement of the observed simple rigid MESHDATA41 cube profile.
 /// Preserves the complete stock metadata except independently qualified bounds; creates a
-/// standalone canonical SEGS GPU package. No container relocation or native data write.</summary>
+/// standalone canonical SEGS GPU package. The opt-in variable path updates the independently read count fields. No native data write.</summary>
 public static class DetachedSimpleRigidMeshWriter
 {
     private static readonly uint[] DescriptorWords=[0x00020001,0x010D0002,0x04050000];
@@ -28,6 +28,19 @@ public static class DetachedSimpleRigidMeshWriter
     public static DetachedSimpleRigidMeshCandidate Rewrite(NativeObjectFrame source,ReadOnlySpan<byte> storedGpu,
         SourceExtent gpuExtent,SourceRevision revision,string expectedMetadataSha256,
         DetachedAuthoredGpuEncoding authored,CancellationToken token=default)
+        =>RewriteCore(source,storedGpu,gpuExtent,revision,expectedMetadataSha256,authored,false,token);
+
+    /// <summary>Opt-in detached variable topology for the same validated cube source profile.
+    /// Count fields are patched explicitly; opaque control fields remain unchanged.
+    /// A changed topology is not a qualified native runtime asset.</summary>
+    public static DetachedSimpleRigidMeshCandidate RewriteVariable(NativeObjectFrame source,ReadOnlySpan<byte> storedGpu,
+        SourceExtent gpuExtent,SourceRevision revision,string expectedMetadataSha256,
+        DetachedAuthoredGpuEncoding authored,CancellationToken token=default)
+        =>RewriteCore(source,storedGpu,gpuExtent,revision,expectedMetadataSha256,authored,true,token);
+
+    private static DetachedSimpleRigidMeshCandidate RewriteCore(NativeObjectFrame source,ReadOnlySpan<byte> storedGpu,
+        SourceExtent gpuExtent,SourceRevision revision,string expectedMetadataSha256,
+        DetachedAuthoredGpuEncoding authored,bool variable,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(source);ArgumentNullException.ThrowIfNull(gpuExtent);
         ArgumentNullException.ThrowIfNull(revision);ArgumentNullException.ThrowIfNull(authored);
@@ -41,7 +54,8 @@ public static class DetachedSimpleRigidMeshWriter
             throw Invalid("Simple rigid source frame or exact digest changed.");
         byte[] originalMetadata=source.RawPayload.ToArray(), originalHeader=source.RawHeader.ToArray();
         if(BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(36))!=storedGpu.Length||
-            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(40))!=560)
+            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(40))!=560||
+            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=560)
             throw Invalid("Native frame GPU descriptor extent changed.");
         var metadata=new NativeMeshDataReader();
         if(!metadata.TryRead(source,out var stock,out var diagnostic,token)||stock==null)
@@ -75,21 +89,38 @@ public static class DetachedSimpleRigidMeshWriter
         var sourceGeometry=decoder.Decode(stock,parsed.DecodedPrefix,0,token);
         if(sourceGeometry.Primitives is not [{Positions.Count:24,Indices.Count:36}])
             throw Invalid("Original rigid geometry count changed.");
-        if(authored.Profile!=AuthoredGpuStreamProfile.ObservedRigidSplit||authored.GpuBytes.Length!=560||
+        if(authored.Profile!=AuthoredGpuStreamProfile.ObservedRigidSplit||authored.GpuBytes.Length is <1 or >65536||
             authored.GpuSha256!=Hash(authored.GpuBytes.Span)||authored.Layouts is not [var layout]||
-            layout.VertexCount!=24||layout.IndexCount!=36||layout.IndexOffset!=0||layout.VertexOffset!=80||
+            (!variable&&(layout.VertexCount!=24||layout.IndexCount!=36))||
+            layout.VertexCount is <3 or >3276||layout.IndexCount is <3 or >32760||layout.IndexCount%3!=0||
+            layout.IndexOffset!=0||layout.VertexOffset!=Align(layout.IndexCount*2)||
             !layout.DescriptorWords.SequenceEqual(DescriptorWords)||!layout.StreamStrides.SequenceEqual(Strides)||
-            !layout.StreamOffsets.SequenceEqual(new[]{80,176,464,560}))
-            throw Invalid("Authored geometry must exactly match the stock rigid cube stream shape.");
+            !layout.StreamOffsets.SequenceEqual(new[]{layout.VertexOffset,layout.VertexOffset+4*layout.VertexCount,
+                layout.VertexOffset+16*layout.VertexCount,layout.VertexOffset+20*layout.VertexCount})||
+            authored.GpuBytes.Length!=Align(layout.VertexOffset+20*layout.VertexCount))
+            throw Invalid("Authored geometry must match the qualified rigid split stream profile.");
         var desired=authored.GpuBytes.ToArray();
-        var geometry=decoder.Decode(stock,desired,0,token);
+        var metadataBytes=originalMetadata.ToArray();
+        int[] countOffsets=[24,33,67,79];
+        uint[] stockCounts=[24,36,24,36];
+        uint[] newCounts=[(uint)layout.VertexCount,(uint)layout.IndexCount,(uint)layout.VertexCount,(uint)layout.IndexCount];
+        for(int i=0;i<countOffsets.Length;i++)
+        {
+            if(BinaryPrimitives.ReadUInt32LittleEndian(metadataBytes.AsSpan(countOffsets[i]))!=stockCounts[i])
+                throw Invalid("Unqualified source count offset.");
+            BinaryPrimitives.WriteUInt32LittleEndian(metadataBytes.AsSpan(countOffsets[i]),newCounts[i]);
+        }
+        if(!metadata.TryRead(source with{RawPayload=metadataBytes},out var resized,out diagnostic,token)||resized==null||
+            resized.VertexBuffers.Single().ElementCount!=newCounts[0]||resized.IndexCounts.Single()!=newCounts[1]||
+            resized.Groups.Single().Parts.Single().VertexCount!=newCounts[2]||resized.Groups.Single().Parts.Single().IndexCount!=newCounts[3])
+            throw Invalid(diagnostic??"Independent reader rejected resized topology.");
+        var geometry=decoder.Decode(resized,desired,0,token);
         if(geometry.Primitives is not [var primitive]||authored.Reconstructed.Primitives is not [var authoredPrimitive]||
             !primitive.Positions.SequenceEqual(authoredPrimitive.Positions)||!primitive.Indices.SequenceEqual(authoredPrimitive.Indices)||
             !primitive.Normals!.SequenceEqual(authoredPrimitive.Normals!)||
             !primitive.TextureCoordinates![0].SequenceEqual(authoredPrimitive.TextureCoordinates![0]))
             throw Invalid("Authored GPU bytes do not reconstruct the checked geometry.");
         // Compute both bounds from this independent decode, not a cached caller receipt.
-        var metadataBytes=originalMetadata.ToArray();
         var groupBounds=AuthoredNativeMeshBounds.Create(primitive.Positions,true,group.Bounds.Extent,token);
         var partBounds=AuthoredNativeMeshBounds.Create(primitive.Positions,false,part.Bounds.Extent,token);
         int groupAt=CheckedOffset(group.Bounds.Extent),partAt=CheckedOffset(part.Bounds.Extent);
@@ -102,16 +133,20 @@ public static class DetachedSimpleRigidMeshWriter
         {using(var zip=new ZLibStream(compressed,CompressionLevel.Optimal,true))zip.Write(desired);encoded=compressed.ToArray();}
         if(encoded.Length is <1 or >ushort.MaxValue)throw Invalid("Rebuilt GPU compressed size.");
         var gpuBytes=new byte[32+encoded.Length];storedGpu[..32].CopyTo(gpuBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(gpuBytes.AsSpan(8),(uint)desired.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(gpuBytes.AsSpan(12),(uint)encoded.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(gpuBytes.AsSpan(16),(ushort)encoded.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(gpuBytes.AsSpan(18),desired.Length==65536?(ushort)0:(ushort)desired.Length);
         encoded.CopyTo(gpuBytes,32);
         string gpuDigest=Hash(gpuBytes);
         var after=segs.Parse(gpuBytes,source.Identity,revision,gpuExtent with{Length=gpuBytes.Length,PayloadSha256=gpuDigest},
-            limits:new(2048,560,1),cancellationToken:token).Value??throw Invalid("Rebuilt GPU SEGS is invalid.");
+            limits:new(65568,65536,1),cancellationToken:token).Value??throw Invalid("Rebuilt GPU SEGS is invalid.");
         if(after.RawSuffix.Length!=0||!after.DecodedPrefix.AsSpan().SequenceEqual(desired))
             throw Invalid("Independently decoded GPU differs from authored stream.");
         var proposedHeader=originalHeader.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(proposedHeader.AsSpan(18),(uint)desired.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(proposedHeader.AsSpan(36),(uint)gpuBytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(proposedHeader.AsSpan(40),(uint)desired.Length);
         // No change to original relative offset: caller needs a separately qualified container
         // relocation before this proposed header may be used.
         var candidateFrame=source with{RawPayload=metadataBytes,RawHeader=proposedHeader};
@@ -124,7 +159,8 @@ public static class DetachedSimpleRigidMeshWriter
             rebuilt.Groups.Single().Parts.Single().Bounds.Extra!=partBounds.Extra)
             throw Invalid("Rebuilt bounds or original material changed.");
         for(int i=0;i<metadataBytes.Length;i++)
-            if((i<groupAt||i>=groupAt+76)&&(i<partAt||i>=partAt+76)&&originalMetadata[i]!=metadataBytes[i])
+            if((i<groupAt||i>=groupAt+76)&&(i<partAt||i>=partAt+76)&&
+                (!variable||!countOffsets.Any(at=>i>=at&&i<at+4))&&originalMetadata[i]!=metadataBytes[i])
                 throw Invalid("Unqualified metadata bytes changed.");
         var rebuiltGeometry=decoder.Decode(rebuilt,after.DecodedPrefix,0,token);
         if(!rebuiltGeometry.Primitives.Single().Positions.SequenceEqual(primitive.Positions)||
@@ -152,6 +188,7 @@ public static class DetachedSimpleRigidMeshWriter
         BinaryPrimitives.WriteSingleLittleEndian(bytes[68..],bounds.Extra.Z);
         BinaryPrimitives.WriteSingleLittleEndian(bytes[72..],bounds.Extra.W);
     }
+    private static int Align(int n)=>checked((n+15)&~15);
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static InvalidDataException Invalid(string message)=>new(message);
 }

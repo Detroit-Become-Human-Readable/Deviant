@@ -36,7 +36,14 @@ internal static class NativeMeshRecipePanelChecks
         Need(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Expected exact local archive.");
         var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         Directory.CreateDirectory(output);
-        var expected=await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-cube.dmsh"),token);
+        var expected=await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-"+Path.GetFileNameWithoutExtension(authoredPath)["original-".Length..]+".dmsh"),token);
+        int expectedVertices,expectedIndices;
+        using(var originalRecipe=NativeRigidMeshRecipe.Read(expected,budget,token))
+        using(var imported=Deviant.Export.Models.AuthoredStaticMeshImporter.ReadGlb(originalRecipe.AuthoredGlb,budget.Reserve,token))
+        {
+            expectedVertices=imported.Geometry.Primitives.Single().Positions.Count;
+            expectedIndices=imported.Geometry.Primitives.Single().Indices.Count;
+        }
         string invalid=Path.Combine(output,"invalid.glb");
         using(var file=new FileStream(invalid,FileMode.CreateNew,FileAccess.Write,FileShare.None))file.Write(new byte[32]);
         await using(var refs=new CatalogReferenceProvider(source,budget))
@@ -77,7 +84,7 @@ internal static class NativeMeshRecipePanelChecks
                     ct.ThrowIfCancellationRequested();shown=true;
                     var actual=preview.Meshes.Values.Single().Geometry.Primitives.Single();
                     var original=snapshot.Meshes.Values.Single().Geometry.Primitives.Single();
-                    Need(actual.Positions.Count==24&&actual.Indices.Count==36&&
+                    Need(actual.Positions.Count==expectedVertices&&actual.Indices.Count==expectedIndices&&
                         !actual.Positions.SequenceEqual(original.Positions)&&preview.Materials.Values.Single().PreparationComplete&&
                         preview.IncompletePreviewReason?.Contains("Detached authored",StringComparison.Ordinal)==true&&
                         preview.Occurrences.Single().PlacementOrigin==RenderPlacementOrigin.ModelLocal,

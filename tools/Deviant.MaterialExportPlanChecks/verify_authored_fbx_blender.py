@@ -91,6 +91,16 @@ obj.location=(.4,.2,.1);obj.rotation_euler=(0,0,math.radians(21))
 obj.scale=(1.3,.8,1.1)
 bpy.context.view_layer.update()
 wedge=roundtrip("original-wedge",8)
-receipt={"blender":bpy.app.version_string,"fixtures":[cube,wedge]}
+reset()
+bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=.6, depth=1.5)
+bpy.context.object.name="Crane original hex prism"
+prism=roundtrip("original-prism",20)
+
+reset()
+bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=.8, radius2=.25, depth=1.2)
+bpy.context.object.name="Crane original tapered column"
+column=roundtrip("original-column",44)
+
+receipt={"blender":bpy.app.version_string,"fixtures":[cube,wedge,prism,column]}
 (root/"receipt.json").write_text(json.dumps(receipt,indent=2),encoding="utf-8")
 print("PASS AUTHORED FBX",json.dumps(receipt,separators=(",",":")))
