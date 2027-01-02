@@ -45,6 +45,9 @@
      <TabItem x:Name="ProjectTab" Header="Project" Visibility="Collapsed">
       <local:MaterialProjectPanel x:Name="ProjectPanel"/>
      </TabItem>
+     <TabItem x:Name="MeshRecipeTab" Header="Mesh" ToolTip="Import a static mesh replacement" Visibility="Collapsed">
+
+     </TabItem>
      <TabItem x:Name="ModelAnimationTab" Header="Animation" Visibility="Collapsed">
       <StackPanel Margin="8"><TextBlock x:Name="ModelAnimationName" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
        <local:AnimationPlaybackView x:Name="ModelAnimationPlayback" PlaybackFailed="ModelAnimationFailed"/>

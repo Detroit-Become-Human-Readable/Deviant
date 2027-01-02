@@ -97,6 +97,7 @@ class Program
         BuildIdentityChecks.Run();
         WindowPlacementChecks.Run();
         if(args is ["--window-placement"]) return;
+        if(args is ["--mesh-recipe-panel",var meshSource,var meshGlb,var meshOutput]){NativeMeshRecipePanelChecks.Run(meshSource,meshGlb,meshOutput);return;}
         if(args is ["--private-texture-panel"]) { PrivateTexturePanelChecks.Run(); return; }
         if(args is ["--private-texture-panel", var output]) { PrivateTexturePanelChecks.Run(output); return; }
         if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); StartupRetainedRasterChecks.Run(); return; }

@@ -1,0 +1,131 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Deviant.Archives;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Core;
+using Deviant.Desktop;
+
+internal static class NativeMeshRecipePanelChecks
+{
+    internal static void Run(string indexPath,string authoredPath,string output)
+    {
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
+        var dispatcher=Dispatcher.CurrentDispatcher;var previous=SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+        try
+        {
+            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output);
+            _=work.ContinueWith(_=>dispatcher.BeginInvoke(new Action(()=>pump.Continue=false)),TaskScheduler.Default);
+            Dispatcher.PushFrame(pump);work.GetAwaiter().GetResult();
+            Need(app.Windows.Count==0,"Unexpected visible UI.");
+        }
+        finally{SynchronizationContext.SetSynchronizationContext(previous);ThemePalette.Dispose();}
+    }
+    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));var token=deadline.Token;
+        var budget=new AssetMemoryBudget(768L<<20);
+        var source=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
+        Need(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Expected exact local archive.");
+        var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+        Directory.CreateDirectory(output);
+        var expected=await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-cube.dmsh"),token);
+        string invalid=Path.Combine(output,"invalid.glb");
+        using(var file=new FileStream(invalid,FileMode.CreateNew,FileAccess.Write,FileShare.None))file.Write(new byte[32]);
+        await using(var refs=new CatalogReferenceProvider(source,budget))
+        await using(var catalogs=new TextureCatalogSession(source,rev,referenceProvider:refs))
+        using(var paused=catalogs.PauseBackgroundDiscovery())
+        await using(var textures=new NativeTextureSession(catalogs))
+        using(var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,39059),budget,token))
+        {
+            var selected=lease.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==194069);
+            var loader=new NativeModelSession(textures,budget);
+            using var snapshot=await loader.LoadSnapshotAsync(lease,new(source.IndexContentId,39058),
+                [new NativeModelSelection(selected.Identity,0)],token:token);
+            foreach(bool light in new[]{false,true})
+            {
+                ThemePalette.Dispose();ThemePalette.Initialize(app,light);
+                var panel=new NativeMeshRecipePanel();
+                Need(panel.Attach(source,snapshot)&&panel.Choose.IsEnabled&&!panel.Save.IsEnabled,"Native selection did not attach.");
+                async Task Click(Button button)
+                {
+                    Need(button.IsEnabled,"Disabled "+button.Content);
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await panel.Running.WaitAsync(token);
+                }
+                panel.ChooseInput=()=>null;await Click(panel.Choose);Need(!panel.HasRecipe,"Picker cancel prepared a recipe.");
+                panel.ChooseInput=()=>authoredPath;await Click(panel.Choose);
+                Need(panel.HasRecipe&&panel.Save.IsEnabled&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual source/import failed: "+panel.Status.Text);
+                bool shown=false;
+                panel.PresentPreview=(preview,ct)=>
+                {
+                    ct.ThrowIfCancellationRequested();shown=true;
+                    var actual=preview.Meshes.Values.Single().Geometry.Primitives.Single();
+                    var original=snapshot.Meshes.Values.Single().Geometry.Primitives.Single();
+                    Need(actual.Positions.Count==24&&actual.Indices.Count==36&&
+                        !actual.Positions.SequenceEqual(original.Positions)&&preview.Materials.Values.Single().PreparationComplete&&
+                        preview.IncompletePreviewReason?.Contains("Detached authored",StringComparison.Ordinal)==true&&
+                        preview.Occurrences.Single().PlacementOrigin==RenderPlacementOrigin.ModelLocal,
+                        "Preview didn't retain exact detached native geometry/material.");
+                    return Task.CompletedTask;
+                };
+                await Click(panel.Preview);
+                Need(shown&&panel.HasRecipe&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual prepared preview failed: "+panel.Status.Text);                foreach(int width in new[]{280,540})
+                {
+                    var size=new Size(width,580);panel.Measure(size);panel.Arrange(new Rect(size));panel.UpdateLayout();
+                    foreach(var control in new[]{panel.Choose,panel.Preview,panel.Save,panel.Cancel})
+                    {
+                        var bounds=control.TransformToAncestor(panel).TransformBounds(new Rect(control.RenderSize));
+                        Need(bounds.Width>0&&bounds.Height>0&&new Rect(size).Contains(bounds),"Clipped mesh recipe control.");
+                    }
+                    var raster=new RenderTargetBitmap(width,580,96,96,PixelFormats.Pbgra32);raster.Render(panel);
+                    byte[] pixels=new byte[width*580*4];raster.CopyPixels(pixels,width*4,0);Need(pixels.Distinct().Count()>16,"Blank UI capture.");
+                    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(raster));
+                    using var file=new FileStream(Path.Combine(output,$"mesh-recipe-{(light?"light":"dark")}-{width}.png"),FileMode.CreateNew,FileAccess.Write);png.Save(file);
+                }
+                var originalBuild=panel.Build;
+                panel.Build=async(_,_,_,_,_,ct)=>
+                {await Task.Delay(Timeout.InfiniteTimeSpan,ct);throw new InvalidOperationException("Cancellation never delivered.");};
+                panel.ChooseInput=()=>authoredPath;
+                panel.Choose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Need(panel.Cancel.IsEnabled&&!panel.Save.IsEnabled,"Busy UI allowed concurrent save.");
+                panel.Cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await panel.Running.WaitAsync(token);
+                Need(panel.HasRecipe&&panel.Save.IsEnabled&&panel.Status.Text.StartsWith("Cancelled",StringComparison.Ordinal),
+                    "Cancellation lost the previous validated draft.");
+                panel.Build=originalBuild;                panel.ChooseInput=()=>invalid;await Click(panel.Choose);
+                Need(panel.HasRecipe&&panel.Save.IsEnabled&&panel.Status.Text.StartsWith("Unable",StringComparison.Ordinal),"Invalid import removed previous draft.");
+                string target=Path.Combine(output,light?"light.dmsh":"dark.dmsh");
+                panel.ChooseOutput=()=>target;await Click(panel.Save);
+                Need(File.ReadAllBytes(target).SequenceEqual(expected),"Actual saved recipe differs.");
+                panel.ChooseOutput=()=>target;await Click(panel.Save);
+                Need(File.ReadAllBytes(target).SequenceEqual(expected)&&panel.Status.Text.StartsWith("Unable",StringComparison.Ordinal),"Existing recipe overwritten or invalid status.");
+                panel.ChooseOutput=()=>Path.Combine(source.SourceRoot,"deviant-fixture-not-installed-"+Guid.NewGuid().ToString("N")+".dmsh");
+                await Click(panel.Save);Need(panel.Status.Text.Contains("outside the installed game",StringComparison.Ordinal),"Retail destination guard missed.");
+                await panel.DetachAsync();Need(!panel.HasRecipe&&!panel.Choose.IsEnabled&&!panel.Save.IsEnabled,"Detach retained draft or actions.");
+            }
+            await using(var modelView=new AssetModelView())
+            {
+                modelView.SnapshotLoadAsyncOverride=(_,_)=>Task.CompletedTask;
+                await modelView.LoadAsync(snapshot,token);
+                modelView.EnableMaterialProject(textures);
+                var tab=(TabItem)modelView.FindName("MeshRecipeTab")!;
+                Need(tab.Visibility==Visibility.Visible&&tab.Content is NativeMeshRecipePanel integrated&&integrated.Choose.IsEnabled,
+                    "Normal model browser did not expose the qualified mesh tab.");
+                await modelView.UnloadAsync();
+                Need(tab.Visibility==Visibility.Collapsed,"Model unload did not hide mesh authoring.");
+                Console.WriteLine("PASS Mesh tab integration through normal model view and unload.");
+            }
+            Console.WriteLine("PASS actual Mesh panel: source-derived exact recipe and detached native preview, dark/light 280/540px, picker/action cancellation preserves draft, invalid import preserves draft, existing/output retail refusal, detach.");
+        }
+        Need(budget.UsedBytes==0,"Mesh panel budget leaked: "+budget.UsedBytes);
+    }
+    private static void Need(bool value,string why){if(!value)throw new InvalidOperationException(why);}
+}

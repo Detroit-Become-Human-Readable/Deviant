@@ -300,3 +300,27 @@ contiguous typed-pair census identifies eight links among the seven
 objects, including node parent/child, entity references and mesh/material
 links. These are only observed pairs; embedded Lua and shader data remain
 opaque. No ID-remapped archive is emitted yet.
+
+## Editor workflow
+
+The model inspector now offers a Mesh tab for a compatible single static
+native mesh (one 24-vertex/36-index part in a bounded type-29 container).
+Choose an authored GLB, including an FBX converted locally to GLB. Source
+catalog, member and all exact fingerprints are derived from the current
+selection, not hardcoded. The full native resource is independently
+reopened before the recipe is accepted. Preview validated mesh opens a
+separate model-local viewer with exact reconstructed geometry and the
+retained original material; the active source model is unchanged. It is
+explicitly a detached preview, not an installed resource. Save exports a
+new portable .dmsh only outside the game folder; existing targets are never
+overwritten. A failed/cancelled new import preserves the previous valid
+draft; unload cancels and drains pending work.
+
+Actual menu-linked source was selected through the normal model view, the
+new tab became available, the original FBX-converted GLB produced the exact
+2,594-byte recipe, and preview used the changed geometry with the verified
+stock material. Both themes at 280/540px passed layout/capture, action and
+picker cancellation, invalid import preservation, existing-file and game
+folder refusal, and unloading. The broader navigation regression passed.
+This narrow first editor workflow does not yet accept arbitrary topology,
+new native identity allocation, direct FBX decoding or live insertion.

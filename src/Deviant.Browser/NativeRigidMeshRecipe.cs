@@ -32,6 +32,61 @@ public sealed class NativeRigidMeshRecipe:IDisposable
     public string NativeCompatibility=>"Unverified";
     public void Dispose()=>Interlocked.Exchange(ref held,null)?.Dispose();
 
+    /// <summary>Derive, rather than ask the editor to supply, every exact source hash from a
+    /// selected current catalog and mesh member. No original archive files are changed.</summary>
+    public static async Task<byte[]> CreateForSelectionAsync(ArchiveSnapshot snapshot,ResourceIdentity catalog,
+        ResourceIdentity mesh,ReadOnlyMemory<byte> authoredGlb,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(mesh);ArgumentNullException.ThrowIfNull(budget);
+        token.ThrowIfCancellationRequested();
+        if(snapshot.Version!=18||!snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps||
+            catalog.IndexContentId!=snapshot.IndexContentId||mesh.IndexContentId!=snapshot.IndexContentId||
+            catalog.MemberPath!=null||mesh.MemberPath==null||authoredGlb.Length is <28 or >AuthoredStaticMeshImporter.MaximumInputBytes)
+            throw Bad("Select one current native catalog and mesh with a self-contained GLB.");
+        var catalogRow=snapshot.FindRecord(catalog.Ordinal);var containerRow=snapshot.FindRecord(mesh.Ordinal);
+        if(catalogRow?.Type!=3||catalogRow.Validity!=ResourceValidity.Valid||
+            containerRow?.Type!=29||containerRow.Validity!=ResourceValidity.Valid||containerRow.StoredSize is <32 or >1<<20)
+            throw Bad("This mesh does not meet the currently qualified small rigid-container profile.");
+        using var input=budget.Reserve(authoredGlb.Length,"authored mesh selection input");
+        byte[] authored=authoredGlb.ToArray();
+        var container=new ResourceIdentity(snapshot.IndexContentId,mesh.Ordinal);
+        string catalogHash;
+        using(var baseReader=new LocalizationReferenceReader())
+        using(var reader=baseReader.CreateBudgetedReader(budget))
+        {
+            var refs=await reader.ReadAsync(snapshot,catalog,token).ConfigureAwait(false);
+            var links=refs.Relationships.Where(x=>x.Reference.ResourceType==29).ToArray();
+            if(refs.Status!=LocalizationReferenceReadStatus.Verified||!Digest(refs.ReferenceTableSha256)||
+                links is not [var link]||link.Resolution.Status!=ReferenceStatus.Unique||
+                link.Resolution.Candidates is not [var target]||target!=container)
+                throw Bad("Selected catalog does not uniquely own the selected type-29 container.");
+            catalogHash=refs.ReferenceTableSha256!;
+        }
+        string depHash;string path=Path.ChangeExtension(snapshot.IndexPath,".dep");
+        var provider=new FileRevisionProvider();var stamp=provider.Capture(path);
+        if(!stamp.Exists||!stamp.Reliable||stamp.Length is <28 or >64L<<20)throw Bad("Exact dependency table unavailable.");
+        using(var scratch=budget.Reserve(stamp.Length,"mesh selection dependency digest"))
+        {
+            byte[] dep=await File.ReadAllBytesAsync(path,token).ConfigureAwait(false);
+            if(dep.LongLength!=stamp.Length||provider.Capture(path)!=stamp)throw Bad("Dependency source changed.");
+            depHash=Hash(dep);
+        }
+        NativeRigidMeshReceipt receipt;
+        using(var lease=await NativeContainerLease.OpenAsync(snapshot,container,budget,token).ConfigureAwait(false))
+        {
+            var members=lease.Directory.Objects.Where(x=>x.Identity==mesh&&x.NativeType==2130).ToArray();
+            if(members is not [var frame])throw Bad("The selected native mesh member is unavailable or ambiguous.");
+            using var gpu=await NativeGpuReader.ReadAsync(lease,mesh,token).ConfigureAwait(false);
+            receipt=new(1,snapshot.IndexContentId,catalog.Ordinal,catalogRow.Id,container.Ordinal,containerRow.Id,
+                frame.NativeId,containerRow.AlternativeSize,catalogHash,depHash,lease.StoredSource.Extent.PayloadSha256!,
+                Hash(frame.RawPayload.Span),gpu.PhysicalExtent.PayloadSha256!,Hash(authored));
+            lease.EnsureUnchanged();
+        }
+        // This reopens and validates the actual authored geometry, complete local metadata,
+        // exact native DEP inventory and nested GPU buffers before returning recipe bytes.
+        return await CreateVerifiedAsync(snapshot,receipt,authored,budget,token).ConfigureAwait(false);
+    }
     /// <summary>Verifies the proposed receipt against a fresh local archive before publication.</summary>
     public static async Task<byte[]> CreateVerifiedAsync(ArchiveSnapshot snapshot,NativeRigidMeshReceipt receipt,
         ReadOnlyMemory<byte> authoredGlb,AssetMemoryBudget budget,CancellationToken token=default)

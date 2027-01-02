@@ -47,6 +47,10 @@ internal static class NativeRigidMeshRecipeChecks
         string expectedCandidate,AssetMemoryBudget budget,CancellationToken token)
     {
         var wire=await NativeRigidMeshRecipe.CreateVerifiedAsync(snapshot,receipt,authored,budget,token);
+        var selected=await NativeRigidMeshRecipe.CreateForSelectionAsync(snapshot,
+            new(snapshot.IndexContentId,receipt.CatalogOrdinal),new(snapshot.IndexContentId,receipt.ContainerOrdinal,
+                $"dc-object/6/2130/{receipt.NativeMeshId}"),authored,budget,token);
+        if(!selected.AsSpan().SequenceEqual(wire))throw new InvalidDataException("Selection-derived recipe differs from exact pinned receipt.");
         if(wire.Length>authored.Length+8192)throw new InvalidDataException("Unexpected native recipe overhead.");
         using(var package=NativeRigidMeshRecipe.Read(wire,budget,token))
         {

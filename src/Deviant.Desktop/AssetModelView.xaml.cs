@@ -10,6 +10,7 @@ namespace Deviant.Desktop;
 
 public partial class AssetModelView : UserControl, IAsyncDisposable
 {
+    private readonly NativeMeshRecipePanel MeshRecipePanel = new();
     private RenderAssetSnapshot? snapshot;
     private IDisposable? snapshotLease;
     private CancellationTokenSource? loadCancellation;
@@ -24,6 +25,7 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     public AssetModelView()
     {
         InitializeComponent();
+        MeshRecipeTab.Content = MeshRecipePanel;
         ModelViewport.UseSelectionTint = false;
         ModelViewport.InitializeModelControls();
         ModelViewport.RenderFailed += (_, error) =>
@@ -51,6 +53,8 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     {
         if (snapshot != null && !loading && !HasAnimation && ProjectPanel.Attach(ModelViewport, snapshot, textures))
             ProjectTab.Visibility = Visibility.Visible;
+        if (snapshot != null && !loading && !HasAnimation && MeshRecipePanel.Attach(textures.Snapshot, snapshot))
+            MeshRecipeTab.Visibility = Visibility.Visible;
     }
 
     private void ModelTabChanged(object sender, SelectionChangedEventArgs e)
@@ -82,7 +86,7 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     private void ModelInspectorSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
         if (e.Canceled) return;
-        bool project = ProjectTab?.IsSelected == true;
+        bool project = ProjectTab?.IsSelected == true || MeshRecipeTab?.IsSelected == true;
         if (compactLayout == false)
         {
             if (project) projectWidth = ModelLayout.ColumnDefinitions[2].Width;
@@ -104,7 +108,7 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
 
     private void ApplyModelLayout()
     {
-        bool project = ProjectTab?.IsSelected == true;
+        bool project = ProjectTab?.IsSelected == true || MeshRecipeTab?.IsSelected == true;
         var compact = ActualWidth < (project ? 540 : 640);
         if (ModelLayout is null || ModelDetailsToggle is null || ModelInspectorBody is null) return;
         if (compactLayout == false && !lastLayoutWasProject)
@@ -342,8 +346,10 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     private async Task ReleaseAsync()
     {
         await ProjectPanel.DetachAsync();
-        if (ProjectTab.IsSelected) ModelTabs.SelectedIndex = 0;
+        await MeshRecipePanel.DetachAsync();
+        if (ProjectTab.IsSelected || MeshRecipeTab.IsSelected) ModelTabs.SelectedIndex = 0;
         ProjectTab.Visibility = Visibility.Collapsed;
+        MeshRecipeTab.Visibility = Visibility.Collapsed;
         await ClearAnimationAsync();
         await ModelViewport.UnloadAsync();
         if (snapshotLease is { } lease)
