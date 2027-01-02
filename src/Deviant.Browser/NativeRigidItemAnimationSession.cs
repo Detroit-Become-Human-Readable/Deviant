@@ -32,6 +32,8 @@ public sealed partial class NativeRigidItemAnimationSession : IRigidPreviewSourc
         Geometry=geometry;this.primitiveNodes=primitiveNodes;this.owned=owned;MemoryBudget=budget;PreviewSegmentRequested=previewSegmentRequested;PreviewSegment=segment;
     }
     public GeometryAsset Geometry{get;}
+    internal IReadOnlyList<EnvironmentMeshBinding> MeshBindings {get;private init;}=[];
+    internal NativeContainerLease MaterialContainer=>container;
     public SourceRevision Revision=>container.Revision;
     public ResourceIdentity Catalog=>item.Model.Catalog;
     public ResourceIdentity Clip=>action.Clip!;
@@ -219,6 +221,7 @@ public sealed partial class NativeRigidItemAnimationSession : IRigidPreviewSourc
             if(bindings.Count!=parsed.Count||assigned.Count!=clip.Tracks.Count)
                 throw new InvalidDataException("Not every rigid animation track resolves in the exact source hierarchy.");
             var primitives=new List<MeshPrimitive>();var nodePrimitives=new Dictionary<int,List<string>>();
+            var materialUses=new List<EnvironmentMeshBinding>();
             var primitiveNodes=new Dictionary<string,int>(StringComparer.Ordinal);CoordinateProfile? coordinates=null;
             foreach(var e in entities.Where(e=>e.Frame.NativeType==2009))
             {
@@ -242,6 +245,7 @@ public sealed partial class NativeRigidItemAnimationSession : IRigidPreviewSourc
                 if(geometry.Primitives.Any(p=>p.Skin is not null))throw new InvalidDataException("Unexpected skin on rigid item.");
                 if(coordinates is not null&&coordinates!=geometry.Coordinates)throw new InvalidDataException("Rigid mesh coordinate profiles disagree.");
                 coordinates=geometry.Coordinates;
+                materialUses.Add(new(e.Frame.Identity,e.Node,frame.Identity,mesh.GroupIndex,gpu.PhysicalExtent));
                 int node=ordinals[e.Node];if(!nodePrimitives.TryGetValue(node,out var parts))nodePrimitives.Add(node,parts=[]);
                 foreach(var p in geometry.Primitives)
                 {
@@ -257,7 +261,8 @@ public sealed partial class NativeRigidItemAnimationSession : IRigidPreviewSourc
             var asset=new GeometryAsset(coordinates,geometryNodes,primitives,new Dictionary<string,string>{{"RigidAnimationSpace","Isolated source-space; cinematic relative actor transform unresolved"}});
             if(!GeometryValidator.Validate(asset,token).IsValid)throw new InvalidDataException("Rigid source geometry invalid.");
             model.EnsureUnchanged();index.EnsureCurrent(source);token.ThrowIfCancellationRequested();
-            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget,previewStoredSegment,spec?.Bind(clip.Timing)){OwnerMotionBounds=ownerBounds};
+            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget,previewStoredSegment,spec?.Bind(clip.Timing))
+                {OwnerMotionBounds=ownerBounds,MeshBindings=materialUses.AsReadOnly()};
         }
         catch{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw;}
     }

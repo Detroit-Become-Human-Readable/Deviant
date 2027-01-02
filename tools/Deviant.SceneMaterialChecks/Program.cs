@@ -26,7 +26,7 @@ internal static class Program
         RenderMaterial source, MeshPrimitive primitive, bool scene, bool deferred = false, CancellationToken token = default)
     {
         var method = typeof(AssetViewportService).GetMethod("AcquireMaterialAsync", Flags)!;
-        var task = (Task)method.Invoke(service, [snapshot, source, primitive, token, deferred, null, null, 0, scene])!;
+        var task = (Task)method.Invoke(service, [snapshot, source, primitive, token, deferred, null, null, 0, scene, false])!;
         await task;
         return (IDisposable)Get(task, "Result");
     }
@@ -169,10 +169,24 @@ internal static class Program
             }
             """;
         Check(ForwardedOpacity(saturatedForward)==(true,true),"exact native saturated forward alpha and auxiliary red flag qualified");
+        bool Weighted(params string[] snippets)
+        {
+            var sources=snippets.Select((text,i)=>
+            {
+                var bytes=System.Text.Encoding.UTF8.GetBytes(text);
+                return new StoredGlslSource(identity,revision,i,text,bytes,default,Convert.ToHexString(SHA256.HashData(bytes)),
+                    "#version 450",new("fixture",0,bytes.Length),[],scope,scope,[],true);
+            }).ToArray();
+            return NativeMaterialReader.HasOpacityWeightedDiffuse(new(identity,revision,sources,[],[],[]),CancellationToken.None);
+        }
+        Check(Weighted(saturatedForward),"verified diffuse opacity weighting");
+        Check(!Weighted(saturatedForward.Replace("fOpacity.xxx","vec3(1.0)")),"missing diffuse multiplier refused");
+        Check(!Weighted(saturatedForward,saturatedForward),"duplicate forward passes refused");
         const string localShadow = "S_MATERIAL_ATTRIBUTES ComputeHypershade(){vec4 out_color0;MaterialAttributes.mayaNodeColor=out_color0;return MaterialAttributes;}";
         var dynamicFlag=saturatedForward.Replace("out vec4 out_color1","out float out_color1").Replace("out_color1.r=0.0;",
             "uint flags=int(texelFetch(sampler2D(g_rb2DPassTextures[8+glslHack].rHandle.xy),ivec2(fScreenCoord),0).r*255.0);out_color1.r=float(flags|16)*(1.0/255.0);");
         Check(ForwardedOpacity(dynamicFlag+localShadow)==(true,true),"native auxiliary pass flag read preserves framebuffer alpha");
+        Check(Weighted(dynamicFlag+localShadow),"auxiliary flag pass keeps exact diffuse multiplier");
         Check(!ForwardedOpacity(dynamicFlag.Replace("flags|16","flags|8")).Qualified,"unknown auxiliary flag variant stays unqualified");
         Check(!ForwardedOpacity(dynamicFlag.Replace("out_color1.r=float","out_color0.a=float")).Qualified,"auxiliary flag cannot write primary alpha");
         Check(!ForwardedOpacity(dynamicFlag+"vec4 texelFetch(sampler2D s,ivec2 p,int lod){return vec4(0.0);}").Qualified,"foreign texelFetch helper refused");

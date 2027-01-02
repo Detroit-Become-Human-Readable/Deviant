@@ -139,5 +139,84 @@ internal static class PlaybackCloseChecks
         try{await close.WaitAsync(token);throw new InvalidOperationException("cleanup failure was suppressed");}
         catch(AggregateException error)when(error.Flatten().InnerExceptions.Any(e=>ReferenceEquals(e,fault))){}
         Check(!controller.FramePending&&controller.PublishedPosition==0,"unrelated cleanup fault remains observable after owner drain");
+        await CheckMissedTicksAsync(dispatcher, token);
+    }
+
+    // Bound the test with a real dispatcher but drive the controller's tick directly:
+    // the test must distinguish a coalesced update from another periodic timer tick.
+    private static async Task CheckMissedTicksAsync(Dispatcher dispatcher, CancellationToken token)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        foreach (var action in new[] { "run", "pause", "seek", "close", "fail", "supersede", "range", "speed", "wrap", "end" })
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var samples = new List<double>();
+            var failure = new InvalidOperationException("frame failed");
+            Exception? observed = null;
+            int active = 0, peak = 0;
+            bool cancelled = false, firstPublished = false;
+            double now = 1;
+            await using var player = new AnimationPlaybackController(dispatcher, 10, async (time, _, ct) =>
+            {
+                peak = Math.Max(peak, ++active);
+                try
+                {
+                    samples.Add(time);
+                    if (samples.Count != 1) return;
+                    await release.Task;
+                    cancelled = ct.IsCancellationRequested;
+                    if (action == "fail") throw failure;
+                }
+                finally { active--; }
+            }) { LoopPosition = _ => now, Loop = action != "end" };
+            var timer = (DispatcherTimer)typeof(AnimationPlaybackController).GetField("timer", flags)!.GetValue(player)!;
+            timer.Interval = TimeSpan.FromHours(1);
+            var tick = typeof(AnimationPlaybackController).GetMethod("Tick", flags)!.CreateDelegate<EventHandler>(player);
+            player.Failed += (_, e) => observed = e;
+            player.Changed += (_, _) => firstPublished |= player.PublishedPosition == 1;
+            player.Play();
+            tick(null, EventArgs.Empty);
+            for (int i = 0; i < 32; i++) { now = 2 + i * .1; tick(null, EventArgs.Empty); }
+            Check(samples.Count == 1 && !firstPublished, action + " busy ticks do not overlap");
+            if (action == "supersede")
+            {
+                var older = player.SeekAsync(8);
+                var latest = player.SeekAsync(.25);
+                player.Pause();
+                release.SetResult();
+                await Task.WhenAll(older, latest).WaitAsync(token);
+            }
+            else
+            {
+                release.SetResult();
+                // The first completion runs at Normal priority. Input must beat deferred playback.
+                await dispatcher.InvokeAsync(() => now = action switch { "wrap" => .125, "end" => 10, _ => 7 }, DispatcherPriority.Input, token);
+                Check(firstPublished == (action != "fail"), action + " initial frame result");
+                switch (action)
+                {
+                    case "pause": player.Pause(); player.Play(); break;
+                    case "seek": await player.SeekAsync(.25); break;
+                    case "range": await player.ChangePlaybackRangeAsync(t => 2 + t % 3, 2); break;
+                    case "speed": player.SetSpeed(2); break;
+                    case "close": await player.DisposeAsync(); break;
+                }
+            }
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.SystemIdle, token);
+            double[] expected = action switch
+            {
+                "run" => [1, 7],
+                "wrap" => [1, .125],
+                "end" => [1, 10],
+                "seek" or "supersede" => [1, .25],
+                "range" => [1, 2],
+                _ => [1]
+            };
+            Check(samples.SequenceEqual(expected) && peak == 1 && active == 0 && !player.FramePending &&
+                cancelled == (action == "supersede") &&
+                player.PublishedPosition == (action == "fail" ? 0 : expected[^1]) &&
+                ReferenceEquals(observed, action == "fail" ? failure : null) &&
+                player.IsPlaying == (action is not ("fail" or "supersede" or "close" or "end")) &&
+                timer.IsEnabled == player.IsPlaying, action + " one latest sample or invalidated request");
+        }
     }
 }

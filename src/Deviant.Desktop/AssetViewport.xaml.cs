@@ -320,7 +320,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                     if (mesh.MaterialsByPrimitive?.TryGetValue(primitive.Key, out var identity) == true)
                         source.Materials.TryGetValue(identity, out materialSource);
                     var material = await service.AcquireMaterialAsync(source, materialSource, primitive, cancellation.Token,
-                        deferred: append && materialSource is not null, scenePreview: append);
+                        deferred: append && materialSource is not null, scenePreview: append, cinematic: TransientGeometry);
                     leases.Add(material);
                     if (material.RequiresSceneDepth)
                     {
@@ -347,7 +347,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                             admissionBytes > source.MemoryBudget.MaximumBytes - source.MemoryBudget.UsedBytes))
                             await FlushUploadsAsync();
                         pendingGeometry.Add(new(service.AcquireGeometryAsync(source, mesh, primitive, submesh,
-                            material.UvSet, material.NormalMapped, cancellation.Token), mesh, primitive, submesh, rows, material));
+                            material.UvSet, material.NormalMapped, cancellation.Token,allowRetention:!TransientGeometry),
+                            mesh, primitive, submesh, rows, material));
                         queuedUploads++;
                         queuedUploadBytes = checked(queuedUploadBytes + uploadBytes);
                         // Bound pending uploads by count, bytes and the existing CPU admission limit.

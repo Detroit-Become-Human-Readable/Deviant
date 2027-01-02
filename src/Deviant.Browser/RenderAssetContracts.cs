@@ -53,6 +53,10 @@ public sealed record RenderTexture(ResourceIdentity NativeIdentity, TextureSurfa
 
 public sealed record RenderMaterial(MaterialAsset Asset, IReadOnlyDictionary<int, RenderTexture> TexturesBySlot)
 {
+    // Additional pass evidence from this exact shader package. Cached/exported graphs alone
+    // cannot certify the lighting operation outside of the material expression tree.
+    public bool OpacityWeightedDiffuse { get; internal init; }
+    internal bool UsesHairDensity { get; init; }
     public bool PreparationComplete => !HasFallback(Asset) && HasRequiredSlots(Asset, TexturesBySlot.Keys,
         Asset.SurfaceGraph?.TextureSlots ?? Array.Empty<int>());
 

@@ -58,6 +58,13 @@ public sealed class CinematicMixedSceneObjects:IDisposable
     public IReadOnlyList<string> Omitted {get;}
     public int RoleCount {get;}
 
+    public Task<CinematicMaterialBindings> OpenObjectMaterialsAsync(NativeModelSession models,
+        CinematicSceneObjectAction action,CancellationToken token=default)
+    {
+        if(!Actions.Any(a=>ReferenceEquals(a,action)))throw new InvalidDataException("Foreign scene action.");
+        return CinematicMaterialBindings.OpenObjectAsync(models,action.Preview,EnsureCurrent,token);
+    }
+
     internal CinematicMixedSceneObjects(CinematicMixedPreviewGroupPlan plan,List<CinematicSceneObjectAction> actions,
         List<string> omitted,List<IDisposable> held,Action ensureCurrent)
     {
@@ -97,6 +104,39 @@ public sealed class CinematicMixedSceneObjects:IDisposable
 
 public sealed partial class CinematicMixedPreviewGroupSession
 {
+    public async Task<CinematicMaterialBindings> OpenItemMaterialsAsync(NativeModelSession models,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();EnsureCurrent();
+        if(!Plan.AbsoluteCandidate||placement.Items is not [{OwnerOnly:true} item]||
+            item.Geometry!=ItemGeometries[0]||item.Catalog!=Plan.Items[0].ItemLink.Model.Catalog)
+            throw new InvalidDataException("The material preview requires one verified absolute item.");
+        var resources=new List<IDisposable>();
+        try
+        {
+            // Keep shader verification leases scoped to this toggle, not the long-lived item container.
+            var original=item.MaterialContainer;
+            if(original.Revision!=models.Revision||original.MemoryBudget!=models.MemoryBudget)
+                throw new InvalidDataException("Foreign item material source.");
+            using var container=await NativeContainerLease.OpenMetadataAsync(models.Snapshot,original.Identity,
+                models.MemoryBudget,token).ConfigureAwait(false);
+            if(!container.PhysicalExtents.All(original.PhysicalExtents.Contains))
+                throw new ArchiveException("SourceChanged","The item directory changed.");
+            container.ReleaseCompressionBuffers();
+            var result=await models.PrepareRigidMaterialsAsync(container,item.Catalog,item.Geometry,
+                item.MeshBindings,null,EnsureCurrent,resources,token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();result.EnsureCurrent();return result;
+        }
+        catch{for(int i=resources.Count-1;i>=0;i--)resources[i].Dispose();throw;}
+    }
+
+    public CinematicMaterialBindings BorrowActorMaterials(int actorIndex,CancellationToken token=default)
+        =>CinematicMaterialBindings.BorrowActor(actorIndex switch
+        {
+            0=>ActorModel,
+            1 when SecondActorModel!=null=>SecondActorModel,
+            _=>throw new ArgumentOutOfRangeException(nameof(actorIndex))
+        },EnsureCurrent,token);
+
     private IEnumerable<IGrouping<ulong,CinematicCutsceneActionClock>> SceneRoles()
     {
         if(!Plan.AbsoluteCandidate||Plan.Entry.Activity is not {} activity)yield break;

@@ -53,6 +53,12 @@ public sealed class CinematicActorSceneSession:IDisposable
     public CinematicSceneReference? SceneReference {get;}
     public string? ReferenceRefusal=>SceneReference==null?scene.ReferenceRefusal:null;
 
+    public CinematicMaterialBindings BorrowActorMaterials(CancellationToken token=default)
+        =>CinematicMaterialBindings.BorrowActor(ActorModel,EnsureCurrent,token);
+
+    public Task<CinematicMaterialBindings> OpenObjectMaterialsAsync(NativeModelSession models,CancellationToken token=default)
+        =>CinematicMaterialBindings.OpenObjectAsync(models,scene,EnsureCurrent,token);
+
     private CinematicActorSceneSession(CinematicActorScenePlan plan,CinematicSequenceSession.Actor actor,
         EnvironmentRolePreview scene,bool absolute,Matrix4x4 owner,Action current)
     {

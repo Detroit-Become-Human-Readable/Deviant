@@ -56,15 +56,25 @@ public sealed partial class NativeModelSession
         catch { for (int index = resources.Count - 1; index >= 0; index--) resources[index].Dispose(); throw; }
     }
 
-    private async Task PrepareMaterialsAsync(NativeContainerLease container, ResourceIdentity catalogIdentity,
+    private Task PrepareMaterialsAsync(NativeContainerLease container, ResourceIdentity catalogIdentity,
         IReadOnlyDictionary<string, RenderMesh> meshes, Dictionary<ResourceIdentity, RenderMaterial> materials,
+        Dictionary<ResourceIdentity, RenderTexture> surfaces, List<RenderIssue> issues, List<SourceExtent> extents,
+        List<IDisposable> resources, IReadOnlyDictionary<ResourceIdentity, NativeObjectFrame> framesByIdentity,
+        IReadOnlyList<Vector3>? materialJointPositions, IProgress<RenderLoadProgress>? progress,
+        int maximumPreviewDimension, CancellationToken token) =>
+        PrepareShaderSetAsync(container, catalogIdentity,
+            meshes.Values.SelectMany(mesh => mesh.MaterialsByPrimitive!.Values).Distinct().ToArray(),
+            materials, surfaces, issues, extents, resources, framesByIdentity, materialJointPositions,
+            progress, maximumPreviewDimension, token);
+
+    private async Task PrepareShaderSetAsync(NativeContainerLease container, ResourceIdentity catalogIdentity,
+        ResourceIdentity[] shaderIdentities, Dictionary<ResourceIdentity, RenderMaterial> materials,
         Dictionary<ResourceIdentity, RenderTexture> surfaces, List<RenderIssue> issues, List<SourceExtent> extents,
         List<IDisposable> resources, IReadOnlyDictionary<ResourceIdentity, NativeObjectFrame> framesByIdentity,
         IReadOnlyList<Vector3>? materialJointPositions, IProgress<RenderLoadProgress>? progress,
         int maximumPreviewDimension, CancellationToken token)
     {
         var resolver = new NativeReferenceResolver(container.Directory);
-        var shaderIdentities = meshes.Values.SelectMany(mesh => mesh.MaterialsByPrimitive!.Values).Distinct().ToArray();
         var completed = 0;
         foreach (var identity in shaderIdentities)
         {
@@ -72,6 +82,7 @@ public sealed partial class NativeModelSession
             token.ThrowIfCancellationRequested();
             var frame = framesByIdentity.GetValueOrDefault(identity) is { NativeType: 2133 } materialFrame ? materialFrame : null;
             MaterialAsset material;
+            bool opacityWeightedDiffuse = false, usesHairDensity = false;
             if (frame is null)
             {
                 material = new(identity, Revision, "neutral", [], [], ["MaterialUnavailable"]);
@@ -107,6 +118,16 @@ public sealed partial class NativeModelSession
                         ProjectionDepthNormalizationDistance = 10000f,
                         JointWorldPositions = materialJointPositions }.Parse(frame, Revision, scan, token).Value;
                     material = parsed ?? new(identity, Revision, "neutral", [], [], ["MaterialUnavailable"]);
+                    if (scanMatchesMaterial && material.SurfaceGraph is { } graph)
+                    {
+                        if (material.NativeRenderParameters is { ProgramMode: 10, BlendSelector: 6, DrawSwitch: 0 } &&
+                            graph is { IsUnlit: false, BaseColor: not null, Opacity: not null })
+                            opacityWeightedDiffuse = NativeMaterialReader.HasOpacityWeightedDiffuse(scan, token);
+                        if (graph.Diagnostics.Contains("MaterialOpacityUnsupported"))
+                            usesHairDensity = scan.Sources.Any(s => s.Text is { } text &&
+                                text.Contains("_HAIR_TRANSPARENCY_MULTIPLIER", StringComparison.Ordinal) &&
+                                text.Contains("g_rb2DPassTextures", StringComparison.Ordinal));
+                    }
                     if (parsed is null) issues.Add(new(identity, "MaterialUnavailable", "The material source could not be prepared."));
                 }
                 catch (Exception error) when (error is not ArchiveException { Code: "SourceChanged" } &&
@@ -159,7 +180,8 @@ public sealed partial class NativeModelSession
                 { issues.Add(new(nativeTexture, "MaterialNormalColorSpace", "The normal texture uses an incompatible color space.")); continue; }
                 mapped.Add(request.Key, surface);
             }
-            materials.Add(identity, new(material, mapped));
+            materials.Add(identity, new(material, mapped)
+                { OpacityWeightedDiffuse = opacityWeightedDiffuse, UsesHairDensity = usesHairDensity });
             progress?.Report(new("Materials", ++completed, shaderIdentities.Length, MemoryBudget.UsedBytes));
         }
     }

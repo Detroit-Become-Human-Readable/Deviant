@@ -20,7 +20,7 @@ public partial class AudioWindow
         {
             using var pair=await Task.Run(()=>CinematicActorSceneSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
             Verify();await EnsureViewportServiceAsync(token);Verify();
-            await using var preview=new ActorScenePreviewWindow(pair,viewportService!,token){Owner=this};
+            await using var preview=new ActorScenePreviewWindow(pair,viewportService!,token,models){Owner=this};
             preview.ShowDialog();
             token.ThrowIfCancellationRequested();
             if(preview.LastFailure is {} reason)throw new InvalidOperationException(reason);
@@ -30,6 +30,7 @@ public partial class AudioWindow
         using var mixed=await Task.Run(()=>CinematicMixedPreviewGroupSession.OpenAsync(owner.Snapshot,cinematic,registry,compatibility,entry,refs,models,budget,token),token);
         Verify();await EnsureViewportServiceAsync(token);Verify();
         await using var window=new MixedCutscenePreviewWindow(mixed,viewportService!,token){Owner=this};
+        if(mixed.HasSceneObjectCandidates)window.EnableSceneMaterials(mixed,models);
         window.ShowDialog();
         token.ThrowIfCancellationRequested();if(window.LastFailure is {} error)throw new InvalidOperationException(error);
         if(!window.HasPublished)throw new OperationCanceledException(token);

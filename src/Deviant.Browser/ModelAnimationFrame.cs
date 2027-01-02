@@ -144,20 +144,25 @@ public sealed class ModelAnimationFrame : IDisposable
                     if ((vertex & 511) == 0) token.ThrowIfCancellationRequested();
                     Vector3 position = default, normal = default, tangent = default; double total = 0;
                     var influences = skin.VertexInfluences[vertex];
-                    if (influences.Count is < 1 or > 8) throw new InvalidDataException("AnimationFrameInfluenceLimit");
-                    foreach (var influence in influences)
+                    int influenceCount = influences.Count;
+                    if (influenceCount is < 1 or > 8) throw new InvalidDataException("AnimationFrameInfluenceLimit");
+                    var sourcePosition = primitive.Positions[vertex];
+                    var sourceNormal = primitive.Normals![vertex];
+                    var sourceTangent = primitive.Tangents?[vertex];
+                    for (int i = 0; i < influenceCount; i++)
                     {
+                        var influence = influences[i];
                         if ((uint)influence.JointOrdinal >= palette.Length || !double.IsFinite(influence.Weight) || influence.Weight < 0)
                             throw new InvalidDataException("AnimationFrameInfluenceInvalid");
                         var transform = palette[influence.JointOrdinal]; float weight = (float)influence.Weight;
-                        position += Vector3.Transform(primitive.Positions[vertex], transform) * weight;
-                        normal += Vector3.TransformNormal(primitive.Normals![vertex], transform) * weight;
-                        if (primitive.Tangents is { } sourceTangents)
-                        { var t = sourceTangents[vertex]; tangent += Vector3.TransformNormal(new(t.X, t.Y, t.Z), transform) * weight; }
+                        position += Vector3.Transform(sourcePosition, transform) * weight;
+                        normal += Vector3.TransformNormal(sourceNormal, transform) * weight;
+                        if (sourceTangent is { } t)
+                            tangent += Vector3.TransformNormal(new(t.X, t.Y, t.Z), transform) * weight;
                         total += influence.Weight;
                     }
                     if (!double.IsFinite(total) || total <= 0 || !Finite(position) || !Finite(normal) || normal.LengthSquared() < 1e-12f)
-                        throw new InvalidDataException($"AnimationFrameNonfinite: primitive={primitive.Key}; vertex={vertex}; weight={total}; position={position}; normal={normal}; sourceNormal={primitive.Normals![vertex]}");
+                        throw new InvalidDataException($"AnimationFrameNonfinite: primitive={primitive.Key}; vertex={vertex}; weight={total}; position={position}; normal={normal}; sourceNormal={sourceNormal}");
                     // As with FBX cluster export and the native weighted skin kernels, normalize positive finite stored weights; source quantization need not sum to exactly one.
                     position /= (float)total;
                     if (!Finite(position)) throw new InvalidDataException("AnimationFrameWeightNormalizationInvalid");
@@ -165,7 +170,7 @@ public sealed class ModelAnimationFrame : IDisposable
                     if (tangents is not null)
                     {
                         if (!Finite(tangent) || tangent.LengthSquared() < 1e-12f) throw new InvalidDataException("AnimationFrameTangentInvalid");
-                        tangents[vertex] = new(Vector3.Normalize(tangent), primitive.Tangents![vertex].W);
+                        tangents[vertex] = new(Vector3.Normalize(tangent), sourceTangent!.Value.W);
                     }
                     minimum = Vector3.Min(minimum, position); maximum = Vector3.Max(maximum, position);
                 }

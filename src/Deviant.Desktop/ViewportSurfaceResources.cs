@@ -43,7 +43,7 @@ public sealed partial class AssetViewportService
 
     private async Task<GraphTechniqueLease?> AcquireGraphTechniqueAsync(RenderAssetSnapshot snapshot,
         MaterialSurfaceGraph graph, IReadOnlySet<MaterialInput> inputs, IReadOnlyDictionary<int, RenderTexture> textures,
-        ViewportMaterialState state, List<string> diagnostics, int normalUv, int nodes, CancellationToken token, bool scenePreview, bool opacityCoverageRequired)
+        ViewportMaterialState state, List<string> diagnostics, int normalUv, int nodes, CancellationToken token, bool scenePreview, bool opacityCoverageRequired, bool weightDiffuse)
     {
         using var timing = AssetLoadDiagnostics.Measure("ShaderPreparation");
         using var scratch = snapshot.MemoryBudget.Reserve(1024 * 1024, "material program conversion");
@@ -78,13 +78,20 @@ public sealed partial class AssetViewportService
         if (!program.HasBaseColor && !program.HasOpacity && !program.HasAlphaCutoff) return null;
         var normalInput = normalUv switch { 1 => "input.uv1", 2 => "input.uv2", 3 => "input.uv3", _ => "input.t" };
         string techniqueKey = program.Signature + "-" + state.Key + "-normal" + normalUv;
+        if (weightDiffuse)
+        {
+            if (!program.HasOpacity || !program.HasBaseColor || graph.IsUnlit || !state.IsTransparent)
+                throw new InvalidDataException("Missing forward lighting inputs.");
+            techniqueKey += "-weighted-diffuse";
+        }
         bool shaderHit = graphTechniques.TryGetValue(techniqueKey, out var cached);
         AssetLoadDiagnostics.Cache("ShaderCache", techniqueKey, shaderHit);
         if (shaderHit)
         { cached!.References++; TrackShaderUse(snapshot, cached.Cpu, cached.RequiresSceneColor && cached.RequiresSceneDepth); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
         shaderBytecodeCache ??= new(shaderDiskCache);
         surfaceCompilerIdentity ??= ShaderCompilerIdentity.FromLoadedCompiler();
-        string pixelSource = ShaderSources.Layouts + program.Declarations +
+        string pixelSource = (weightDiffuse ? "#define OPACITY_WEIGHTED_DIFFUSE 1\n" : "") +
+            ShaderSources.Layouts + program.Declarations +
             (program.RequiresSceneColor ? ShaderSources.Refraction : "") + ShaderSources.Pixel
             .Replace("NORMAL_UV_INPUT", normalInput, StringComparison.Ordinal)
             .Replace("// MATERIAL_BODY", program.Body, StringComparison.Ordinal);

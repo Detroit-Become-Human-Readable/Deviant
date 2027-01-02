@@ -20,6 +20,27 @@ public sealed partial class MixedCutscenePreviewWindow
     private Func<CancellationToken,Task<CinematicMixedSceneObjects>>? sceneProvider;
     private SceneMeshes? sceneMeshes;
     private string? sceneDiagnostic;
+    internal CinematicSurfaceView? Materials {get;private set;}
+    private CinematicMixedPreviewGroupSession? materialGroup;
+
+    internal void EnableSceneMaterials(CinematicMixedPreviewGroupSession source,NativeModelSession models)
+    {
+        if(initialization!=null||Materials!=null||!ReferenceEquals(source.Plan,plan)||sceneProvider==null||
+            !plan.AbsoluteCandidate||!ReferenceEquals(memory,models.MemoryBudget))
+            throw new InvalidOperationException("Unexpected material source.");
+        materialGroup=source;
+        Materials=new(viewportService,models,async ()=>
+        {
+            if(disposed||lifetime.IsCancellationRequested)return;
+            try{await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);}
+            catch(OperationCanceledException){}
+            catch(Exception error){Fail(error);}
+        });
+        var controls=(WrapPanel)RestPose.Parent;
+        controls.Children.Add(Materials.Toggle);
+        ((StackPanel)controls.Parent).Children.Insert(1,Materials.Status);
+        viewGrid.Children.Insert(viewGrid.Children.IndexOf(shield),Materials.Host);
+    }
     private IReadOnlyList<CinematicSceneObjectPose> scenePoses=[];
     internal IReadOnlyList<CinematicSceneObjectPose> PublishedSceneObjects=>PublicationBlank?[]:scenePoses;
     internal string? SceneDiagnostic=>sceneDiagnostic;
@@ -49,6 +70,7 @@ public sealed partial class MixedCutscenePreviewWindow
 
     private void DisableSceneObjects()
     {
+        Materials?.Available(false);
         SceneObjectsView.IsEnabled=false;
         SceneObjectsView.IsChecked=false;
         SceneObjectsView.Visibility=Visibility.Collapsed;
@@ -70,7 +92,7 @@ public sealed partial class MixedCutscenePreviewWindow
         sceneMeshes?.Dispose();sceneMeshes=null;scenePoses=[];
     }
 
-    private sealed record SceneDraw(Model3DGroup Models,IReadOnlyList<CinematicSceneObjectPose> Poses,double Time);
+    private sealed record SceneDraw(IReadOnlyList<CinematicSceneObjectPose> Poses,double Time);
     private sealed class SceneMeshes:IDisposable
     {
         internal readonly CinematicMixedSceneObjects Source;
@@ -117,35 +139,44 @@ public sealed partial class MixedCutscenePreviewWindow
             }
         }
 
-        internal SceneDraw Prepare(CinematicMixedPreviewGroupFrame frame,Model3DGroup original,CancellationToken token,bool rest=false)
+        internal SceneDraw Prepare(CinematicMixedPreviewGroupFrame frame,CancellationToken token,bool rest=false)
         {
             var poses=Source.Sample(frame,token);
-            if(poses.Count==0)return new(original,poses,frame.TimelineSeconds);
             if(rest)poses=poses.Select(p=>p with{Matrices=p.Action.SceneReference?.RestTransforms??
                 throw new InvalidDataException("Scene reference unavailable.")}).ToArray();
-            var group=new Model3DGroup();
-            foreach(var child in original.Children)group.Children.Add(child);
-            var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(3));
             foreach(var pose in poses)
             {
                 var parts=models[pose.Action];
                 if(parts.Count!=pose.Matrices.Count)throw new InvalidDataException("Incomplete scene object frame.");
-                foreach(var (key,mesh) in parts)
+                foreach(var key in parts.Keys)
                 {
                     token.ThrowIfCancellationRequested();
                     if(!pose.Matrices.TryGetValue(key,out var transform)||!Valid(transform))
                         throw new InvalidDataException("Missing scene object transform.");
-                    group.Children.Add(new GeometryModel3D(mesh,material){Transform=Transform(transform),BackMaterial=material});
                 }
             }
-            group.Freeze();
-            return new(group,poses,frame.TimelineSeconds);
+            return new(poses,frame.TimelineSeconds);
+        }
+
+        internal Model3DGroup Attach(Model3DGroup original,SceneDraw draw,CancellationToken token)
+        {
+            if(draw.Poses.Count==0)return original;
+            var group=new Model3DGroup();
+            foreach(var child in original.Children)group.Children.Add(child);
+            var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(3));
+            foreach(var pose in draw.Poses)
+            foreach(var (key,mesh) in models[pose.Action])
+            {
+                token.ThrowIfCancellationRequested();
+                group.Children.Add(new GeometryModel3D(mesh,material){Transform=Transform(pose.Matrices[key]),BackMaterial=material});
+            }
+            group.Freeze();return group;
         }
 
         public void Dispose(){gpu?.Dispose();cpu.Dispose();Source.Dispose();}
     }
 
-    private async Task<SceneDraw?> PrepareSceneObjectsAsync(CinematicMixedPreviewGroupFrame frame,Model3DGroup models,
+    private async Task<SceneDraw?> PrepareSceneObjectsAsync(CinematicMixedPreviewGroupFrame frame,
         long vertices,long indices,int parts,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -155,7 +186,7 @@ public sealed partial class MixedCutscenePreviewWindow
             if(sceneMeshes is {} loaded)
             {
                 bool rest=RestPose.IsEnabled&&RestPose.IsChecked==true;
-                return await Task.Run(()=>loaded.Prepare(frame,models,token,rest),token);
+                return await Task.Run(()=>loaded.Prepare(frame,token,rest),token);
             }
 
             shieldText.Text="Checking stored scene objects…";
@@ -172,7 +203,7 @@ public sealed partial class MixedCutscenePreviewWindow
                 var draw=await Task.Run(()=>
                 {
                     pending.BuildGeometry(token);
-                    return pending.Prepare(frame,models,token);
+                    return pending.Prepare(frame,token);
                 },token);
                 // The serialized controller cancels superseded seeks and drains on close.
                 token.ThrowIfCancellationRequested();
@@ -216,6 +247,7 @@ public sealed partial class MixedCutscenePreviewWindow
         if(sceneProvider==null)return;
         SceneObjectsView.IsEnabled=true;
         SceneObjectsView.Visibility=Visibility.Visible;
+        Materials?.Available(draw!=null);
         scenePoses=draw?.Poses??[];
         if(draw!=null&&sceneMeshes!=null)
         {
@@ -227,7 +259,8 @@ public sealed partial class MixedCutscenePreviewWindow
             if(RestPose.IsEnabled)
             {
                 string name=ScenePoseDescription.Catalog(actions[0].SceneReference!);
-                viewDescription.Text=$"{name} · "+(RestPose.IsChecked==true?"Green objects show their scene rest poses.":"Green objects follow their animation tracks.")+
+                string label=Materials?.View!=null?"Scene objects":"Green objects";
+                viewDescription.Text=$"{name} · "+label+(RestPose.IsChecked==true?" show their scene rest poses.":" follow their animation tracks.")+
                     " Clip and scene roots match. Runtime placement is unverified.";
             }
         }

@@ -10,6 +10,7 @@ internal sealed class CinematicPreviewFraming
     private Vector3 center, size, initialSize;
     private bool manual;
     private CinematicShotView? shot;
+    internal bool Angled {get;init;}
 
     public void TakeControl() => manual = true;
 
@@ -84,8 +85,17 @@ internal sealed class CinematicPreviewFraming
         double distance = Math.Max(10, extent.Z * 2);
         if (view.Viewport.Camera is not OrthographicCamera camera)
             view.Viewport.Camera = camera = new OrthographicCamera();
-        camera.Position = new(center.X, center.Y, center.Z + distance);
-        camera.LookDirection = new(0, 0, -distance);
+        var back=Angled?Vector3.Normalize(new Vector3(-.72f,.18f,1)):Vector3.UnitZ;
+        if(Angled)
+        {
+            var right=Vector3.Normalize(Vector3.Cross(Vector3.UnitY,back));
+            var up=Vector3.Cross(back,right);
+            span=Math.Max(.1,Math.Max(Vector3.Dot(extent,Vector3.Abs(right)),
+                Vector3.Dot(extent,Vector3.Abs(up))*width/(height-2*inset)));
+            distance=Math.Max(10,extent.Length()*2);
+        }
+        camera.Position = new(center.X+distance*back.X, center.Y+distance*back.Y, center.Z+distance*back.Z);
+        camera.LookDirection = new(-distance*back.X, -distance*back.Y, -distance*back.Z);
         camera.UpDirection = new(0, 1, 0);
         camera.Width = span;
         camera.NearPlaneDistance = .001;

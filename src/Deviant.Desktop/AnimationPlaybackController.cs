@@ -13,6 +13,8 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     private readonly SemaphoreSlim updateGate = new(1, 1);
     private long seekGeneration;
     private bool resumeAfterSeek;
+    private bool missedTick;
+    private DispatcherOperation? pendingTick;
     private Task? frameTask;
     private CancellationTokenSource? frameCancellation;
     public double PublishedPosition { get; private set; }
@@ -52,7 +54,7 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     public void Pause()
     { resumeAfterSeek = false; PauseClock(); }
     private void PauseClock()
-    { if (!IsPlaying) return; baseSeconds = CurrentTime(); IsPlaying = false; timer.Stop(); Changed?.Invoke(this, EventArgs.Empty); }
+    { if (!IsPlaying) return; baseSeconds = CurrentTime(); IsPlaying = false; timer.Stop(); ClearPendingTick(); Changed?.Invoke(this, EventArgs.Empty); }
     public void SetSpeed(double speed)
     { if (!double.IsFinite(speed) || speed is < .1 or > 4) throw new ArgumentOutOfRangeException(nameof(speed)); bool playing = IsPlaying; PauseClock(); Speed = speed; if (playing) Play(); }
     public async Task SeekAsync(double seconds)
@@ -75,15 +77,46 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
         double value = baseSeconds + (clock.Elapsed.TotalSeconds - startedSeconds) * Speed;
         return LoopPosition?.Invoke(value) ?? (Loop ? value % Duration : Math.Min(Duration, value));
     }
+    private void ClearPendingTick()
+    {
+        missedTick = false;
+        pendingTick?.Abort();
+        pendingTick = null;
+    }
+
     private async void Tick(object? sender, EventArgs args)
     {
-        if (disposed || !IsPlaying || frameTask is { IsCompleted: false } || !updateGate.Wait(0)) return;
+        if (disposed || !IsPlaying || pendingTick != null) return;
+        if (frameTask is { IsCompleted: false } || !updateGate.Wait(0))
+        {
+            // Keep one request, never a stale timestamp or a queue of poses.
+            missedTick = true;
+            return;
+        }
+        missedTick = false;
         double time = CurrentTime();
         long requested=seekGeneration;
         try { await RunFrameAsync(time,requested); if(requested==seekGeneration&&!disposed){FramePending=false;if (!Loop && time >= Duration) Pause(); Changed?.Invoke(this, EventArgs.Empty);} }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested||requested!=seekGeneration) { }
         catch (Exception error) { if(requested==seekGeneration){FramePending=false;Pause(); Failed?.Invoke(this, error);} }
-        finally { updateGate.Release(); }
+        finally
+        {
+            updateGate.Release();
+            if (missedTick && !disposed && IsPlaying && requested == seekGeneration)
+            {
+                missedTick = false;
+                // Let input win. Rebase the timer on the new sample so the next
+                // periodic tick cannot immediately follow the catch-up frame.
+                timer.Stop();
+                pendingTick = timer.Dispatcher.InvokeAsync(() =>
+                {
+                    pendingTick = null;
+                    if (disposed || !IsPlaying || requested != seekGeneration) return;
+                    timer.Start();
+                    Tick(null, EventArgs.Empty);
+                }, DispatcherPriority.Background);
+            }
+        }
     }
     private async Task RunFrameAsync(double time,long requested)
     {
@@ -104,7 +137,7 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     {
         try
         {
-            resumeAfterSeek=false;IsPlaying=false;timer.Stop();timer.Tick-=Tick;
+            resumeAfterSeek=false;IsPlaying=false;timer.Stop(); ClearPendingTick(); timer.Tick-=Tick;
             try { lifetime.Cancel(); }
             finally
             {

@@ -189,7 +189,8 @@ public sealed partial class AssetViewportService : IDisposable
     }
 
     internal async Task<GeometryLease> AcquireGeometryAsync(RenderAssetSnapshot snapshot, RenderMesh mesh,
-        MeshPrimitive primitive, GeometrySubmesh submesh, int uvSet, bool normalMapped, CancellationToken token)
+        MeshPrimitive primitive, GeometrySubmesh submesh, int uvSet, bool normalMapped, CancellationToken token,
+        bool allowRetention=true)
     {
         using var timing = AssetLoadDiagnostics.Measure("ViewportGeometry", primitive.Key);
         dispatcher.VerifyAccess();
@@ -239,7 +240,7 @@ public sealed partial class AssetViewportService : IDisposable
             ownedBuffer = effects.GeometryBufferManager?.Register<ViewportMeshBuffer>(Guid.NewGuid(), geometry)
                 ?? throw new InvalidOperationException("The geometry buffer manager is unavailable.");
             var entry = new GeometryEntry(geometry, cpu, gpu, ownedBuffer, cpuSize, gpuSize, deviceGeneration,
-                canRetain: mesh.Pose is null && !preparedGeometry.Animated);
+                canRetain: allowRetention && mesh.Pose is null && !preparedGeometry.Animated);
             geometries.Add(key, entry);
             ownedBuffer = null;
             return new(this, key, entry);
@@ -249,7 +250,7 @@ public sealed partial class AssetViewportService : IDisposable
 
     internal async Task<MaterialLease> AcquireMaterialAsync(RenderAssetSnapshot snapshot, RenderMaterial? source,
         MeshPrimitive primitive, CancellationToken token, bool deferred = false, TextureReadAhead? ahead = null,
-        SceneMipReader? mipReader = null, int maximumEdge = 0, bool scenePreview = false)
+        SceneMipReader? mipReader = null, int maximumEdge = 0, bool scenePreview = false, bool cinematic = false)
     {
         using var timing = AssetLoadDiagnostics.Measure("ViewportMaterial", source?.Asset.Identity.Key);
         dispatcher.VerifyAccess();
@@ -290,6 +291,9 @@ public sealed partial class AssetViewportService : IDisposable
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
             $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}:{pair.Value.Surface.MipIndex}:{pair.Value.RgbaSha256}") ?? [])}/state/{state.Key}/deferred/{deferred}";
         key += $"/scene/{scenePreview}/coverage-pending/{coveragePending}";
+        bool weightDiffuse = cinematic && source is { OpacityWeightedDiffuse: true,
+            Asset.NativeRenderParameters: { ProgramMode: 10, BlendSelector: 6, DrawSwitch: 0 } };
+        if (weightDiffuse) key += "/opacity-weighted-diffuse";
         if (maximumEdge > 0) key += $"/preview-edge/{maximumEdge}";
         bool materialHit = materials.TryGetValue(key, out var cached);
         AssetLoadDiagnostics.Cache("MaterialCache", key, materialHit);
@@ -343,7 +347,7 @@ public sealed partial class AssetViewportService : IDisposable
                         source.Asset.NativeRenderParameters is not { ProgramMode: 2, BlendSelector: 0, DrawSwitch: 0 }))
                         throw new UnsupportedMaterialPassException("The scene refraction inputs or render state are unavailable.");
                     var normalUv = source.Asset.Bindings.FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet ?? 0;
-                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token, scenePreview, opacityCoverageRequired);
+                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token, scenePreview, opacityCoverageRequired, weightDiffuse);
                 }
                 catch (Exception error) when (error is UnsupportedMaterialPassException || scenePreview && error is MaterialCoveragePreviewException)
                 {

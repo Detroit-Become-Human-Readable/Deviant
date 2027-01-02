@@ -292,7 +292,12 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         bool explicitRequest=request is {} requested&&requested.Elapsed==elapsed;
         double at=explicitRequest?request!.Value.Absolute:ToAbsolute(elapsed);
         explicitSeek=null;ct.ThrowIfCancellationRequested();
-        if(StoredView.IsChecked!=true||SceneObjectsView.IsChecked!=true)ReleaseSceneObjects();
+        if(StoredView.IsChecked!=true||SceneObjectsView.IsChecked!=true)
+        {
+            Materials?.Available(false);
+            if(Materials?.View!=null)await Materials.ReleaseAsync();
+            ReleaseSceneObjects();
+        }
         if(at==plan.End){displayedTime=at;Hide("End of the common interval. All source poses stop at this exclusive boundary.");status.Text=$"Stored time {at:0.###} s (end).";return;}
         // Normal playback can retain the last complete group and its timestamp while
         // preparing immutable data. An explicit seek still clears the visual receipt.
@@ -450,6 +455,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     {
         if(disposed||lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;Hide("Mixed preview unavailable.");status.Text=error.Message;
+        if(Materials!=null)Materials.Toggle.IsEnabled=false;
         RestPose.IsEnabled=SceneObjectsView.IsEnabled=StoredView.IsEnabled=play.IsEnabled=slider.IsEnabled=false;
     }
     public ValueTask DisposeAsync()
@@ -462,6 +468,7 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         try
         {
             try{lifetime.Cancel();}finally{await controller.DisposeAsync();}
+            if(Materials!=null)await Materials.ReleaseAsync();
             if(initialization is {} init){try{await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}}
         }
         finally

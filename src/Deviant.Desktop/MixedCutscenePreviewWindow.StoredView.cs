@@ -100,59 +100,42 @@ public sealed partial class MixedCutscenePreviewWindow
             }
             if(parts>8192||vertices>350000||indices>2100000)
                 throw new InvalidDataException("These meshes exceed the shared view size limit.");
-            cpu=memory.Reserve(65536+vertices*128+indices*12+parts*2048L,"shared mixed meshes");
-            gpu=viewportService?.ReserveGpu(65536+vertices*64+indices*4,"shared mixed meshes");
-
-            // Borrow only frozen rigid geometry on the worker. Never mutate live separate tiles.
-            var props=new List<(Geometry3D Geometry,Matrix4x4 Matrix,int Color)>();
-            for(int i=0;i<items.Length;i++)
-                foreach(var (key,part) in items[i].Models)
-                {
-                    token.ThrowIfCancellationRequested();
-                    props.Add((part.Model.Geometry,layout.FromRigidHierarchy(frame.Items[i].PrimitiveTransforms[key]),i+actors.Count));
-                }
-            var models=await Task.Run(()=>
+            Task<Model3DGroup> BuildColors()
             {
-                var group=new Model3DGroup();
-                void Add(Geometry3D geometry,Matrix4x4 matrix,int color)
+                cpu=memory.Reserve(65536+vertices*128+indices*12+parts*2048L,"shared mixed meshes");
+                gpu=viewportService?.ReserveGpu(65536+vertices*64+indices*4,"shared mixed meshes");
+                return BuildStoredColorsAsync(frame,layout,actors,token);
+            }
+
+            // The GPU needs only the clocked transforms. Keep the original order of
+            // budget admission for colored playback, which may omit optional objects.
+            bool requested=Materials?.Toggle.IsChecked==true&&SceneObjectsView.IsChecked==true;
+            Model3DGroup? models=requested?null:await BuildColors();
+            var scene=await PrepareSceneObjectsAsync(frame,vertices,indices,parts,token);
+            if(Materials is {} renderer)
+            {
+                if(scene!=null&&renderer.Toggle.IsChecked==true)
+                    await renderer.PresentAsync(null,materialGroup,sceneMeshes!.Source,
+                        new(plan,frame.ActorPose,layout.ActorFromInPlace,frame.SecondActor?.Pose,layout.SecondActorFromInPlace,
+                            frame.Items[0].PrimitiveTransforms,scene.Poses),token);
+                else if(renderer.View!=null)await renderer.ReleaseAsync();
+            }
+            token.ThrowIfCancellationRequested();
+            Model3DGroup? withScene=null;
+            if(Materials?.View==null)
+            {
+                // An optional material refusal retains the sampled clocks and roles.
+                models??=await BuildColors();
+                if(scene!=null)
                 {
-                    var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(color));
-                    group.Children.Add(new GeometryModel3D(geometry,material){BackMaterial=material,Transform=Transform(matrix)});
-                }
-                for(int i=0;i<actors.Count;i++)
-                foreach(var part in actors[i].Pose.Primitives.Values)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if(part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count==0||part.Indices.Count==0||
-                        part.Indices.Count%3!=0||part.Normals!=null&&part.Normals.Count!=part.Positions.Count)
-                        throw new InvalidDataException("The actor needs complete triangle geometry.");
-                    var positions=new Point3DCollection(part.Positions.Count);
-                    var normals=new Vector3DCollection(part.Normals?.Count??0);
-                    var indices3D=new Int32Collection(part.Indices.Count);
-                    for(int j=0;j<part.Positions.Count;j++)
+                    var source=sceneMeshes!;
+                    try{withScene=await Task.Run(()=>source.Attach(models,scene,token),token);}
+                    catch(Exception error)when(SceneRefusal(error))
                     {
-                        if((j&1023)==0)token.ThrowIfCancellationRequested();
-                        var p=part.Positions[j];
-                        if(!float.IsFinite(p.LengthSquared()))throw new InvalidDataException("Invalid actor vertex.");
-                        positions.Add(new(p.X,p.Y,p.Z));
-                        if(part.Normals is not {} values)continue;
-                        var normal=values[j];
-                        if(!float.IsFinite(normal.LengthSquared()))throw new InvalidDataException("Invalid actor normal.");
-                        normals.Add(new(normal.X,normal.Y,normal.Z));
+                        token.ThrowIfCancellationRequested();RefuseSceneObjects(error);scene=null;
                     }
-                    for(int j=0;j<part.Indices.Count;j++)
-                    {
-                        if((j&2047)==0)token.ThrowIfCancellationRequested();
-                        uint index=part.Indices[j];
-                        if(index>=positions.Count)throw new InvalidDataException("Invalid actor triangle.");
-                        indices3D.Add((int)index);
-                    }
-                    Add(new MeshGeometry3D{Positions=positions,Normals=normals,TriangleIndices=indices3D},actors[i].Transform,i);
                 }
-                foreach(var prop in props){token.ThrowIfCancellationRequested();Add(prop.Geometry,prop.Matrix,prop.Color);}
-                group.Freeze();return group;
-            },token);
-            var scene=await PrepareSceneObjectsAsync(frame,models,vertices,indices,parts,token);
+            }
             checkingSource=true;
             if(scene!=null)
             {
@@ -160,7 +143,13 @@ public sealed partial class MixedCutscenePreviewWindow
                 catch(Exception error)when(SceneRefusal(error))
                 {
                     token.ThrowIfCancellationRequested();
-                    RefuseSceneObjects(error);scene=null;
+                    if(Materials!=null)await Materials.ReleaseAsync();
+                    RefuseSceneObjects(error);scene=null;withScene=null;
+                    // A scene refusal after a successful upload must not leave the GPU
+                    // view visible, or reuse the previous pose as the new frame.
+                    checkingSource=false;
+                    models??=await BuildColors();
+                    checkingSource=true;
                 }
             }
             await Task.Run(ensureCurrent,token);
@@ -172,7 +161,10 @@ public sealed partial class MixedCutscenePreviewWindow
                     items.Select((tile,i)=>$"Item {i+1} · {Label(tile.Source.ItemLink.Target.StoredObjectLabel,"Object")}")));
                 viewGrid.Children.Insert(1,storedCanvas);
             }
-            storedCanvas.PresentMixed(layout.AddressId,scene?.Models??models,layout.CameraLeadBounds,layout.UsesAbsoluteOwners,scene!=null);
+            if(models!=null)
+                storedCanvas.PresentMixed(layout.AddressId,withScene??models,layout.CameraLeadBounds,layout.UsesAbsoluteOwners,scene!=null);
+            else if(storedCpu!=null)storedCanvas.Present(null);
+            storedCanvas.Visibility=Materials?.View==null?Visibility.Visible:Visibility.Hidden;
             publishedLayout=layout;
             tiles.Visibility=Visibility.Hidden;
             storedCpu?.Dispose();storedGpu?.Dispose();
@@ -190,10 +182,65 @@ public sealed partial class MixedCutscenePreviewWindow
             changingMode=true;
             try{StoredView.IsChecked=false;}
             finally{changingMode=false;}
+            if(Materials!=null)await Materials.ReleaseAsync();
             DisableSceneObjects();ReleaseSceneObjects();
             viewDescription.Text="Separate views · "+(error is InvalidDataException?error.Message:"Not enough memory for the shared view.");
             return false;
         }
         finally{gpu?.Dispose();cpu?.Dispose();}
+    }
+
+    private Task<Model3DGroup> BuildStoredColorsAsync(CinematicMixedPreviewGroupFrame frame,CinematicMixedStoredLayout layout,
+        IReadOnlyList<(ModelAnimationFrame Pose,Matrix4x4 Transform,string Label)> actors,CancellationToken token)
+    {
+        // Borrow only frozen rigid geometry on the worker. Never mutate live separate tiles.
+        var props=new List<(Geometry3D Geometry,Matrix4x4 Matrix,int Color)>();
+        for(int i=0;i<items.Length;i++)
+            foreach(var (key,part) in items[i].Models)
+            {
+                token.ThrowIfCancellationRequested();
+                props.Add((part.Model.Geometry,layout.FromRigidHierarchy(frame.Items[i].PrimitiveTransforms[key]),i+actors.Count));
+            }
+        return Task.Run(()=>
+        {
+            var group=new Model3DGroup();
+            void Add(Geometry3D geometry,Matrix4x4 matrix,int color)
+            {
+                var material=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(color));
+                group.Children.Add(new GeometryModel3D(geometry,material){BackMaterial=material,Transform=Transform(matrix)});
+            }
+            for(int i=0;i<actors.Count;i++)
+            foreach(var part in actors[i].Pose.Primitives.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                if(part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count==0||part.Indices.Count==0||
+                    part.Indices.Count%3!=0||part.Normals!=null&&part.Normals.Count!=part.Positions.Count)
+                    throw new InvalidDataException("The actor needs complete triangle geometry.");
+                var positions=new Point3DCollection(part.Positions.Count);
+                var normals=new Vector3DCollection(part.Normals?.Count??0);
+                var indices3D=new Int32Collection(part.Indices.Count);
+                for(int j=0;j<part.Positions.Count;j++)
+                {
+                    if((j&1023)==0)token.ThrowIfCancellationRequested();
+                    var p=part.Positions[j];
+                    if(!float.IsFinite(p.LengthSquared()))throw new InvalidDataException("Invalid actor vertex.");
+                    positions.Add(new(p.X,p.Y,p.Z));
+                    if(part.Normals is not {} values)continue;
+                    var normal=values[j];
+                    if(!float.IsFinite(normal.LengthSquared()))throw new InvalidDataException("Invalid actor normal.");
+                    normals.Add(new(normal.X,normal.Y,normal.Z));
+                }
+                for(int j=0;j<part.Indices.Count;j++)
+                {
+                    if((j&2047)==0)token.ThrowIfCancellationRequested();
+                    uint index=part.Indices[j];
+                    if(index>=positions.Count)throw new InvalidDataException("Invalid actor triangle.");
+                    indices3D.Add((int)index);
+                }
+                Add(new MeshGeometry3D{Positions=positions,Normals=normals,TriangleIndices=indices3D},actors[i].Transform,i);
+            }
+            foreach(var prop in props){token.ThrowIfCancellationRequested();Add(prop.Geometry,prop.Matrix,prop.Color);}
+            group.Freeze();return group;
+        },token);
     }
 }

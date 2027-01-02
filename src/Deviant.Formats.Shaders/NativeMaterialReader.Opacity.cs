@@ -2,6 +2,37 @@ namespace Deviant.Formats.Shaders;
 
 public sealed partial class NativeMaterialReader
 {
+    // Used only on the same verified package as an already parsed surface. A clamped
+    // opacity expression alone is insufficient. Require the forward program whose
+    // terminal weights diffuse but leaves specular and emissive independent.
+    public static bool HasOpacityWeightedDiffuse(StoredGlslScan scan, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (scan.Diagnostics.Count != 0 || scan.Sources.Count is 0 or > MaximumSourceRegions) return false;
+        bool found = false;
+        try
+        {
+            foreach (var source in scan.Sources)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!source.HasNullTerminator || source.Text is not { Length: <= MaximumSourceBytes } text ||
+                    source.DecodedExtent.Container != scan.ContainerIdentity || source.Revision != scan.Revision) return false;
+                var tokens = Lex(text, token);
+                if (Function(tokens, "main") is not { } main ||
+                    HypershadeResultVariable(main) is not { } result) continue;
+                if (ForwardsPixelOpacity(tokens, main, result, token, out bool saturated))
+                {
+                    if (!saturated || found) return false;
+                    found = true;
+                }
+                else if (DirectPixelAlphaConsumer(tokens, main, result) ||
+                    main.Any(t => t.Text == "fDiffuseLighting")) return false;
+            }
+        }
+        catch (GraphException) { return false; }
+        return found;
+    }
+
     // Some forward passes copy coverage to a local after applying decals and
     // lighting. Prove that each intervening call preserves the material's alpha.
     private static bool ForwardsPixelOpacity(IReadOnlyList<Token> source, IReadOnlyList<Token> main,

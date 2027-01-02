@@ -31,6 +31,10 @@ float4 main(PSInput input) : SV_Target
     // MATERIAL_BODY
     if (input.c2.a < -0.5) return float4(InspectionColor(input, normal, EncodeSrgb(surfaceColor)), surfaceOpacity);
     if (surfaceUnlit) return float4(EncodeSrgb(surfaceColor), surfaceOpacity);
+#ifdef OPACITY_WEIGHTED_DIFFUSE
+    // Native forward pass weights only diffuse lighting. Keep specular independent.
+    surfaceColor *= surfaceOpacity;
+#endif
     float3 color = vLightAmbient.rgb * surfaceColor + input.c2.rgb;
     float3 view = normalize(input.vEye.xyz);
     for (int i = 0; i < NumLights; ++i)

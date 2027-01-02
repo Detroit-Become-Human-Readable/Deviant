@@ -13,6 +13,7 @@ namespace Deviant.Desktop;
 internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
 {
     private readonly CinematicActorSceneSession session;
+    internal CinematicSurfaceView Materials {get;}
     private readonly AssetViewportService? service;
     private readonly AnimationPlaybackController controller;
     private readonly CancellationTokenSource lifetime;
@@ -44,10 +45,12 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     internal bool IsPlaying=>controller.IsPlaying;
     internal bool IsBlank=>shield.Visibility==Visibility.Visible;
 
-    internal ActorScenePreviewWindow(CinematicActorSceneSession session,AssetViewportService? service,CancellationToken token)
+    internal ActorScenePreviewWindow(CinematicActorSceneSession session,AssetViewportService? service,CancellationToken token,
+        NativeModelSession? models=null)
     {
         token.ThrowIfCancellationRequested();
         this.session=session;this.service=service;
+        Materials=new(service,models,RefreshMaterialsAsync);
         var plan=session.Plan;
         var first=Role(plan.Actor,"Actor");
         var second=Role(plan.SceneObject,"Scene object");
@@ -61,7 +64,8 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(description);
         var foot=new StackPanel{Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(foot,Dock.Bottom);root.Children.Add(foot);
-        var controls=new WrapPanel();controls.Children.Add(Play);controls.Children.Add(Shared);controls.Children.Add(RestPose);foot.Children.Add(controls);
+        var controls=new WrapPanel();controls.Children.Add(Play);controls.Children.Add(Shared);controls.Children.Add(RestPose);
+        controls.Children.Add(Materials.Toggle);foot.Children.Add(controls);foot.Children.Add(Materials.Status);
         RestPose.IsEnabled=session.SceneReference!=null;
         RestPose.ToolTip=session.ReferenceRefusal??"Compare the animated object with its original scene position and joint transforms. The actor and cutscene clock are unchanged.";
         ToolTipService.SetShowOnDisabled(RestPose,true);
@@ -72,7 +76,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         actor.Margin=new Thickness(0,0,4,0);scene.Margin=new Thickness(4,0,0,0);
         separate.ColumnDefinitions.Add(new());separate.ColumnDefinitions.Add(new());
         Grid.SetColumn(scene,1);separate.Children.Add(actor);separate.Children.Add(scene);
-        var grid=new Grid();root.Children.Add(grid);grid.Children.Add(separate);grid.Children.Add(shared);
+        var grid=new Grid();root.Children.Add(grid);grid.Children.Add(separate);grid.Children.Add(shared);grid.Children.Add(Materials.Host);
         shield=new Border{Child=blocked};shield.SetResourceReference(Border.BackgroundProperty,"WindowBackground");grid.Children.Add(shield);
         lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         controller=new(Dispatcher,plan.End-plan.Start,UpdateAsync){Loop=false};
@@ -171,8 +175,6 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
 
     private Models Prepare(CinematicActorSceneFrame frame,CancellationToken token)
     {
-        if(!ReferenceEquals(frame.Plan,session.Plan)||frame.ActorPose.Revision!=session.Plan.Entry.Revision||
-            frame.ObjectTransforms.Count!=frozenObjects.Count)throw new InvalidDataException("Foreign frame.");
         var a=new Model3DGroup();
         var cyan=new DiffuseMaterial(CinematicRigCanvas.ActorBrush(0));
         // The actor has already been skinned in owner space. Each object matrix includes its own root once.
@@ -218,17 +220,44 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         if(time==plan.End){HidePose("End of the stored interval.");SetSlider(time);return;}
         using var frame=await Task.Run(()=>session.SampleAt(time,ct),ct);
         ct.ThrowIfCancellationRequested();
-        var (cpu,gpu)=Reserve(frame.ActorPose.Primitives.Values,"actor and scene frame");
+        if(!ReferenceEquals(frame.Plan,plan)||frame.ActorPose.Revision!=plan.Entry.Revision||
+            frame.ObjectTransforms.Count!=frozenObjects.Count)throw new InvalidDataException("Foreign frame.");
+        IDisposable? cpu=null,gpu=null;
         try
         {
-            var next=await Task.Run(()=>Prepare(frame,ct),ct);
+            if(Materials.Toggle.IsChecked==true&&Shared.IsChecked==true)
+            {
+                var transforms=RestPose.IsChecked==true&&session.SceneReference is {} reference
+                    ?reference.RestTransforms:frame.ObjectTransforms;
+                await Materials.PresentAsync(session,null,null,new(plan,frame.ActorPose,System.Numerics.Matrix4x4.Identity,
+                    null,null,transforms,[]),ct);
+            }
+            else if(Materials.View!=null)await Materials.ReleaseAsync();
             ct.ThrowIfCancellationRequested();
-            Present(next);
-            published=next;PublishedTime=time;HasPublished=true;
+            if(Materials.View!=null)
+            {
+                session.EnsureCurrent();
+                if(published!=null)
+                {
+                    actor.Present(null);scene.Present(null);shared.Present(null);published=null;
+                    separate.Visibility=Visibility.Collapsed;shared.Visibility=Visibility.Hidden;
+                }
+                DescribeShared(frame.ActorRoot);
+            }
+            else
+            {
+                // Material setup or upload may refuse this exact sample. Build the
+                // fallback before releasing the receipt, without sampling again.
+                (cpu,gpu)=Reserve(frame.ActorPose.Primitives.Values,"actor and scene frame");
+                var next=await Task.Run(()=>Prepare(frame,ct),ct);
+                ct.ThrowIfCancellationRequested();session.EnsureCurrent();
+                Present(next);published=next;
+            }
+            PublishedTime=time;HasPublished=true;
             status.Text=$"Cutscene {time:0.###} / {plan.End:0.###} s   ·   Actor source {frame.ActorSeconds:0.###} s   ·   Object source {frame.ObjectSeconds:0.###} s";
             SetSlider(time);shield.Visibility=Visibility.Collapsed;
         }
-        catch{gpu?.Dispose();cpu.Dispose();throw;}
+        catch{gpu?.Dispose();cpu?.Dispose();throw;}
         frameGpu?.Dispose();frameCpu?.Dispose();frameCpu=cpu;frameGpu=gpu;
     }
 
@@ -238,9 +267,27 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     }
     private void Switch(object sender,RoutedEventArgs args)
     {
-        if(!Shared.IsEnabled||lifetime.IsCancellationRequested||published==null||IsBlank)return;
+        if(!Shared.IsEnabled||lifetime.IsCancellationRequested)return;
+        bool pending=Materials.Toggle.IsChecked==true||Materials.View!=null;
+        Materials.Available(Shared.IsChecked==true);
+        if(pending){_=RefreshMaterialsAsync();return;}
+        if(published==null||IsBlank)return;
         try{session.EnsureCurrent();Present(published);}
         catch(Exception error){Fail(error);}
+    }
+    private async Task RefreshMaterialsAsync()
+    {
+        if(disposal!=null||lifetime.IsCancellationRequested)return;
+        try{await SeekAsync(PublishedTime??(Time.Value==session.Plan.End?session.Plan.Start:Time.Value));}
+        catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}
+        catch(Exception error){Fail(error);}
+    }
+    private void DescribeShared(System.Numerics.Matrix4x4 root)
+    {
+        RestPose.Visibility=Visibility.Visible;
+        description.Text=session.SceneReference is {} reference?
+            ScenePoseDescription.Describe(reference,root,RestPose.IsChecked==true):
+            "Stored placement estimate. "+session.ReferenceRefusal;
     }
     private void Present(Models content)
     {
@@ -259,8 +306,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
             shared.PresentMixed(0,models,null,true,true);
             actor.Present(null);scene.Present(null);
             separate.Visibility=Visibility.Collapsed;shared.Visibility=Visibility.Visible;
-            description.Text=reference==null?"Stored placement estimate. "+session.ReferenceRefusal:
-                ScenePoseDescription.Describe(reference,content.ActorRoot,rest);
+            DescribeShared(content.ActorRoot);
         }
         else
         {
@@ -278,7 +324,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
     {
         if(lifetime.IsCancellationRequested)return;
         controller.Pause();LastFailure=error.Message;HidePose("Preview unavailable. "+error.Message);
-        Play.IsEnabled=Time.IsEnabled=Shared.IsEnabled=RestPose.IsEnabled=false;
+        Materials.Toggle.IsEnabled=Play.IsEnabled=Time.IsEnabled=Shared.IsEnabled=RestPose.IsEnabled=false;
     }
     public ValueTask DisposeAsync()=>new(disposal??=DrainAsync());
     private async Task DrainAsync()
@@ -287,6 +333,7 @@ internal sealed class ActorScenePreviewWindow : Window,IAsyncDisposable
         try
         {
             await controller.DisposeAsync();
+            await Materials.ReleaseAsync();
             if(initialization!=null)try{await initialization;}catch(OperationCanceledException){}catch(Exception e){Debug.WriteLine(e.Message);}
         }
         finally
