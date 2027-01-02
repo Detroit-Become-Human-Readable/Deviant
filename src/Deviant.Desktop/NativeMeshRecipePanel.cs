@@ -106,13 +106,16 @@ internal sealed class NativeMeshRecipePanel:UserControl
         if(busy||archive!=null||source.Version!=18||source.IndexContentId!=model.Revision.IndexContentId||
             model.Meshes.Values.ToArray() is not [var selected]||selected.GroupIndex!=0||selected.Pose!=null||
             selected.CatalogIdentity is not {} owner||selected.Geometry.Primitives is not [var part]||
-            part.Skin!=null||part.Positions.Count!=24||part.Indices.Count!=36||
+            part.Skin!=null||part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count is <3 or >3276||part.Indices.Count is <3 or >32760||
+            part.Indices.Count%3!=0||part.Normals?.Count!=part.Positions.Count||
+            part.TextureCoordinates is not [var uv]||uv.Count!=part.Positions.Count||
+            ((((part.Indices.Count*2+15)&~15)+20*part.Positions.Count+15)&~15)>65536||
             selected.Identity.MemberPath==null||source.FindRecord(owner.Ordinal) is not {Type:3,Validity:ResourceValidity.Valid}||
             source.FindRecord(selected.Identity.Ordinal) is not {Type:29,Validity:ResourceValidity.Valid,StoredSize:>=32 and <=1048576})
             return false;
         sourceModelLease=model.AcquireLease();sourceModel=model;archive=source;catalog=owner;mesh=selected.Identity;budget=model.MemoryBudget;
         Status.Text="Select a mesh or an existing recipe. The native source will be independently checked before export.";
-        Details.Text="Selected source: one rigid mesh, 24 vertices, 12 triangles.";
+        Details.Text=$"Selected source: one rigid mesh, {part.Positions.Count:N0} vertices, {part.Indices.Count/3:N0} triangles.";
         Refresh();return true;
     }
 

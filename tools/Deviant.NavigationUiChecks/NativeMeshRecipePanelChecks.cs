@@ -14,7 +14,7 @@ using Deviant.Desktop;
 
 internal static class NativeMeshRecipePanelChecks
 {
-    internal static void Run(string indexPath,string authoredPath,string output,string? blenderExe=null)
+    internal static void Run(string indexPath,string authoredPath,string output,string? blenderExe=null,string? expectedPath=null)
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
@@ -22,14 +22,14 @@ internal static class NativeMeshRecipePanelChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
-            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output,blenderExe);
+            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output,blenderExe,expectedPath);
             _=work.ContinueWith(_=>dispatcher.BeginInvoke(new Action(()=>pump.Continue=false)),TaskScheduler.Default);
             Dispatcher.PushFrame(pump);work.GetAwaiter().GetResult();
             Need(app.Windows.Count==0,"Unexpected visible UI.");
         }
         finally{SynchronizationContext.SetSynchronizationContext(previous);ThemePalette.Dispose();}
     }
-    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output,string? blenderExe)
+    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output,string? blenderExe,string? expectedPath)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));var token=deadline.Token;
         var budget=new AssetMemoryBudget(768L<<20);
@@ -37,11 +37,22 @@ internal static class NativeMeshRecipePanelChecks
         Need(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Expected exact local archive.");
         var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         Directory.CreateDirectory(output);
-        var expected=await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-"+Path.GetFileNameWithoutExtension(authoredPath)["original-".Length..]+".dmsh"),token);
+        var expected=await File.ReadAllBytesAsync(expectedPath??Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-"+Path.GetFileNameWithoutExtension(authoredPath)["original-".Length..]+".dmsh"),token);
         int expectedVertices,expectedIndices;
+        NativeRigidMeshReceipt receipt;
+        NativeRigidPlacementEvidence expectedPlacement;
         using(var originalRecipe=NativeRigidMeshRecipe.Read(expected,budget,token))
         using(var imported=Deviant.Export.Models.AuthoredStaticMeshImporter.ReadGlb(originalRecipe.AuthoredGlb,budget.Reserve,token))
         {
+            receipt=originalRecipe.Receipt;
+            byte[] placedWire=await originalRecipe.WithPlacementAsync(source,new(.4f,.3f,.2f),budget,token);
+            using var placed=NativeRigidMeshRecipe.Read(placedWire,budget,token);
+            expectedPlacement=NativeRigidPlacementProjection.InspectCandidate(await placed.ReplayArchiveAsync(source,budget,token),token);
+            if(expectedPath==null)
+                Need(expectedPlacement.CatalogWorld.Translation==new Vector3(.4f,.3f,.2f)&&
+                    expectedPlacement.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal)&&
+                    expectedPlacement.Entity.MemberPath!.EndsWith("/2009/10151",StringComparison.Ordinal),
+                    "Pinned menu fixture placement changed.");
             expectedVertices=imported.Geometry.Primitives.Single().Positions.Count;
             expectedIndices=imported.Geometry.Primitives.Single().Indices.Count;
         }
@@ -51,11 +62,11 @@ internal static class NativeMeshRecipePanelChecks
         await using(var catalogs=new TextureCatalogSession(source,rev,referenceProvider:refs))
         using(var paused=catalogs.PauseBackgroundDiscovery())
         await using(var textures=new NativeTextureSession(catalogs))
-        using(var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,39059),budget,token))
+        using(var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,receipt.ContainerOrdinal),budget,token))
         {
-            var selected=lease.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==194069);
+            var selected=lease.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==receipt.NativeMeshId);
             var loader=new NativeModelSession(textures,budget);
-            using var snapshot=await loader.LoadSnapshotAsync(lease,new(source.IndexContentId,39058),
+            using var snapshot=await loader.LoadSnapshotAsync(lease,new(source.IndexContentId,receipt.CatalogOrdinal),
                 [new NativeModelSelection(selected.Identity,0)],token:token);
             foreach(bool light in new[]{false,true})
             {
@@ -102,9 +113,9 @@ internal static class NativeMeshRecipePanelChecks
                 panel.PresentPreview=(preview,ct)=>
                 {
                     ct.ThrowIfCancellationRequested();shown=true;var occurrence=preview.Occurrences.Single();
-                    Need(occurrence.World.Translation==new Vector3(.4f,.3f,.2f)&&
-                        occurrence.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal)&&
-                        occurrence.Entity.MemberPath!.EndsWith("/2009/10151",StringComparison.Ordinal)&&
+                    Need(occurrence.World==expectedPlacement.CatalogWorld&&
+                        occurrence.Node==expectedPlacement.Node&&
+                        occurrence.Entity==expectedPlacement.Entity&&
                         preview.IncompletePreviewReason?.Contains("Detached catalog-local",StringComparison.Ordinal)==true&&
                         preview.Meshes.Values.Single().Geometry.Primitives.Single().Positions.Count==expectedVertices,
                         "Placed UI preview did not project exact native NODE.");
@@ -118,7 +129,7 @@ internal static class NativeMeshRecipePanelChecks
                 {
                     Need(placed.Receipt.Version==3&&placed.Receipt.Placement?.Delta==new Vector3(.4f,.3f,.2f),"Placed UI save differs.");
                     var replay=await placed.ReplayArchiveAsync(source,budget,token);
-                    Need(NativeRigidPlacementProjection.InspectCandidate(replay,token).CatalogWorld.Translation==new Vector3(.4f,.3f,.2f),"Placed UI recipe did not replay.");
+                    Need(NativeRigidPlacementProjection.InspectCandidate(replay,token).CatalogWorld==expectedPlacement.CatalogWorld,"Placed UI recipe did not replay.");
                 }
                 foreach(int width in new[]{280,540})
                 {

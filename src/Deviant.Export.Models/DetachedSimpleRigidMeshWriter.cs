@@ -30,7 +30,7 @@ public static class DetachedSimpleRigidMeshWriter
         DetachedAuthoredGpuEncoding authored,CancellationToken token=default)
         =>RewriteCore(source,storedGpu,gpuExtent,revision,expectedMetadataSha256,authored,false,token);
 
-    /// <summary>Opt-in detached variable topology for the same validated cube source profile.
+    /// <summary>Opt-in detached variable topology for the validated single-segment rigid source profile.
     /// Count fields are patched explicitly; opaque control fields remain unchanged.
     /// A changed topology is not a qualified native runtime asset.</summary>
     public static DetachedSimpleRigidMeshCandidate RewriteVariable(NativeObjectFrame source,ReadOnlySpan<byte> storedGpu,
@@ -49,45 +49,50 @@ public static class DetachedSimpleRigidMeshWriter
             source.RawPayload.Length!=348||source.PayloadExtent.Length!=348||source.WrapperFlag!=1||source.WrapperCount!=1||
             source.RawHeader.Length!=52||source.RawHeader[17]!=0||
             BinaryPrimitives.ReadUInt32LittleEndian(source.RawHeader)!=348||
-            storedGpu.Length is <34 or >2048||gpuExtent.Length!=storedGpu.Length||
+            storedGpu.Length<34||storedGpu.Length>(variable?65568:2048)||gpuExtent.Length!=storedGpu.Length||
             gpuExtent.PayloadSha256!=Hash(storedGpu)||expectedMetadataSha256!=Hash(source.RawPayload.Span))
             throw Invalid("Simple rigid source frame or exact digest changed.");
         byte[] originalMetadata=source.RawPayload.ToArray(), originalHeader=source.RawHeader.ToArray();
         if(BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(36))!=storedGpu.Length||
-            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(40))!=560||
-            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=560)
+            BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(40))!=BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))||
+            (!variable&&BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=560))
             throw Invalid("Native frame GPU descriptor extent changed.");
         var metadata=new NativeMeshDataReader();
         if(!metadata.TryRead(source,out var stock,out var diagnostic,token)||stock==null)
             throw Invalid(diagnostic??"Invalid source MESHDATA.");
         if(stock.Groups is not [var group]||group.Parts is not [var part]||stock.VertexBuffers is not [var buffer]||
-            stock.IndexCounts is not [36]||group.HeaderWord1!=0||group.HeaderWord2!=0||group.Flag1!=0||group.Flag2!=0||
-            buffer.ElementCount!=24||buffer.Flag!=0||buffer.Descriptors.Select(d=>d.Word).SequenceEqual(DescriptorWords)==false||
+            stock.IndexCounts is not [var stockIndexCount]||group.HeaderWord1!=0||group.HeaderWord2!=0||group.Flag1!=0||group.Flag2!=0||
+            buffer.ElementCount is <3 or >3276||stockIndexCount is <3 or >32760||stockIndexCount%3!=0||
+            (!variable&&(buffer.ElementCount!=24||stockIndexCount!=36))||buffer.Flag!=0||buffer.Descriptors.Select(d=>d.Word).SequenceEqual(DescriptorWords)==false||
             !buffer.Streams.Select(s=>(int)s.Stride).SequenceEqual(Strides)||buffer.Streams.Any(s=>s.InlineExtent!=null)||
             part.LeadingWord!=3||part.StoredByte!=0||part.Flags!=0||part.VertexBufferIndex!=0||part.BaseVertex!=0||
-            part.VertexCount!=24||part.IndexBufferIndex!=0||part.FirstIndex!=0||part.IndexCount!=36||
+            part.VertexCount!=buffer.ElementCount||part.IndexBufferIndex!=0||part.FirstIndex!=0||part.IndexCount!=stockIndexCount||
             part.TopologySelector!=0||part.Palette.Count!=0||part.VectorCount!=0||part.VectorExtent.Length!=0||
-            part.Control!=393536||part.Material.ResourceType!=2133||!uint.TryParse(part.Material.Id,out uint mat)||mat==0||
+            (variable?part.Control is not (393536 or 393537 or 393539):part.Control!=393536)||part.Material.ResourceType!=2133||!uint.TryParse(part.Material.Id,out uint mat)||mat==0||
             stock.ReferenceControl!=0||stock.References.Count!=0||stock.ReferenceFactor!=null||stock.StoredWord!=2139095039||
             stock.Name!=""||stock.TailWord!=uint.MaxValue||stock.TailReference!=null||stock.TailFlag1!=0||stock.TailFlag2!=0||
             stock.TailWord2!=0||stock.ClusterFlag!=0||stock.ClusterMetadata is not {Flag:0,EntryCount:0}||
             stock.BlendShapeMetadata?.Groups is not [{EntryCount:0}]||part.Bounds.Extra!=new Vector4(0,0,0,-float.MaxValue))
-            throw Invalid("Source is not the observed simple rigid cube metadata profile.");
+            throw Invalid("Source is not the observed single-part rigid split metadata profile.");
+        int stockVertexCount=checked((int)buffer.ElementCount),stockIndices=checked((int)stockIndexCount);
+        int stockDecodedSize=Align(checked(Align(stockIndices*2)+20*stockVertexCount));
+        if(stockDecodedSize>65536||BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=stockDecodedSize)
+            throw Invalid("Original GPU extent does not match the qualified single-segment stream layout.");
         var segs=new SegsContainerReader();
         var parsed=segs.Parse(storedGpu,source.Identity,revision,gpuExtent,
-            limits:new(2048,560,1),cancellationToken:token).Value??throw Invalid("Invalid stock GPU SEGS.");
-        if(parsed.Version!=1||parsed.SegmentCount!=1||parsed.DeclaredDecodedLength!=560||
+            limits:new(variable?65568:2048,stockDecodedSize,1),cancellationToken:token).Value??throw Invalid("Invalid stock GPU SEGS.");
+        if(parsed.Version!=1||parsed.SegmentCount!=1||parsed.DeclaredDecodedLength!=stockDecodedSize||
             parsed.TableEndOffset!=24||parsed.DataStartOffset!=32||parsed.RawSuffix.Length!=0||
-            parsed.Chunks is not [var chunk]||chunk.EncodedOffsetTag!=1||chunk.DecodedLengthWord!=560||
+            parsed.Chunks is not [var chunk]||chunk.EncodedOffsetTag!=1||chunk.DecodedLengthWord!=(stockDecodedSize==65536?0:stockDecodedSize)||
             parsed.DeclaredCompressedSpan!=chunk.CompressedLength||chunk.PhysicalExtent.Offset!=gpuExtent.Offset+32||
             chunk.PhysicalExtent.Length!=storedGpu.Length-32||storedGpu.Slice(24,8).IndexOfAnyExcept((byte)0)>=0||
-            parsed.DecodedPrefix.Length!=560)
+            parsed.DecodedPrefix.Length!=stockDecodedSize)
             throw Invalid("Source GPU is not the canonical observed single compressed segment.");
         // Independent read of exact source geometry ensures the source actually decodes under its
         // own metadata; no raw source is silently replaced if the observed shape is invalid.
         var decoder=new NativeMeshGeometryDecoder();
         var sourceGeometry=decoder.Decode(stock,parsed.DecodedPrefix,0,token);
-        if(sourceGeometry.Primitives is not [{Positions.Count:24,Indices.Count:36}])
+        if(sourceGeometry.Primitives is not [var stockPrimitive]||stockPrimitive.Positions.Count!=stockVertexCount||stockPrimitive.Indices.Count!=stockIndices)
             throw Invalid("Original rigid geometry count changed.");
         if(authored.Profile!=AuthoredGpuStreamProfile.ObservedRigidSplit||authored.GpuBytes.Length is <1 or >65536||
             authored.GpuSha256!=Hash(authored.GpuBytes.Span)||authored.Layouts is not [var layout]||
@@ -102,7 +107,7 @@ public static class DetachedSimpleRigidMeshWriter
         var desired=authored.GpuBytes.ToArray();
         var metadataBytes=originalMetadata.ToArray();
         int[] countOffsets=[24,33,67,79];
-        uint[] stockCounts=[24,36,24,36];
+        uint[] stockCounts=[buffer.ElementCount,stockIndexCount,buffer.ElementCount,stockIndexCount];
         uint[] newCounts=[(uint)layout.VertexCount,(uint)layout.IndexCount,(uint)layout.VertexCount,(uint)layout.IndexCount];
         for(int i=0;i<countOffsets.Length;i++)
         {

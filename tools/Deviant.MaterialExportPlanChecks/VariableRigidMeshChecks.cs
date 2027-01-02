@@ -17,6 +17,118 @@ internal static class VariableRigidMeshChecks
     private static void Reject(Action test)
     {try{test();}catch(InvalidDataException){return;}throw new Exception("Unqualified topology accepted.");}
 
+    internal static async Task DiscoverSourcesAsync(string indexPath)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token=deadline.Token;
+        var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
+        var budget=new AssetMemoryBudget(512L<<20);
+        foreach(var ordinal in new long[]{28215,39255,234130,111405})
+        {
+            var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
+            var row=snapshot.RequireRecord(ordinal);
+            using var full=await NativeContainerLease.OpenAsync(snapshot,id,budget,token);
+            Console.WriteLine($"SOURCE {ordinal}/{row.Id} size={row.StoredSize} alt={row.AlternativeSize} sha={full.StoredSource.Extent.PayloadSha256} suffix={full.Segments!.Value!.RawSuffix.Length}");
+            foreach(var o in full.Directory.Objects)
+                Console.WriteLine($"  {o.Identity.MemberPath} wrapper={o.WrapperFlag}/{o.WrapperCount} payload={o.RawPayload.Length} header={Convert.ToHexString(o.RawHeader)}");
+            foreach(var frame in full.Directory.Objects.Where(x=>x.NativeType==2130))
+            {
+                using var gpu=await NativeGpuReader.ReadAsync(full,frame.Identity,token);
+                var doc=gpu.Decoded.Value!;
+                Console.WriteLine($"  MESH {frame.NativeId} metadata={Hash(frame.RawPayload.Span)} GPU={gpu.PhysicalExtent.PayloadSha256} stored={gpu.PhysicalExtent.Length} decoded={doc.DecodedPrefix.Length} segments={doc.SegmentCount} counts={U32(frame.RawPayload.Span,24)}/{U32(frame.RawPayload.Span,33)}/{U32(frame.RawPayload.Span,67)}/{U32(frame.RawPayload.Span,79)} control={U32(frame.RawPayload.Span,103)}");
+            }
+            var catalog=snapshot.FindRecord(ordinal-1);
+            if(catalog?.Type==3)
+            {
+                using var reader=new LocalizationReferenceReader();
+                var refs=await reader.ReadAsync(snapshot,new(snapshot.IndexContentId,ordinal-1),token);
+                Console.WriteLine($" CATALOG {ordinal-1}/{catalog.Id} status={refs.Status} links={string.Join(',',refs.Relationships.Select(x=>x.Reference.ResourceType+"/"+x.Reference.Id))}");
+            }
+            full.EnsureUnchanged();
+        }
+        Need(budget.UsedBytes==0,"Source audit leaked memory.");
+    }
+    internal static async Task RunBroaderSourcesAsync(string indexPath,string directory,string cubePath,string? output=null)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token=deadline.Token;
+        var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
+        Need(snapshot.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Unpinned source.");
+        var budget=new AssetMemoryBudget(768L<<20);
+        if(output!=null)
+        {
+            output=Path.GetFullPath(output);
+            string relative=Path.GetRelativePath(snapshot.SourceRoot,output);
+            Need(Directory.Exists(output)&&(Path.IsPathRooted(relative)||relative==".."||
+                relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal)),
+                "Fixture output must be an existing directory outside the installed game.");
+            for(var d=new DirectoryInfo(output);d!=null;d=d.Parent)
+                Need((d.Attributes&FileAttributes.ReparsePoint)==0,"Redirected fixture directory.");
+        }
+        foreach(var (ordinal,nativeId,vertices,indices,control,metaHash,gpuHash) in new (long,uint,uint,uint,uint,string,string)[]
+        {
+            (28215,194092,220,720,393539,"3409cb1ebede853a5bb0b08e30b8cbc0a1e95211ebe62dbe854d39f5bdf75421","fdd5697d48569c593fd7f49c1863966ce0785a3da9ae333c0790802678011ae3"),
+            (39255,194093,560,2970,393537,"4247bd0d3ced73764c44b3e79cc7a0cf6594012c2163c88c6e3b1fd71718c4e4","a7465c6c21dde582285b24bf51287618300928a32d36a5b99343bd512bd9f330")
+        })
+        {
+            var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
+            using var full=await NativeContainerLease.OpenAsync(snapshot,id,budget,token);
+            var stored=full.StoredSource;var row=snapshot.RequireRecord(ordinal);
+            var frame=full.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==nativeId);
+            Need(Hash(frame.RawPayload.Span)==metaHash&&U32(frame.RawPayload.Span,24)==vertices&&U32(frame.RawPayload.Span,33)==indices&&U32(frame.RawPayload.Span,103)==control,"Original metadata changed.");
+            var tex=full.Directory.Objects.Single(x=>x.NativeType==2133&&x.WrapperFlag==1);
+            int oldTexture=(int)U32(tex.RawHeader,44);
+            byte[] cube=await File.ReadAllBytesAsync(cubePath,token);
+            byte[] cubeWire=await NativeRigidMeshRecipe.CreateForSelectionAsync(snapshot,new(snapshot.IndexContentId,ordinal-1),frame.Identity,cube,budget,token);
+            using(var cubeRecipe=NativeRigidMeshRecipe.Read(cubeWire,budget,token))
+                Need(cubeRecipe.Receipt.Version==2,"Legacy version used for a larger source.");
+            foreach(string fixture in new[]{"original-prism","original-column"})
+            {
+                byte[] glb=await File.ReadAllBytesAsync(Path.Combine(directory,fixture+".glb"),token);
+                using var imported=AuthoredStaticMeshImporter.ReadGlb(glb,budget.Reserve,token);
+                using var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit,token);
+                int sourceGpuSize=(int)U32(frame.RawHeader,36);
+                var sourceGpu=full.Segments!.Value!.RawSuffix.AsSpan(0,sourceGpuSize);
+                var gpuExtent=full.Segments.Value.RawSuffixExtent! with{Length=sourceGpuSize,PayloadSha256=gpuHash};
+                var badMeta=frame.RawPayload.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(badMeta.AsSpan(103),393538);
+                // Correct digest alone must not authorize an unqualified byte layout.
+                Reject(()=>DetachedSimpleRigidMeshWriter.RewriteVariable(frame with{RawPayload=badMeta},
+                    full.Segments.Value.RawSuffix.AsSpan(0,sourceGpuSize),gpuExtent,full.Revision,Hash(badMeta),encoded,token));
+                var replacement=DetachedRigidContainerWriter.RewriteVariable(stored.OriginalBytes.Span,id,full.Revision,stored.Extent,row.AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
+                var actual=replacement.Mesh.Geometry.Primitives.Single();var expected=encoded.Reconstructed.Primitives.Single();
+                Need(actual.Positions.SequenceEqual(expected.Positions)&&actual.Indices.SequenceEqual(expected.Indices)&&actual.Normals!.SequenceEqual(expected.Normals!)&&actual.TextureCoordinates![0].SequenceEqual(expected.TextureCoordinates![0])&&U32(replacement.Mesh.MetadataBytes.Span,103)==control,"Authored geometry or control differs.");
+                var parsed=new SegsContainerReader().Parse(replacement.StoredBytes.Span,id,full.Revision,stored.Extent with{Length=replacement.StoredBytes.Length,PayloadSha256=replacement.StoredSha256},(uint)replacement.AlternativeSize,new(1<<20,1<<20,16),token).Value!;
+                int texture=(int)U32(parsed.DecodedPrefix,(int)tex.HeaderExtent.Offset+44);
+                Need(parsed.RawSuffix.AsSpan(texture).SequenceEqual(full.Segments!.Value!.RawSuffix.AsSpan(oldTexture))&&texture%16==0,"Original texture changed.");
+                byte[] wire=await NativeRigidMeshRecipe.CreateForSelectionAsync(snapshot,new(snapshot.IndexContentId,ordinal-1),frame.Identity,glb,budget,token);
+                using var recipe=NativeRigidMeshRecipe.Read(wire,budget,token);
+                Need(recipe.Receipt.Version==2&&(await recipe.ReplayArchiveAsync(snapshot,budget,token)).StoredSha256==replacement.StoredSha256,"Recipe replay differs.");
+                var bundle=await NativeRigidArchivePreview.CreateAsync(snapshot,recipe,budget,token);
+                Need(bundle.ContainerSha256==replacement.StoredSha256&&bundle.RetailIdCollision&&!bundle.CanRegisterLive,"Detached standalone preview differs.");
+                Reject(()=>DetachedRigidContainerWriter.Rewrite(stored.OriginalBytes.Span,id,full.Revision,stored.Extent,row.AlternativeSize,nativeId,metaHash,gpuHash,encoded,token));
+                Reject(()=>DetachedRigidContainerWriter.RewriteVariable(stored.OriginalBytes.Span,id,full.Revision,stored.Extent,row.AlternativeSize,nativeId,new string('0',64),gpuHash,encoded,token));
+                if(output!=null)
+                {
+                    string target=Path.Combine(output,ordinal+"-"+fixture+".dmsh");
+                    using var file=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                    file.Write(wire);file.Flush(true);
+                }
+                Console.WriteLine($"PASS BROADER RIGID {ordinal} {vertices}v/{indices}i -> {fixture} {actual.Positions.Count}v/{actual.Indices.Count}i; exact texture, opaque control {control}, recipe={Hash(wire)}, candidate={replacement.StoredSha256}");
+            }
+            full.EnsureUnchanged();
+        }
+        foreach(var (ordinal,nativeId) in new (long,uint)[]{(234130,227767),(111405,194742)})
+        {
+            using var full=await NativeContainerLease.OpenAsync(snapshot,new(snapshot.IndexContentId,ordinal),budget,token);
+            using var imported=AuthoredStaticMeshImporter.ReadGlb(File.ReadAllBytes(Path.Combine(directory,"original-prism.glb")),budget.Reserve,token);
+            using var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit,token);
+            var frame=full.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==nativeId);
+            using var gpu=await NativeGpuReader.ReadAsync(full,frame.Identity,token);
+            Reject(()=>DetachedRigidContainerWriter.RewriteVariable(full.StoredSource.OriginalBytes.Span,new(snapshot.IndexContentId,ordinal),full.Revision,full.StoredSource.Extent,snapshot.RequireRecord(ordinal).AlternativeSize,nativeId,Hash(frame.RawPayload.Span),gpu.PhysicalExtent.PayloadSha256!,encoded,token));
+            Console.WriteLine($"PASS unsupported source rejected {ordinal}/{nativeId}");
+        }
+        Need(budget.UsedBytes==0,"Broader mesh QA leaked budget.");
+    }
     internal static async Task RunAsync(string indexPath,string directory)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));

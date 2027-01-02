@@ -479,3 +479,36 @@ retention, reset and unload at 280/540px in both themes. These are
 detached editor tests, not in-game loading.
 
 The same Mesh editor file picker reopens a matching existing .dmsh, verifies the exact selected catalog/member and local replay before replacing the active draft, restores its saved offset, and preserves every original wire byte on re-save. The actual placed prism roundtrip and deliberately corrupted recipe rejection passed both themes; reset restores the original mesh-only recipe.
+
+### Qualified larger original static geometry
+
+The variable (v2) recipe path now admits original single-part rigid
+MESHDATA41 sources with the observed exact 348-byte metadata profile,
+one index/vertex buffer, 16-bit triangle indices and split streams
+4/12/4/0, a canonical single compressed GPU segment, and bounded decoded
+extent. The four original count fields and both frame length fields must
+agree with the independently decoded source bytes. Only the observed
+opaque control values 393536/393537/393539 are admitted and retained
+verbatim; their runtime meaning is not inferred. Unknown controls,
+multisegment original GPU and multiple GPU mesh/material package layouts
+still fail. Legacy v1 remains limited to its original 24/36 profile.
+
+A second source with 220 vertices/720 indices (catalog 28214, native
+194092) and a third with 560 vertices/2970 indices (catalog 39254, native
+194093) each accepted the original-authored prism and tapered column
+topologies; an authored cube with either larger original uses v2.
+The four exact candidate roundtrips preserve the original material
+package byte-for-byte. Both local two-row archive fixtures cold reopened
+with all nine native DEP entries, a complete material and no loader
+issues. The RTX 4080 viewport captured 85,175 and 51,384 foreground
+pixels respectively with stable repeat/empty/restore, plus a distinct
+second angle. Both sources also passed the full model-view Mesh tab
+workflow at 280/540px, in both themes, including placement, save/reopen,
+cancellation/invalid-input retention and zero reset. The previous
+byte-exact cube receipts and full material regression suite still pass.
+
+Actual source profiles with a multisegment 76,416-byte GPU (234130) and
+multiple mesh/material packages (111405) remain refused. The source
+editor panel presents candidates based on the bounded rigid geometry
+shape; full native and dependency proof occurs before a recipe is
+accepted. This is still detached local preview, not live game mod loading.
