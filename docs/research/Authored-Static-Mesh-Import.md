@@ -132,3 +132,23 @@ rendering are not yet qualified. No retail file or live object is changed.
 
 Reproduce with --find-simple-mesh <local BigFile_PC.idx> and
 --pinned-rigid-replacement <local BigFile_PC.idx> <authored cube.glb>.
+
+## Detached complete type-29 resource
+
+Both stock resources place the mesh GPU package at raw-suffix offset 0 and
+its associated original texture package at offset 208. Their zero padding
+is 8 and 4 bytes respectively, exactly the observed 16-byte alignment.
+The replacement GPU package is 193 bytes and the same 208-byte aligned
+texture boundary remains valid. The native DC_DATA logical extent and
+indexed alternative size are therefore unchanged. The new writer rebuilds
+only affected outer SEGS compression, retains unchanged compressed chunks,
+checks the complete directory and nested mesh/texture decodes, and rejects
+nonzero padding, stale source digests, and alternative-size disagreement.
+The original stock texture package remains byte-for-byte identical.
+
+Actual detached complete resources: 1619 (30,201 to 30,343 bytes; alternate
+19,422), and 137158 (43,711 to 43,789 bytes; alternate 20,097). Both reopen
+through independent SEGS/DC_INFO/DC_DATA/mesh readers, with all other frames
+unchanged. Five stale/opaque/invalid cases per source are refused. These
+are complete candidate resource payloads in memory, not an installed mod or
+a claim of dependency resolution, rendering, or native loader compatibility.

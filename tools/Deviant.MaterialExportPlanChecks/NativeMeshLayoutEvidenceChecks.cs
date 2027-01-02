@@ -34,6 +34,33 @@ internal static class NativeMeshLayoutEvidenceChecks
             {
                 var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
                 using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,id,budget,token);
+                using(var full=await NativeContainerLease.OpenAsync(snapshot,id,budget,token))
+                {
+                    var storedSource=full.StoredSource;
+                    var candidate=DetachedRigidContainerWriter.Rewrite(storedSource.OriginalBytes.Span,id,full.Revision,
+                        storedSource.Extent,snapshot.RequireRecord(ordinal).AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
+                    var actualRow=snapshot.RequireRecord(ordinal);
+                    if(candidate.NativeWrite!="Unsupported"||candidate.AlternativeSize!=actualRow.AlternativeSize||
+                        Convert.ToHexStringLower(SHA256.HashData(candidate.StoredBytes.Span))!=candidate.StoredSha256)
+                        throw new InvalidDataException("Detached container receipt differs.");
+                    var raw=storedSource.OriginalBytes.ToArray();var extent=storedSource.Extent;
+                    void Reject(byte[] bytes,SourceExtent sourceExtent,uint alt,string mh,string gh)
+                    {
+                        try{DetachedRigidContainerWriter.Rewrite(bytes,id,full.Revision,sourceExtent,alt,nativeId,mh,gh,encoded,token);
+                            throw new Exception("Unqualified detached container accepted.");}
+                        catch(InvalidDataException){}
+                    }
+                    Reject(raw,extent,actualRow.AlternativeSize+1,metaHash,gpuHash);
+                    Reject(raw,extent,actualRow.AlternativeSize,new string('0',64),gpuHash);
+                    Reject(raw,extent,actualRow.AlternativeSize,metaHash,new string('0',64));
+                    int gap=checked((int)(full.Segments!.Value!.RawSuffixExtent!.Offset-extent.Offset))+(ordinal==1619?200:204);
+                    raw[gap]=1;
+                    Reject(raw,extent,actualRow.AlternativeSize,metaHash,gpuHash);
+                    Reject(raw,extent with{PayloadSha256=Convert.ToHexStringLower(SHA256.HashData(raw))},
+                        actualRow.AlternativeSize,metaHash,gpuHash);
+                    full.EnsureUnchanged();
+                    Console.WriteLine($"PASS ACTUAL DETACHED TYPE29 {ordinal}: {storedSource.OriginalBytes.Length}->{candidate.StoredBytes.Length} bytes, alt={candidate.AlternativeSize}, sha={candidate.StoredSha256}, no runtime write.");
+                }
                 var frame=lease.Directory.Objects.Single(f=>f.NativeId==nativeId&&f.NativeType==2130);
                 using var gpu=await NativeGpuReader.ReadAsync(lease,frame.Identity,token);
                 if(gpu.PhysicalExtent.PayloadSha256!=gpuHash)throw new InvalidDataException("Pinned GPU package digest changed.");
