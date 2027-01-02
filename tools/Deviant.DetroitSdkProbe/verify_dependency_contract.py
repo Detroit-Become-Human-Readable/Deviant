@@ -99,6 +99,112 @@ def verify_instructions(exe):
     print("No claim about other consumers, runtime allocation, or callable loader ABI.")
 
 
+def verify_archive_lifecycle(exe):
+    """Verify observed wrapper behavior only, not a supported call ABI."""
+    pe = pefile.PE(data=exe, fast_load=True)
+    base = pe.OPTIONAL_HEADER.ImageBase
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    spans = [
+        (0x1407c9500, 0x1407c965a), (0x1407c9670, 0x1407c97c6),
+        (0x140696f90, 0x14069725e), (0x140697260, 0x140697531),
+        (0x14053d1f0, 0x14053d2d4), (0x14053d440, 0x14053d647),
+        (0x14053d650, 0x14053d8d4), (0x140528d90, 0x140528ecc),
+        (0x14053cd30, 0x14053ce27),
+    ]
+    decoded = {}
+    for start, end in spans:
+        decoded.update((i.address, i) for i in
+                       md.disasm(pe.get_data(start - base, end - start), start))
+    anchors = {
+        # Both script wrappers discard any operation result.
+        0x1407c963b: ("call", "0x140696f90"),
+        0x1407c964c: ("xor", "eax, eax"),
+        0x1407c97ab: ("call", "0x140697260"),
+        0x1407c97bc: ("xor", "eax, eax"),
+        # Add first invokes the stem-based removal path, then registers
+        # before loading. It never checks the returned load status here.
+        0x140696fcb: ("call", "0x140697260"),
+        0x1406971a7: ("mov", "edx, 0x230"),
+        0x1406971e6: ("call", "0x140528250"),
+        0x140697208: ("mov", "r9d, 3"),
+        0x14069721c: ("call", "0x14053d1f0"),
+        0x140697221: ("mov", "rbx, rax"),
+        0x140697227: ("call", "0x140528d90"),
+        0x14069722c: ("mov", "byte ptr [rbx + 0x90], 1"),
+        0x140697236: ("call", "0x140598e30"),
+        0x140528e9e: ("lea", "rdx, [rsp + 0x30]"),
+        0x140528eab: ("xor", "bl, bl"),
+        0x140528eb8: ("movzx", "eax, bl"),
+        # Registry record stores role, archive pointer and supplied name.
+        0x14053d233: ("mov", "edx, 0xa8"),
+        0x14053d2a7: ("call", "0x1405c8f10"),
+        0x14053d2ac: ("mov", "dword ptr [rbx + 0x58], edi"),
+        0x14053d2af: ("mov", "qword ptr [rbx + 0x60], rsi"),
+        0x14053d2b9: ("call", "0x14053d440"),
+        0x14053d49f: ("cmp", "r9d, 3"),
+        0x14053d4a9: ("lea", "rbx, [rdi + 0x178]"),
+        0x14053d4ca: ("shr", "rcx, 1"),
+        0x14053d4cd: ("lea", "r8, [rax + rcx*8]"),
+        0x14053d4de: ("mov", "dword ptr [rbx + 8], eax"),
+        0x14053d4ef: ("mov", "qword ptr [r8], rax"),
+        # Dependency fallback searches this list backwards, not a
+        # general proof that resource overrides have that precedence.
+        0x14053cdaa: ("mov", "eax, dword ptr [rbp + 0x180]"),
+        0x14053cdb2: ("sub", "eax, 1"),
+        0x14053cdc0: ("mov", "rax, qword ptr [rbp + 0x178]"),
+        0x14053cdcb: ("cmp", "r9, r14"),
+        0x14053ce1f: ("sub", "rdi, 1"),
+        # Removal searches by first matching name length and bytes.
+        # There is no role check in the name-match loop.
+        0x140697458: ("mov", "edi, dword ptr [r13 + 0x180]"),
+        0x14069745f: ("shr", "edi, 1"),
+        0x140697467: ("mov", "rsi, qword ptr [r13 + 0x178]"),
+        0x140697486: ("movsxd", "r8, dword ptr [rax + 0x50]"),
+        0x14069748a: ("cmp", "r8d, r14d"),
+        0x1406974a7: ("call", "0x140d6038e"),
+        0x1406974ae: ("je", "0x1406974b8"),
+        0x1406974cc: ("call", "0x14053d650"),
+        0x1406974d5: ("call", "0x140528ed0"),
+        0x1406974dd: ("call", "0x140599050"),
+        0x1406974eb: ("call", "0x14053d650"),
+        0x140697500: ("call", "0x140d5ecdc"),
+        # The resource-cleanup pass obtains a class then a typed ID
+        # and calls a release operation; ownership is not proved.
+        0x14053d7ba: ("mov", "esi, dword ptr [rcx]"),
+        0x14053d7bf: ("call", "0x1405665b0"),
+        0x14053d7df: ("call", "0x140589480"),
+        0x14053d7ec: ("call", "0x140578750"),
+        0x14053d853: ("cmp", "qword ptr [rdx + rax*8], rbp"),
+        0x14053d8b7: ("call", "0x1401731c0"),
+    }
+    for address, expected in anchors.items():
+        i = decoded.get(address)
+        need(i is not None and (i.mnemonic, i.op_str) == expected,
+             f"Archive lifecycle evidence differs at {address:x}")
+    suffixes = (b".idx", b".dbg", b".dep", b".dat")
+    for address, suffix in zip(
+            (0x14069700e, 0x14069707a, 0x1406970e6, 0x140697152), suffixes):
+        i = decoded[address]
+        need(i.mnemonic == "lea" and i.operands[1].mem.base == capstone.x86.X86_REG_RIP,
+             "Unexpected archive suffix reference")
+        target = i.address + i.size + i.operands[1].mem.disp
+        need(pe.get_data(target - base, len(suffix) + 1) == suffix + b"\0",
+             "Unexpected archive suffix")
+    # All instructions between the archive load and subsequent
+    # enumeration must be precisely this straight-line sequence.
+    after = [(i.mnemonic, i.op_str) for a, i in decoded.items()
+             if 0x140697227 <= a <= 0x140697236]
+    need(after == [
+        ("call", "0x140528d90"),
+        ("mov", "byte ptr [rbx + 0x90], 1"),
+        ("mov", "rcx, rbx"),
+        ("call", "0x140598e30"),
+    ], "Archive load status handling changed")
+    print(f"PASS {len(anchors)} lifecycle anchors and four filename suffixes")
+    print("Add registers before load, returns no success status, and removes by matching name; "
+          "unload ownership/override behavior is not qualified.")
+
 def inspect_table(idx, dep):
     need(idx[:20] == dep[:20] == MAGIC, "Unexpected header magic")
     need(struct.unpack_from(">I", idx, 20)[0] == struct.unpack_from(">I", dep, 20)[0] == 18,
@@ -173,6 +279,7 @@ def main():
     idx = read_exact(root, "BigFile_PC.idx", IDX_SHA, 10465049)
     dep = read_exact(root, "BigFile_PC.dep", DEP_SHA, 26030856)
     verify_instructions(exe)
+    verify_archive_lifecycle(exe)
     inspect_table(idx, dep)
 
 

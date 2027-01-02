@@ -297,3 +297,42 @@ wrong-version scene-global and physics records distinguish typed
 sites from opaque matches. All audits retain CanRemap=false:
 no fresh IDs, global runtime objects, stock asset writes or
 in-game creation have been qualified by the research.
+
+### Native archive registration and removal semantics (exact retail build)
+
+The version-pinned wrapper audit now verifies another 50 instruction
+anchors and four literal suffix references in the installed executable.
+Both GameManager AddBigFile and RemoveBigFile wrappers discard their
+operation's result and return zero (0x1407C964C / 0x1407C97BC). A
+zero result is not a successful load receipt.
+
+The AddBigFile core at 0x140696F90 first invokes the same name-based
+removal routine. It then constructs the .idx, .dbg, .dep and .dat paths
+by appending exact four-byte suffixes. It allocates a 0x230-byte
+archive, constructs it, registers a separate 0xA8-byte record with role
+3, then calls the native archive loader. The record is appended to the
+manager's list at +0x178 (encoded count at +0x180). The loader can
+return failure, but the add core immediately sets record byte +0x90
+and calls the subsequent enumeration without checking that result.
+Thus neither wrapper result nor this byte alone proves sound loading.
+
+The removal routine builds the same suffixed name, searches the list
+for the first equal name length/bytes, without a role check in that
+search. It invokes a resource-cleanup pass before closing and
+destroying the record. In that cleanup pass 0x14053D650, the code
+enumerates archive entries and obtains a class and typed ID before
+calling 0x140589480 and 0x140578750; we have not established that these
+operations exclusively affect objects owned by the requested archive.
+The subsequent record erasure matches pointer identity. The dependency
+fallback in 0x14053CD30 searches the same list in reverse order after
+the selected archive, but this is only one dependency lookup, not
+proof of general resource collision precedence.
+
+These observations change the runtime acceptance requirements:
+a non-colliding, exact archive identity; verified inputs before
+registration; positive observation of loaded records/resources rather
+than wrapper success; and independently established cleanup ownership.
+An original-ID detached preview cannot be treated as a disposable
+in-game overlay. No invalid archive registration or removal was
+executed. The read-only verifier now reports 78 instruction anchors,
+four literal suffixes and the earlier full dependency corpus census.
