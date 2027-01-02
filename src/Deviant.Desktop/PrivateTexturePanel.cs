@@ -29,9 +29,11 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
     internal readonly Button Open = Command("Open project folder…"), Reload = Command("Reload"), CloseProject = Command("Close project");
     internal readonly Button Pick = Command("Preview PNG or DDS…"), Apply = Command("Save replacement"),
         Discard = Command("Discard draft"), Undo = Command("Undo replacement"), Cancel = Command("Cancel");
+    internal readonly Button ExportSaved = Command("Export saved PNG…"), ExportOriginal = Command("Export original PNG…");
     internal readonly Image Original = Preview("Original texture"), Saved = Preview("Saved texture"), Draft = Preview("Unsaved replacement");
     internal Func<string?> ChooseFolder { get; set; }
     internal Func<string?> ChooseImage { get; set; }
+    internal Func<bool, string?> ChooseExport { get; set; }
     internal Task Running { get; private set; } = Task.CompletedTask;
     internal ProjectTextureCheckpoint? Current { get; private set; }
     private string? folder;
@@ -54,6 +56,13 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         {
             var dialog = new OpenFileDialog { Title = "Preview a replacement",
                 Filter = "PNG or DDS texture|*.png;*.dds" };
+            return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
+        };
+        ChooseExport = useOriginal =>
+        {
+            var dialog = new SaveFileDialog { Title = useOriginal ? "Export the original texture" : "Export the saved texture",
+                Filter = "PNG texture|*.png", DefaultExt = ".png", AddExtension = true,
+                FileName = useOriginal ? "original.png" : "saved.png", CheckPathExists = true, OverwritePrompt = false };
             return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
         };
         SetResourceReference(BackgroundProperty, "SurfaceBackground");
@@ -80,7 +89,7 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         var footer = Label("Edits stay in this project. Game files are unchanged.");
         footer.Margin = new Thickness(0, 10, 0, 0);
         footer.FontSize = 12;
-        var actions = new WrapPanel { Children = { Pick, Apply, Discard, Undo, Cancel } };
+        var actions = new WrapPanel { Children = { Pick, Apply, Discard, Undo, Cancel, ExportSaved, ExportOriginal } };
         var commands = new WrapPanel { Children = { Open, Reload, CloseProject } };
         foreach (var child in new FrameworkElement[] { title, hint, FolderPath, commands, properties, pictures, actions, Status, footer })
             layout.Children.Add(child);
@@ -96,7 +105,7 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
             Saved.Height = Draft.Height = Original.Height = height;
         };
         Cancel.Click += (_, _) => { if (!IsWriting) pending?.Cancel(); };
-        foreach (var button in new[] { Open, Reload, CloseProject, Pick, Apply, Discard, Undo })
+        foreach (var button in new[] { Open, Reload, CloseProject, Pick, Apply, Discard, Undo, ExportSaved, ExportOriginal })
             button.Click += (_, _) => { if (button.IsEnabled && !busy && !disposed) Running = Execute(button); };
         Refresh();
     }
@@ -139,6 +148,10 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         Apply.IsEnabled = Discard.IsEnabled = available && draft != null;
         Undo.IsEnabled = available && Current?.Texture.ReplacementSha256 != null;
         bool edited = Current?.Texture.ReplacementSha256 != null;
+        ExportSaved.IsEnabled = available && Current != null && draft == null;
+        ExportOriginal.IsEnabled = ExportSaved.IsEnabled && edited;
+        ExportSaved.Visibility = Current != null && draft == null ? Visibility.Visible : Visibility.Collapsed;
+        ExportOriginal.Visibility = edited && draft == null ? Visibility.Visible : Visibility.Collapsed;
         var readOnlyTask = busy && !IsWriting && pending != null;
         Open.Visibility = folder == null && !busy ? Visibility.Visible : Visibility.Collapsed;
         Reload.Visibility = CloseProject.Visibility = available && folder != null && draft == null ?
@@ -189,11 +202,54 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         }
     }
 
+    /// <summary>Publish a new file only after the full export succeeds. Never write inside a project or game folder.</summary>
+    private void ExportFile(string project, ProjectTextureCheckpoint checkpoint, string destination,
+        bool useOriginal, CancellationToken token)
+    {
+        CheckFolder(project);
+        if (!Path.IsPathFullyQualified(destination) || destination.StartsWith(@"\\", StringComparison.Ordinal) ||
+            destination.StartsWith("//", StringComparison.Ordinal))
+            throw new InvalidDataException("Choose a local PNG file.");
+        var full = Path.GetFullPath(destination);
+        if (!string.Equals(Path.GetExtension(full), ".png", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(full).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException("Choose a PNG filename.");
+        var parent = Path.GetDirectoryName(full)!;
+        void ValidateDestination()
+        {
+            CheckFolder(parent);
+            for (var dir = new DirectoryInfo(parent); dir != null; dir = dir.Parent)
+                if (string.Equals(dir.FullName, project, StringComparison.OrdinalIgnoreCase) ||
+                    File.Exists(Path.Combine(dir.FullName, "original.etf")) && Directory.Exists(Path.Combine(dir.FullName, "edits")))
+                    throw new InvalidDataException("Choose a location outside private project folders.");
+            if (Path.Exists(full)) throw new IOException("The export file already exists. Choose a new name.");
+        }
+        ValidateDestination();
+        token.ThrowIfCancellationRequested();
+        var temporary = Path.Combine(parent, $".deviant-export-{Guid.NewGuid():N}.tmp");
+        bool created = false;
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                Store.ExportPng(project, checkpoint, stream, budget, useOriginal, token);
+                stream.Flush(flushToDisk: true);
+            }
+            token.ThrowIfCancellationRequested();
+            ValidateDestination();
+            File.Move(temporary, full, overwrite: false);
+            created = false;
+        }
+        finally { if (created) File.Delete(temporary); }
+    }
+
     private async Task Execute(Button command)
     {
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         pending = request;
         bool save = command == Apply, undo = command == Undo;
+        bool export = command == ExportSaved || command == ExportOriginal;
         IsWriting = save || undo;
         busy = true; Refresh();
         var token = request.Token;
@@ -202,6 +258,20 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         {
             if (command == CloseProject) { Reset(); Status.Text = "Project closed."; return; }
             if (command == Discard) { DropDraft(); Status.Text = "Draft discarded. The saved texture is unchanged."; return; }
+            if (export)
+            {
+                bool useOriginal = command == ExportOriginal;
+                var file = ChooseExport(useOriginal);
+                if (file == null) return;
+                var selected = Current!;
+                var root = folder!;
+                Status.Text = "Exporting verified texture pixels…";
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                token.ThrowIfCancellationRequested();
+                await Task.Run(() => ExportFile(root, selected, file, useOriginal, token), token);
+                if (!disposed) Status.Text = $"Exported {Path.GetFileName(file)}. Project unchanged.";
+                return;
+            }
             if (command == Pick)
             {
                 var file = ChooseImage();
@@ -255,8 +325,9 @@ internal sealed class PrivateTexturePanel : UserControl, IAsyncDisposable
         catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or
             InvalidOperationException or NotSupportedException or UnauthorizedAccessException or OverflowException)
         {
-            if (command != Pick) { Reset(); }
+            if (command != Pick && !export) { Reset(); }
             Status.Text = committed ? "The project changed on disk. Reopen it to verify the result." :
+                export ? "PNG export unavailable. Choose a new PNG outside game and project folders, or reload the project." :
                 command == Pick ? "Preview unavailable. Check the dimensions, color space, format and saved revision." :
                 "Project unavailable or changed. Reopen it before editing.";
         }

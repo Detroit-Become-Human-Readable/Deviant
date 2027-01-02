@@ -82,6 +82,25 @@ internal static class ProjectTextureStoreChecks
                 edited.Texture.Mip.DecodedSha256 == Hash(bgra) && Store.Read(path, edited, budget).SequenceEqual(desired),
                 "Reopened edit changed pixels or padding.");
             Restart(path, edited);
+            // Export is a read of the exact reviewed checkpoint, not a color-converted display bitmap.
+            using var png = new MemoryStream();
+            Store.ExportPng(path, edited, png, budget);
+            var exported = ProjectPngTexture.ToDds(png.ToArray(), edited.Texture.IsSrgb);
+            Need(exported.AsSpan(148).SequenceEqual(dds.AsSpan(148)),
+                "PNG export lost straight-alpha RGB or changed color-space bytes.");
+            using var originalPng = new MemoryStream();
+            Store.ExportPng(path, edited, originalPng, budget, original: true);
+            var exportedOriginal = ProjectPngTexture.ToDds(originalPng.ToArray(), edited.Texture.IsSrgb);
+            var originalRgba = original.AsSpan(64, bgra.Length).ToArray();
+            for (int i = 0; i < originalRgba.Length; i += 4)
+                (originalRgba[i], originalRgba[i + 2]) = (originalRgba[i + 2], originalRgba[i]);
+            Need(exportedOriginal.AsSpan(148).SequenceEqual(originalRgba),
+                "Original PNG export did not retain the original texture.");
+            using var refused = new MemoryStream();
+            Reject<IOException>(() => Store.ExportPng(path, initial, refused, budget));
+            Reject<OperationCanceledException>(() => Store.ExportPng(path, edited, refused, budget, token: new(true)));
+            Need(refused.Length == 0 && Store.Open(path, budget) == edited && budget.UsedBytes == 0,
+                "Refused or successful export mutated the project or leaked budget.");
             Reject<IOException>(() => Store.Apply(path, initial, dds, budget));
             Reject<IOException>(() => Store.Read(path, initial, budget));
             Reject<IOException>(() => Store.Undo(path, edited with { JournalSha256 = new string('0', 64) }, budget));

@@ -95,6 +95,38 @@ public static class ProjectTextureStore
         return pixels!;
     }
 
+    /// <summary>Export the exact reviewed saved or original private mip as straight-alpha PNG.
+    /// The caller owns the output stream; this operation never changes project history.
+    /// </summary>
+    public static void ExportPng(string directory, ProjectTextureCheckpoint expected, Stream destination,
+        AssetMemoryBudget budget, bool original = false, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(budget);
+        if (!destination.CanWrite) throw new ArgumentException("The PNG destination is not writable.", nameof(destination));
+        token.ThrowIfCancellationRequested();
+        var mip = expected.Texture.Mip;
+        long length = checked((long)mip.Width * mip.Height * 4);
+        if (mip.Width <= 0 || mip.Height <= 0 || length > MaterialOverrideManifest.MaximumReplacementBytes)
+            throw new InvalidDataException("Unexpected private texture bounds.");
+        using var reservation = budget.Reserve(checked(length + (long)mip.Width * 4 + (256L << 10)),
+            "private texture PNG export");
+        byte[] pixels = original ? PreviewOriginalBgra(directory, expected, budget, token) :
+            PreviewBgra(directory, expected, budget, token: token);
+        if (pixels.LongLength != length) throw new InvalidDataException("Unexpected private texture export extent.");
+        var pixelHash = Hash(pixels);
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            if ((i & 0xffff) == 0) token.ThrowIfCancellationRequested();
+            (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
+        }
+        var surface = TextureSurface.RestoreRgba8(mip.Width, mip.Height, pixels, false, expected.Texture.IsSrgb,
+            0, TextureStorageFormat.Bgra8, "BGRA8", pixelHash, new TextureSubresourceSelection(), null, null);
+        token.ThrowIfCancellationRequested();
+        PngTextureWriter.Write(destination, surface, cancellationToken: token);
+    }
+
     public static ProjectTextureCheckpoint Undo(string directory, ProjectTextureCheckpoint expected,
         AssetMemoryBudget budget, CancellationToken token = default) =>
         Process(directory, expected, budget, Operation.Undo, [], token, out _);

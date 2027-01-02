@@ -100,8 +100,48 @@ internal static class PrivateTexturePanelChecks
                     await Click(panel.Open);
                     Need(panel.Current == initial && !panel.Undo.IsEnabled && !panel.Apply.IsEnabled &&
                         panel.FolderPath.Text.EndsWith(path, StringComparison.Ordinal), "Initial state or folder.");
-                    Render("original", panel.Pick, panel.Saved, panel.FolderPath, panel.Reload, panel.CloseProject);
+                    Render("original", panel.Pick, panel.Saved, panel.FolderPath, panel.Reload, panel.CloseProject, panel.ExportSaved);
                     var original = Pixels(panel.Saved);
+                    Need(panel.ExportSaved.IsEnabled && !panel.ExportOriginal.IsEnabled, "Initial export controls.");
+                    string exportedPath = Path.Combine(root.FullName, "saved.png");
+                    panel.ChooseExport = _ => null;
+                    await Click(panel.ExportSaved);
+                    Need(!File.Exists(exportedPath) && panel.Current == initial, "Cancelled export changed state.");
+                    panel.ChooseExport = _ => Path.Combine(path, "forbidden.png");
+                    await Click(panel.ExportSaved);
+                    Need(!File.Exists(Path.Combine(path, "forbidden.png")) && panel.Current == initial,
+                        "Export entered the private project or lost the view.");
+                    string cancelledPath = Path.Combine(root.FullName, "cancelled.png");
+                    panel.ChooseExport = _ => cancelledPath;
+                    panel.ExportSaved.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Need(panel.Cancel.Visibility == Visibility.Visible, "Export has no in-flight cancel.");
+                    await Click(panel.Cancel);
+                    Need(!File.Exists(cancelledPath) && panel.Current == initial, "Cancelled export created an output.");
+                    string protectedDir = Path.Combine(root.FullName, "game-fixture");
+                    Directory.CreateDirectory(protectedDir);
+                    string protectedIndex = Path.Combine(protectedDir, "BigFile_PC.idx");
+                    try
+                    {
+                        File.WriteAllBytes(protectedIndex, [1,2,3]);
+                        panel.ChooseExport = _ => Path.Combine(protectedDir, "forbidden.png");
+                        await Click(panel.ExportSaved);
+                        Need(!File.Exists(Path.Combine(protectedDir, "forbidden.png")) && panel.Current == initial,
+                            "Export wrote into a guarded game folder.");
+                    }
+                    finally { File.Delete(protectedIndex); Directory.Delete(protectedDir); }
+                    panel.ChooseExport = _ => exportedPath;
+                    await Click(panel.ExportSaved);
+                    Need(File.Exists(exportedPath) && panel.Current == initial, "Original export failed.");
+                    byte[] originalExport = File.ReadAllBytes(exportedPath);
+                    var decodedOriginal = ProjectPngTexture.ToDds(originalExport, srgb);
+                    var rawOriginal = ProjectTextureStore.PreviewBgra(path, initial, budget);
+                    for (int i = 0; i < rawOriginal.Length; i += 4)
+                        (rawOriginal[i], rawOriginal[i + 2]) = (rawOriginal[i + 2], rawOriginal[i]);
+                    Need(decodedOriginal.AsSpan(148).SequenceEqual(rawOriginal), "Export changed original pixels.");
+                    await Click(panel.ExportSaved);
+                    Need(File.ReadAllBytes(exportedPath).SequenceEqual(originalExport) && panel.Current == initial,
+                        "Existing export overwritten or view reset.");
+                    Need(!Directory.GetFiles(root.FullName, ".deviant-export-*").Any(), "Export staging leaked.");
                     panel.ChooseImage = () => null;
                     await Click(panel.Pick);
                     Need(!panel.HasDraft && panel.Current == initial, "Image cancellation changed state.");
@@ -135,7 +175,19 @@ internal static class PrivateTexturePanelChecks
                     for(int i = 0; i < 64; i++)
                         Need(reviewed.AsSpan(i * 4, 4).SequenceEqual(new byte[] { 13,86,239,(byte)(i % 9 == 0 ? 0 : 255) }),
                             "Saved channels or hidden RGB changed.");
-                    Render("saved", panel.Original, panel.Saved, panel.FolderPath, panel.Undo);
+                    Render("saved", panel.Original, panel.Saved, panel.FolderPath, panel.Undo, panel.ExportSaved, panel.ExportOriginal);
+                    Need(panel.ExportSaved.IsEnabled && panel.ExportOriginal.IsEnabled, "Saved export controls.");
+                    string editedPath = Path.Combine(root.FullName, "edited.png");
+                    panel.ChooseExport = _ => editedPath;
+                    await Click(panel.ExportSaved);
+                    Need(ProjectPngTexture.ToDds(File.ReadAllBytes(editedPath), srgb).AsSpan(148).SequenceEqual(canonical.AsSpan(148)),
+                        "Export lost reviewed replacement pixels or transparent RGB.");
+                    string previousPath = Path.Combine(root.FullName, "original.png");
+                    panel.ChooseExport = _ => previousPath;
+                    await Click(panel.ExportOriginal);
+                    Need(File.ReadAllBytes(previousPath).SequenceEqual(originalExport) && StoreBytes().SequenceEqual(reviewed),
+                        "Original export changed the saved replacement.");
+                    Need(!Directory.GetFiles(root.FullName, ".deviant-export-*").Any(), "Export staging leaked.");
                     await Click(panel.Reload);
                     Need(Pixels(panel.Saved).SequenceEqual(draft) && StoreBytes().SequenceEqual(reviewed), "Reload changed the saved texture.");
                     await Click(panel.CloseProject);
@@ -156,7 +208,16 @@ internal static class PrivateTexturePanelChecks
                         "Stale writer replaced newer revision.");
                     await Click(panel.Open);
                     Need(panel.Current == other && Pixels(panel.Saved).SequenceEqual(draft), "Fresh reopen failed.");
-                    await Click(panel.Undo);
+                    var externalUndo = ProjectTextureStore.Undo(path, other, budget);
+                    string staleExport = Path.Combine(root.FullName, "stale.png");
+                    panel.ChooseExport = _ => staleExport;
+                    await Click(panel.ExportSaved);
+                    Need(!File.Exists(staleExport) && panel.Current == other && Pixels(panel.Saved).SequenceEqual(draft),
+                        "Stale export published or discarded the reviewed view.");
+                    Need(!Directory.GetFiles(root.FullName, ".deviant-export-*").Any(), "Stale export leaked staging.");
+                    await Click(panel.Reload);
+                    Need(panel.Current == externalUndo && Pixels(panel.Saved).SequenceEqual(original),
+                        "Reload did not recover after stale export.");
                     panel.Pick.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await panel.DisposeAsync();
                     Need(panel.Current == null && !panel.Open.IsEnabled, "Late preview publication.");
@@ -168,7 +229,7 @@ internal static class PrivateTexturePanelChecks
                     await guarded.Running;
                     Need(guarded.Current == null && !guarded.Pick.IsEnabled, "Project under active archive root was accepted.");
                 }
-                Console.WriteLine($"PASS private project {(light ? "light" : "dark")} · 276/710 px, cancel, preview, discard, save, reload, reopen, undo, stale writer, guarded root, close · peak={budget.PeakBytes} end={budget.UsedBytes}");
+                Console.WriteLine($"PASS private project {(light ? "light" : "dark")} · 276/710 px, cancel, preview, discard, save, reload, reopen, undo, stale writer, PNG export/cancel/guards/stale, close · peak={budget.PeakBytes} end={budget.UsedBytes}");
             }
             finally
             {
