@@ -477,3 +477,5 @@ off-screen result. The normal UI test independently validates the
 imported geometry, new NODE placement, exported recipe, invalid-input
 retention, reset and unload at 280/540px in both themes. These are
 detached editor tests, not in-game loading.
+
+The same Mesh editor file picker reopens a matching existing .dmsh, verifies the exact selected catalog/member and local replay before replacing the active draft, restores its saved offset, and preserves every original wire byte on re-save. The actual placed prism roundtrip and deliberately corrupted recipe rejection passed both themes; reset restores the original mesh-only recipe.

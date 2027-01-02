@@ -142,6 +142,22 @@ internal static class NativeMeshRecipePanelChecks
                 await Click(panel.ResetPlacement);
                 Need(panel.Status.Text.Contains("offset cleared",StringComparison.Ordinal),"Reset placement failed: "+panel.Status.Text);
                 Console.WriteLine("PASS applied actual native local offset, previewed, saved, invalid input retained previous and zero reset.");
+                panel.ChooseInput=()=>placedTarget;await Click(panel.Choose);
+                Need(panel.Status.Text.Contains("Recipe reopened",StringComparison.Ordinal)&&panel.OffsetX.Text=="0.4"&&
+                    panel.OffsetY.Text=="0.3"&&panel.OffsetZ.Text=="0.2","Placed recipe did not reopen in UI.");
+                shown=false;await Click(panel.Preview);Need(shown,"Reopened placed recipe preview did not load.");
+                string corrupt=Path.Combine(output,light?"light-corrupt.dmsh":"dark-corrupt.dmsh");
+                var damaged=placedBytes.ToArray();damaged[^1]^=1;
+                using(var f=new FileStream(corrupt,FileMode.CreateNew,FileAccess.Write,FileShare.None))f.Write(damaged);
+                panel.ChooseInput=()=>corrupt;await Click(panel.Choose);
+                Need(panel.Status.Text.StartsWith("Unable",StringComparison.Ordinal)&&panel.Save.IsEnabled&&panel.OffsetX.Text=="0.4",
+                    "Corrupt reopened recipe discarded previous draft.");
+                var reopenedTarget=Path.Combine(output,light?"light-reopened.dmsh":"dark-reopened.dmsh");
+                panel.ChooseOutput=()=>reopenedTarget;await Click(panel.Save);
+                Need(File.ReadAllBytes(reopenedTarget).SequenceEqual(placedBytes),"Reopened recipe lost exact wire bytes.");
+                await Click(panel.ResetPlacement);
+                Need(panel.Status.Text.Contains("offset cleared",StringComparison.Ordinal),"Reopened offset did not reset.");
+                Console.WriteLine("PASS existing recipe reopen, exact preservation, corrupt input rejection and reset.");
                 var originalBuild=panel.Build;
                 panel.Build=async(_,_,_,_,_,ct)=>
                 {await Task.Delay(Timeout.InfiniteTimeSpan,ct);throw new InvalidOperationException("Cancellation never delivered.");};

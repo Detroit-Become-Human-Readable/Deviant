@@ -16,7 +16,7 @@ namespace Deviant.Desktop;
 /// It never modifies a source mesh, game archive, or its source viewport.</summary>
 internal sealed class NativeMeshRecipePanel:UserControl
 {
-    internal readonly Button Choose=new(){Content="Choose GLB or FBX…",Margin=new Thickness(0,4,0,4)};
+    internal readonly Button Choose=new(){Content="Choose mesh or recipe…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Preview=new(){Content="Preview validated mesh",Margin=new Thickness(0,4,0,4)};
     internal readonly Button ApplyPlacement=new(){Content="Apply offset",Margin=new Thickness(0,4,4,4)};
     internal readonly Button ResetPlacement=new(){Content="Reset",Margin=new Thickness(0,4,0,4)};
@@ -55,7 +55,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         var stack=new StackPanel{Margin=new Thickness(10)};
         stack.Children.Add(new TextBlock{Text="Static mesh replacement",FontWeight=FontWeights.SemiBold,
             FontSize=16,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,5)});
-        stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Select a supported original rigid mesh, then import a single-part static replacement with normals and UVs.",TextWrapping=TextWrapping.Wrap});
+        stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Select a supported original rigid mesh, then import a static replacement with normals and UVs, or reopen a matching recipe.",TextWrapping=TextWrapping.Wrap});
         stack.Children.Add(Choose);
         stack.Children.Add(new TextBlock{Text="Placement offset (local X, Y, Z)",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,2)});
         var fields=new Grid();
@@ -77,7 +77,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         AutomationProperties.SetLiveSetting(Status,AutomationLiveSetting.Polite);
         ChooseInput=()=>
         {
-            var dialog=new OpenFileDialog{Title="Choose authored static mesh",Filter="Static mesh|*.glb;*.fbx|GLB mesh|*.glb|FBX mesh|*.fbx",CheckFileExists=true};
+            var dialog=new OpenFileDialog{Title="Choose mesh or existing recipe",Filter="Mesh or recipe|*.glb;*.fbx;*.dmsh|GLB mesh|*.glb|FBX mesh|*.fbx|Deviant mesh recipe|*.dmsh",CheckFileExists=true};
             return dialog.ShowDialog(Window.GetWindow(this))==true?dialog.FileName:null;
         };
         ChooseBlender=()=>
@@ -111,7 +111,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
             source.FindRecord(selected.Identity.Ordinal) is not {Type:29,Validity:ResourceValidity.Valid,StoredSize:>=32 and <=1048576})
             return false;
         sourceModelLease=model.AcquireLease();sourceModel=model;archive=source;catalog=owner;mesh=selected.Identity;budget=model.MemoryBudget;
-        Status.Text="Select a GLB or FBX file. The complete native resource will be independently checked before export.";
+        Status.Text="Select a mesh or an existing recipe. The native source will be independently checked before export.";
         Details.Text="Selected source: one rigid mesh, 24 vertices, 12 triangles.";
         Refresh();return true;
     }
@@ -119,9 +119,11 @@ internal sealed class NativeMeshRecipePanel:UserControl
     internal async Task PrepareAsync(string path)
     {
         if(busy||archive is not {} src||catalog is not {} owner||mesh is not {} member||budget is not {} memory)return;
-        bool fbx=Path.GetExtension(path).Equals(".fbx",StringComparison.OrdinalIgnoreCase);
-        if(!fbx&&!Path.GetExtension(path).Equals(".glb",StringComparison.OrdinalIgnoreCase))
-        {Status.Text="Choose a GLB or FBX static mesh file.";return;}
+        string extension=Path.GetExtension(path);
+        bool fbx=extension.Equals(".fbx",StringComparison.OrdinalIgnoreCase);
+        bool existing=extension.Equals(".dmsh",StringComparison.OrdinalIgnoreCase);
+        if(!fbx&&!existing&&!extension.Equals(".glb",StringComparison.OrdinalIgnoreCase))
+        {Status.Text="Choose a GLB/FBX mesh or .dmsh recipe.";return;}
         if(fbx&&(blenderExecutable==null||!File.Exists(blenderExecutable)))
         {
             blenderExecutable=ChooseBlender();
@@ -129,16 +131,24 @@ internal sealed class NativeMeshRecipePanel:UserControl
         }
         string? converter=blenderExecutable;
         var current=++generation;using var operation=new CancellationTokenSource();pending=operation;busy=true;
-        Status.Text=fbx?"Converting FBX with local Blender and validating native resource…":"Validating authored GLB and original native resource…";Refresh();
+        Status.Text=existing?"Reopening and verifying the recipe against the selected native source.":
+            fbx?"Converting FBX with local Blender and validating native resource.":"Validating authored GLB and original native resource.";Refresh();
         try
         {
             byte[] result=await Task.Run(async()=>
             {
                 var length=new FileInfo(path).Length;
-                if(length is <28 or >16L<<20)throw new InvalidDataException("Authored mesh file exceeds the supported size.");
+                if(length<28||length>(existing?17L<<20:16L<<20))throw new InvalidDataException("Authored input exceeds the supported size.");
                 using var input=memory.Reserve(length,"mesh recipe file import");
                 byte[] file=await File.ReadAllBytesAsync(path,operation.Token).ConfigureAwait(false);
-                if(file.LongLength!=length)throw new InvalidDataException("Authored mesh changed while reading.");
+                if(file.LongLength!=length)throw new InvalidDataException("Authored input changed while reading.");
+                if(existing)
+                {
+                    using var imported=NativeRigidMeshRecipe.Read(file,memory,operation.Token);
+                    VerifySelection(imported.Receipt,src,owner,member);
+                    _=await imported.ReplayArchiveAsync(src,memory,operation.Token).ConfigureAwait(false);
+                    return file; // preserve exact wire and unfamiliar metadata
+                }
                 if(fbx)file=await AuthoredFbxConverter.ConvertAsync(converter!,file,memory.Reserve,operation.Token).ConfigureAwait(false);
                 using var converted=fbx?memory.Reserve(file.LongLength,"converted authored GLB"):null;
                 return await Build(src,owner,member,file,memory,operation.Token).ConfigureAwait(false);
@@ -146,11 +156,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
             operation.Token.ThrowIfCancellationRequested();
             if(current!=generation)return;
             using var checkedRecipe=NativeRigidMeshRecipe.Read(result,memory,operation.Token);
-            if(checkedRecipe.Receipt.IndexContentId!=src.IndexContentId||
-                checkedRecipe.Receipt.CatalogOrdinal!=owner.Ordinal||checkedRecipe.Receipt.ContainerOrdinal!=member.Ordinal||
-                checkedRecipe.Receipt.CatalogId!=src.FindRecord(owner.Ordinal)?.Id||checkedRecipe.Receipt.ContainerId!=src.FindRecord(member.Ordinal)?.Id||
-                !member.MemberPath!.EndsWith("/2130/"+checkedRecipe.Receipt.NativeMeshId.ToString(System.Globalization.CultureInfo.InvariantCulture),StringComparison.Ordinal))
-                throw new InvalidDataException("Prepared recipe does not match the selected source.");
+            VerifySelection(checkedRecipe.Receipt,src,owner,member);
             var counts=await Task.Run(()=>
             {
                 using var imported=AuthoredStaticMeshImporter.ReadGlb(checkedRecipe.AuthoredGlb,memory.Reserve,operation.Token);
@@ -161,9 +167,10 @@ internal sealed class NativeMeshRecipePanel:UserControl
             if(current!=generation)return;
             var replacement=memory.Reserve(result.LongLength,"prepared mesh recipe");
             ResetRecipe();retained=replacement;recipe=result;preparedVertices=counts.Vertices;preparedTriangles=counts.Triangles;
-            SetOffset(Vector3.Zero);
-            Status.Text="Validated. Ready to save the detached recipe.";
-            Describe(Vector3.Zero);
+            var offset=checkedRecipe.Receipt.Placement?.Delta??Vector3.Zero;
+            SetOffset(offset);
+            Status.Text=existing?"Validated. Recipe reopened.":"Validated. Ready to save the detached recipe.";
+            Describe(offset);
         }
         catch(OperationCanceledException){if(current==generation)Status.Text=recipe!=null?"Cancelled. Previous recipe remains ready.":"Cancelled.";}
         catch(Exception error) when(error is not OutOfMemoryException and not StackOverflowException)
@@ -171,6 +178,14 @@ internal sealed class NativeMeshRecipePanel:UserControl
         finally{if(ReferenceEquals(pending,operation))pending=null;busy=false;Refresh();}
     }
 
+    private static void VerifySelection(NativeRigidMeshReceipt receipt,ArchiveSnapshot src,ResourceIdentity owner,ResourceIdentity member)
+    {
+        if(receipt.IndexContentId!=src.IndexContentId||
+            receipt.CatalogOrdinal!=owner.Ordinal||receipt.ContainerOrdinal!=member.Ordinal||
+            receipt.CatalogId!=src.FindRecord(owner.Ordinal)?.Id||receipt.ContainerId!=src.FindRecord(member.Ordinal)?.Id||
+            !member.MemberPath!.EndsWith("/2130/"+receipt.NativeMeshId.ToString(CultureInfo.InvariantCulture),StringComparison.Ordinal))
+            throw new InvalidDataException("Prepared recipe does not match the selected source.");
+    }
     internal async Task ApplyPlacementAsync()
     {
         if(busy||archive is not {} src||recipe is not {} bytes||budget is not {} memory)return;
