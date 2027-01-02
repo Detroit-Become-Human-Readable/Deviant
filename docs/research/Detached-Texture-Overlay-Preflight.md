@@ -27,3 +27,38 @@ Actual 81174 passed a visible 64×64 checker edit. The 4,096 intended pixels spa
 `ArchiveRelocator.AppendReplacement` now proves grow/shrink storage for fully verified small **detached** PC v18 archives, with unflagged raw ETF rows, no alternate size and no sidecars. Independent synthetic reopens verified 4,203→123 and 4,203→8,283-byte native compressed textures, exact index offset/size and unchanged old volume prefix. The current retail index is outside this write profile: all 373,748 entries have flag 1, and the dependency sidecar exists. The sidecar has 49,016 ETF_RAW_ rows with no outgoing entries, 81,502 incoming typed references and a consistent opaque three-word tuple per target. Each of the two verified texture payloads has one stored catalog-81035 dependency occurrence; that is not proof of runtime or exclusive ownership. The opaque field meaning remains unqualified.
 
 The independent, **no-write** `ArchiveAppendPlanner.PreviewRawTextureAsync` verifies the selected index, volume stamp, original ETF extent/digest and sidecar digests using read-only pinned handles. It generates only a detached index plus replacement bytes; it never copies any full volume. All original index rows are preserved except the two selected offset/size fields. In actual row 81174 the proposed append starts at byte 2,122,848,256 of volume 6, with 16 bytes of alignment padding and 20,161 new bytes. The independently generated two-field difference matches a candidate index SHA `9789fc3f405f1ca2d283c6f641fb1be0853a20bc9ffdd6cb8f0865b37557b78d`; the original retail index and `.dep` SHA are unchanged. This is an in-memory preview, not a deployed archive or verified native loader. The next step must qualify the native flags, dependency use, actual archive-read interception/overlay, and runtime behavior without editing the stock files.
+## Portable native-member rectangle delta (DTXDLT01)
+
+A separate versioned package supplies an authored BGRA rectangle, not a stock
+DDS, ETF, source mip, container, volume, or installation path. Its 44-byte
+header precedes a length-limited JSON receipt plus the tightly packed authored
+rectangle. Manifest and rectangle digests detect corruption, not authorization.
+The source receipt binds the exact index content ID, catalog, native FILETEXT
+member and typed payload ordinal/ID, reference table/metadata/payload hashes,
+original mip and expected edited mip, dimensions, color space and rectangle.
+Unknown additive JSON is retained; duplicate or missing required fields,
+out-of-bounds/empty/no-op patches and stale hashes are refused.
+
+Fresh replay estimates the source through the existing native texture session,
+reserves from the shared asset memory budget, pins and rereads the exact local
+source, independently decodes the original mip, constructs bounded per-row
+range edits, and revalidates the source after reconstructing the candidate.
+Source and candidate are independently decoded to verify exact original and
+expected mip hashes; unchanged decoded allocation/padding and stored segments
+are preserved by the canonical resized writer. The content receipt omits the
+physical installation stamp; fresh local evidence is always required. A caller
+supplying detached evidence receives no physical-archive verification claim.
+
+Real PC v18 origin 81035/81036, native member dc-object/19/2137/251059:
+a 64x64 authored checker requires **17,249 bytes total**, of which 16,384 are
+authored BGRA pixels. The freshly reopened local data reconstructs a byte-exact
+20,161-byte ETF candidate (original 20,577 bytes) and the exact edited mip
+digest independently proved above. The original index, dependency file and
+asset remain unchanged. The second actual texture's unexplained opaque gaps
+remain unsupported. Both linear and sRGB synthetic cases verify an exact
+one-pixel rectangle, unchanged bytes outside it, additive receipt preservation,
+required-field, tamper, duplicate, stale, no-op, cancellation and budget refusal.
+
+This is a portable editor artifact, not a native mod loader or a claim of
+exclusive usage of the texture. It can be passed to the no-write append
+planner separately; the live asset loading/dependency contract remains open.

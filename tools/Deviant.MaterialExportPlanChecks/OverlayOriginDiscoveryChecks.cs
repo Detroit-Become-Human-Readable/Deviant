@@ -168,6 +168,28 @@ internal static class OverlayOriginDiscoveryChecks
                         resizedDecoded.SupportedMips.Single().DecodedSha256!=Digest(desired) || resized.DecodedSha256!=Digest(desired) ||
                         Digest(payload.OriginalBytes.Span)!=sha)throw new InvalidDataException("Actual resized candidate failed exact desired pixel/extent proof.");
                     Console.WriteLine($"PASS ACTUAL RESIZE {payload.OriginalBytes.Length}->{resized.StoredBytes.Length} bytes, 4096 authored pixels, changed segments={string.Join(',',resized.ChangedSegments)}, ETF {resized.CandidateSha256}, mip {resized.DecodedSha256}; stock hash unchanged.");
+                    // A portable delta includes only the authored 64x64 rectangle, never a stock mip/ETF.
+                    byte[] rectangle=new byte[64*64*4];
+                    for(int y=0;y<64;y++)desired.AsSpan(((y+40)*width+40)*4,64*4).CopyTo(rectangle.AsSpan(y*64*4));
+                    byte[] packageBytes=NativeTextureDeltaPackage.CreateDetached(source,40,40,64,64,rectangle,budget,token);
+                    using var deltaStream=new MemoryStream(packageBytes);
+                    var delta=NativeTextureDeltaPackage.Read(deltaStream,budget,token);
+                    if(packageBytes.Length>=payload.OriginalBytes.Length || !delta.Pixels.Span.SequenceEqual(rectangle) ||
+                        delta.Receipt.IndexContentId!=snapshot.IndexContentId || delta.Receipt.NativeMember!=member ||
+                        delta.Receipt.OriginalMipSha256!=mip.DecodedSha256 || delta.Receipt.EditedMipSha256!=Digest(desired))
+                        throw new InvalidDataException("Portable delta receipt/size is wrong.");
+                    var replay=await delta.ReplayArchiveAsync(textures,lease,budget,token);
+                    if(!replay.FreshSourceVerified || replay.Candidate.CandidateSha256!=resized.CandidateSha256 ||
+                        !replay.Candidate.StoredBytes.Span.SequenceEqual(resized.StoredBytes.Span) || replay.NativeWrite!="Unsupported")
+                        throw new InvalidDataException("Portable actual replay changed the authored candidate.");
+                    var corrupt=packageBytes.ToArray(); corrupt[^1]^=1;
+                    try { NativeTextureDeltaPackage.Read(new MemoryStream(corrupt),budget,token);throw new Exception("Corrupt patch accepted."); }
+                    catch(InvalidDataException){}
+                    try { delta.ReplayDetached(source with{MetadataSha256=new string('0',64)},budget,token);throw new Exception("Stale metadata accepted."); }
+                    catch(InvalidDataException){}
+                    try { NativeTextureDeltaPackage.CreateDetached(source,255,255,2,2,new byte[16],budget,token);throw new Exception("Out-of-bounds patch accepted."); }
+                    catch(InvalidDataException){}
+                    Console.WriteLine($"PASS ACTUAL PORTABLE DELTA {packageBytes.Length} bytes, {rectangle.Length} authored bytes only, fresh catalog/member/payload verification and exact candidate replay.");
                     using var previewMemory=budget.Reserve(40L<<20,"detached real index preview");
                     var plan=await ArchiveAppendPlanner.PreviewRawTextureAsync(snapshot,ordinal,sha,resized.StoredBytes,
                         resized.CandidateSha256,2048,token);

@@ -195,6 +195,7 @@ internal static class MaterialDetachedEligibilityChecks
         var payload = source.Payloads.Single();
         var stored = payload.OriginalBytes.ToArray();
         ProjectTextureStoreChecks.Run(owner, source, dds, expected);
+        NativeTextureDeltaChecks.Run(source);
         static string Sha(ReadOnlySpan<byte> b) => Convert.ToHexStringLower(SHA256.HashData(b));
         static void RejectEdit<T>(Action op) where T : Exception
         {
