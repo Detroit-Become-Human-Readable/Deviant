@@ -152,3 +152,42 @@ through independent SEGS/DC_INFO/DC_DATA/mesh readers, with all other frames
 unchanged. Five stale/opaque/invalid cases per source are refused. These
 are complete candidate resource payloads in memory, not an installed mod or
 a claim of dependency resolution, rendering, or native loader compatibility.
+
+## Catalog membership and detached index preview
+
+Exact COM_CONT v6 and DEP references both uniquely resolve catalog 1618
+(ID 161) to container 1619 (ID 323), and catalog 137157 (ID 440) to
+container 137158 (ID 932). The complete five- and twelve-entry DEP pair
+multisets independently match their DC_INFO directories, although stored
+order differs. Opaque DEP words are not assigned a meaning or modified.
+
+The exact catalog-reference searches reuse existing structural readers;
+`--find-scene-catalog-ids` queries stored ENTCATLG entities and
+`--find-catalog-declarations` queries typed mesh/character declarations.
+Among 67 scene-section candidates, 66 qualified sections and 250 stored
+instances had no catalog 161/440 matches. Among 1,156 registry groups,
+1,153 qualified groups retained 41,742 objects. Catalog 161 has eleven
+explicit authored empty/gameplay/sound-group declarations; 440 has zero
+qualified matches. Incomplete source coverage cannot prove absence.
+
+The same census found an exact menu-related candidate: the stored
+`MENU Magazine` group (ordinal 301) has `FakeCharacter`, GUID
+4291683470078215260, with native mesh catalog 241. There are twelve
+qualified declarations of this catalog elsewhere (including this one).
+Catalog ordinal 39058/241 uniquely points through both COM_CONT and DEP
+to type-29 container 39059/483, with seven exact native directory pairs.
+Its 24-vertex cube is 2130/194069, and its stock material is 2133/5749.
+The independent native geometry and full detached container tests pass:
+62,900 -> 63,233 bytes, GPU 198 -> 193 bytes, unchanged original texture,
+unchanged alternative size 51,489. The menu magazine group has three
+qualified script factories but no qualified factory for FakeCharacter;
+this does not establish visibility in Chloe's camera or live spawning.
+
+The separate SEGS_TYPE29 append preview checks the original PC v18 index,
+all volume stamps, bounded exact source hash, unchanged alternative size,
+SEGS header/table framing and exact dependency sidecar receipts. The
+original index is untouched; each of three proposed in-memory indexes
+reopens the exact selected row with only offset/length changed. Candidate
+1619 would cross the signed 32-bit boundary of its existing volume;
+137158 and 39059 do not. Runtime offsets and opaque dependency-sidecar
+semantics are still unqualified. No archive is physically modified.

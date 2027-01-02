@@ -14,10 +14,19 @@ internal static class SceneInstanceSearch
         terms.Any(t => name.Contains(t, StringComparison.OrdinalIgnoreCase) ||
             catalog.Contains(t, StringComparison.OrdinalIgnoreCase));
 
-    internal static async Task<int> RunAsync(string path, string[] terms)
+    internal static async Task<int> RunAsync(string path, string[] terms, bool exactCatalogIds = false)
     {
         if (terms.Length is < 1 or > 8 || terms.Any(t => string.IsNullOrWhiteSpace(t) || t.Length > 80))
             throw new ArgumentException("Supply 1–8 nonempty instance/catalog search terms.");
+        var exactIds = new HashSet<string>(StringComparer.Ordinal);
+        if (exactCatalogIds)
+            foreach (var term in terms)
+            {
+                if (!uint.TryParse(term, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out uint id) ||
+                    !exactIds.Add(id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                    throw new ArgumentException("Supply distinct unsigned catalog IDs.");
+            }
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var token = timeout.Token;
         var snapshot = await new ArchiveReader().OpenAsync(path, cancellationToken: token);
@@ -58,7 +67,8 @@ internal static class SceneInstanceSearch
                     if (!entityReader.TryRead(frame, out var entity, out _, token) ||
                         !instanceReader.TryRead(frame, entity!, out var instance, out _, token))
                     { failures.Add(new { Ordinal = ordinal, Reason = "Unqualified instance", Member = frame.Identity.MemberPath }); continue; }
-                    if (Match(instance!.InstanceName, instance.CatalogName, terms)) selected.Add(instance);
+                    if (exactCatalogIds ? exactIds.Contains(instance!.Catalog.Id) :
+                        Match(instance!.InstanceName, instance.CatalogName, terms)) selected.Add(instance);
                 }
                 checkedRoots++;
                 if (selected.Count == 0) continue;
@@ -86,7 +96,7 @@ internal static class SceneInstanceSearch
             snapshot.Volumes.Any(v => provider.Capture(v.FilePath) != v.Stamp))
             throw new InvalidDataException("Archive changed during instance search.");
         Console.WriteLine(JsonSerializer.Serialize(new { snapshot.IndexContentId, snapshot.PhysicalSourceStamp,
-            Terms = terms, CandidateRoots = owners.Count, CheckedRoots = checkedRoots, MatchedRoots = matchedRoots,
+            Terms = terms, ExactCatalogIds = exactCatalogIds, CandidateRoots = owners.Count, CheckedRoots = checkedRoots, MatchedRoots = matchedRoots,
             CandidateInstances = candidates, TotalMatches = totalMatches, Displayed = hits.Count, StoredBytes = bytes,
             Failures = failures.Take(40), FailureCount = failures.Count, Hits = hits },
             new JsonSerializerOptions { WriteIndented = true }));

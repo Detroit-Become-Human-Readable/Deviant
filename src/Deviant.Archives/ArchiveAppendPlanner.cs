@@ -13,13 +13,16 @@ public sealed record ArchiveAppendPreview(ResourceRecord OriginalRow, ResourceRe
     long NewVolumeLength, int AlignmentPadding, ReadOnlyMemory<byte> IndexBytes,
     ReadOnlyMemory<byte> AppendBytes, IReadOnlyList<ContentFileDigest> Sidecars)
 {
+    public string PayloadProfile { get; init; } = "ETF_RAW_";
+    // The index fields are unsigned; native loader signed boundary behavior is not qualified.
+    public bool CrossesSigned32BitBoundary => NewVolumeLength > int.MaxValue;
     public string NativeWrite => "Unsupported";
     public string NativeCompatibility => "Unverified";
     public string SidecarSemantics => "Unresolved";
     public string SourceScope => "ExactIndexAndSelectedStoredExtentOnly";
 }
 
-/// <summary>Read-only planning for a real PC v18 index. Copies the bounded index and candidate ETF,
+/// <summary>Read-only planning for a real PC v18 index. Copies the bounded index and candidate payload,
 /// never the multi-gigabyte volume. Caller must separately qualify native payload semantics.</summary>
 public static class ArchiveAppendPlanner
 {
@@ -27,9 +30,22 @@ public static class ArchiveAppendPlanner
     public const int MaximumIndexBytes=16*1024*1024;
     public const int MaximumPayloadBytes=16*1024*1024;
     public const int MaximumSidecarBytes=32*1024*1024;
-    public static async Task<ArchiveAppendPreview> PreviewRawTextureAsync(ArchiveSnapshot snapshot,
+    public static Task<ArchiveAppendPreview> PreviewRawTextureAsync(ArchiveSnapshot snapshot,
         long ordinal,string expectedOriginalSha256,ReadOnlyMemory<byte> replacement,string expectedReplacementSha256,
         int alignment,CancellationToken token=default)
+        => PreviewAsync(snapshot,ordinal,expectedOriginalSha256,replacement,expectedReplacementSha256,alignment,false,token);
+
+    /// <summary>Plans an unchanged-alternative-size SEGS type-29 replacement. This validates
+    /// the stored framing only; caller must independently qualify all decoded native contents.
+    /// No bytes are written to the live index, volume or dependency sidecars.</summary>
+    public static Task<ArchiveAppendPreview> PreviewNativeContainerAsync(ArchiveSnapshot snapshot,
+        long ordinal,string expectedOriginalSha256,ReadOnlyMemory<byte> replacement,string expectedReplacementSha256,
+        int alignment,CancellationToken token=default)
+        => PreviewAsync(snapshot,ordinal,expectedOriginalSha256,replacement,expectedReplacementSha256,alignment,true,token);
+
+    private static async Task<ArchiveAppendPreview> PreviewAsync(ArchiveSnapshot snapshot,
+        long ordinal,string expectedOriginalSha256,ReadOnlyMemory<byte> replacement,string expectedReplacementSha256,
+        int alignment,bool nativeContainer,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(snapshot);token.ThrowIfCancellationRequested();
         if(alignment is <1 or >4096 || (alignment&(alignment-1))!=0)throw Error("InvalidAlignment","Choose a bounded power-of-two alignment.");
@@ -41,11 +57,12 @@ public static class ArchiveAppendPlanner
             throw Error("AppendPreviewLimit","The selected archive or replacement does not meet preview bounds.");
         var row=snapshot.Records[(int)ordinal];
         var name=Path.GetFileNameWithoutExtension(snapshot.IndexPath);
-        if(row.Type!=2229 || row.Flags is not(0 or 1) || row.AlternativeSize!=0 ||
+        if(row.Type!=(nativeContainer?29u:2229u) || row.Flags is not(0 or 1) ||
+            (nativeContainer?row.AlternativeSize==0:row.AlternativeSize!=0) ||
             row.Validity!=ResourceValidity.Valid || row.StoredSize is <32 or >MaximumPayloadBytes ||
             row.VolumeName!=IndexLayout.VolumeName(name,row.Package) ||
             snapshot.Records.Count(r=>r.Type==row.Type&&r.Id==row.Id)!=1)
-            throw Error("AppendPreviewRowUnsupported","The target row is not one unique observed ETF_RAW_ entry.");
+            throw Error("AppendPreviewRowUnsupported","The target row is not one unique observed payload-profile entry.");
         var matches=snapshot.Volumes.Where(v=>v.Package==row.Package).Take(2).ToArray();
         if(matches.Length!=1 || matches[0].RelativeName!=row.VolumeName || !matches[0].Stamp.Exists ||
             !matches[0].Stamp.Reliable || !IndexLayout.InBounds(row.Offset,row.StoredSize,matches[0].Stamp.Length))
@@ -63,7 +80,7 @@ public static class ArchiveAppendPlanner
         long end=checked(offset+replacement.Length);
         if(offset>uint.MaxValue || end>uint.MaxValue)throw Error("AppendPreviewFieldOverflow","The planned extent exceeds the PC v18 field bounds.");
         byte[] append=replacement.ToArray();
-        if(!RawEnvelope(append) || Hash(append)!=expectedReplacementSha256)throw Error("AppendPreviewPayloadMismatch","Replacement digest or ETF envelope differs.");
+        if(!ValidEnvelope(append) || Hash(append)!=expectedReplacementSha256)throw Error("AppendPreviewPayloadMismatch","Replacement digest or qualified envelope differs.");
 
         var provider=new FileRevisionProvider();
         using var index=SourceIdentity.OpenPinned(snapshot.IndexPath);
@@ -87,7 +104,7 @@ public static class ArchiveAppendPlanner
             var nextIndex=new byte[originalIndex.Length];IndexLayout.WriteIndex(nextIndex,snapshot);
             if(!nextIndex.AsSpan().SequenceEqual(originalIndex))throw Error("SourceChanged","The snapshot no longer serializes the exact original index.");
             byte[] stored=await Read(source,row.Offset,checked((int)row.StoredSize),token).ConfigureAwait(false);
-            if(!RawEnvelope(stored)||Hash(stored)!=expectedOriginalSha256)throw Error("AppendPreviewPayloadMismatch","Original stored ETF digest or envelope changed.");
+            if(!ValidEnvelope(stored)||Hash(stored)!=expectedOriginalSha256)throw Error("AppendPreviewPayloadMismatch","Original stored payload digest or envelope changed.");
             var proposed=row with{Offset=offset,StoredSize=append.Length};
             IndexLayout.WriteRecord(nextIndex.AsSpan(IndexLayout.HeaderLength+checked((int)ordinal)*IndexLayout.RecordLength,IndexLayout.RecordLength),proposed,ordinal);
             var receipts=new List<ContentFileDigest>();
@@ -114,11 +131,37 @@ public static class ArchiveAppendPlanner
                 if(!SourceIdentity.SameStamp(v.Stamp,provider.Capture(v.FilePath)))throw Error("SourceChanged","An archive volume changed during preview.");
             }
             token.ThrowIfCancellationRequested();
-            return new(row,proposed,snapshot.IndexContentId,Hash(nextIndex),snapshot.PhysicalSourceStamp,
+            return new ArchiveAppendPreview(row,proposed,snapshot.IndexContentId,Hash(nextIndex),snapshot.PhysicalSourceStamp,
                 expectedOriginalSha256,expectedReplacementSha256,volume.Stamp.Length,end,checked((int)(offset-volume.Stamp.Length)),
-                nextIndex,append,receipts.AsReadOnly());
+                nextIndex,append,receipts.AsReadOnly()){PayloadProfile=nativeContainer?"SEGS_TYPE29":"ETF_RAW_"};
         }
         finally{foreach(var s in sidecars)s.Handle?.Dispose();}
+        bool ValidEnvelope(ReadOnlySpan<byte> bytes)=>nativeContainer?SegsEnvelope(bytes,row.AlternativeSize):RawEnvelope(bytes);
+    }
+    private static bool SegsEnvelope(ReadOnlySpan<byte> bytes,uint alternative)
+    {
+        if(bytes.Length<32||!bytes[..4].SequenceEqual("segs"u8)||
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..])!=1)return false;
+        int count=BinaryPrimitives.ReadUInt16LittleEndian(bytes[6..]);
+        uint decoded=BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..]),
+            span=BinaryPrimitives.ReadUInt32LittleEndian(bytes[12..]);
+        if(count is <1 or >2048||decoded==0||decoded>64<<20||span==0)return false;
+        int start=(16+8*count+15)&~15;
+        if(start>bytes.Length||span>(uint)(bytes.Length-start)||bytes.Length-start-span!=alternative)return false;
+        long total=0,end=0;
+        for(int i=0;i<count;i++)
+        {
+            var entry=bytes.Slice(16+i*8,8);
+            uint stored=BinaryPrimitives.ReadUInt16LittleEndian(entry),
+                length=BinaryPrimitives.ReadUInt16LittleEndian(entry[2..]),
+                tag=BinaryPrimitives.ReadUInt32LittleEndian(entry[4..]),offset=tag&~1u;
+            if(length==0)length=65536;
+            if((tag&1)==0){if(stored==0)stored=65536;if(stored!=length)return false;}
+            else if(stored==0)return false;
+            if(offset<end||offset>span||stored>span-offset)return false;
+            end=(long)offset+stored;total+=length;
+        }
+        return total==decoded&&end==span;
     }
     private static bool RawEnvelope(ReadOnlySpan<byte> bytes)=>bytes.Length>=32&&bytes[..13].SequenceEqual("QZIP\0ETF_RAW_"u8)&&
         BinaryPrimitives.ReadUInt32LittleEndian(bytes[21..])==bytes.Length-32;

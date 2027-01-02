@@ -8,6 +8,7 @@ using Deviant.Formats.Containers;
 using Deviant.Formats.Narrative;
 using Deviant.Formats.Scenes;
 
+if(args.Length>=3&&args[0]=="--find-catalog-declarations"){await MenuDeclarationSearch.RunAsync(args[1],args[2..],true);return;}
 if(args.Length>=3&&args[0]=="--find-declarations"){await MenuDeclarationSearch.RunAsync(args[1],args[2..]);return;}if(args.Length==2&&args[1]=="--cross-group"){await CrossGroupActualChecks.RunAsync(args[0]);return;}
 if(args.Length==3&&args[0]=="--script-templates"){await SceneScriptTemplateChecks.RunActualAsync(args[1],long.Parse(args[2],System.Globalization.CultureInfo.InvariantCulture));return;}
 int passed=0;
@@ -359,6 +360,9 @@ var graph=new GameObjectRegistryGraph(rev,[fixture],[coll]);
 var search=graph.Search("OBJECT",1);
 Check(search.MatchCount==2&&search.Matches.Count==1&&search.Truncated&&!search.IncompleteScope,"authored name search is case-insensitive and bounded");
 Check(graph.Search("stored_path").Matches.Single().Declaration.Guid==childGuid,"authored path search retains exact declaration");
+Check(graph.SearchCatalog(42).Matches.Single().Declaration.Guid==rootGuid&&graph.SearchCatalog(4).MatchCount==0,"exact typed catalog search, no substring or raw path inference");
+Check(new GameObjectRegistryGraph(rev,[fixture],[coll],false).SearchCatalog(999).IncompleteScope,"missing catalog under incomplete scope is not absence proof");
+try{graph.SearchCatalog(42,token:new CancellationToken(true));throw new InvalidOperationException("catalog search cancellation missed");}catch(OperationCanceledException){Check(true,"catalog search cancellation");}
 var namedGroup=new GameObjectRegistryGraph(rev,[fixture with{StoredName="Menu_Proof"}],[coll],false);
 Check(namedGroup.Search("menu").MatchCount==0&&namedGroup.Search("menu",includeGroupName:true) is {MatchCount:2,IncompleteScope:true},"group names explicit, absent incomplete scope is not proof");
 try{graph.Search("object",token:new CancellationToken(true));throw new InvalidOperationException("search cancellation missed");}catch(OperationCanceledException){Check(true,"declaration search cancellation");}

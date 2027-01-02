@@ -6,6 +6,8 @@ using Deviant.Formats.Scenes;
 using Deviant.Formats.Containers;
 using Deviant.Core;
 
+if (args.Length >= 3 && args[0] == "--find-scene-catalog-ids")
+    return await SceneInstanceSearch.RunAsync(args[1], args[2..], exactCatalogIds: true);
 if (args.Length >= 3 && args[0] == "--find-scene-instances")
     return await SceneInstanceSearch.RunAsync(args[1], args[2..]);
 if (args.Length == 2 && args[0] == "--node-translation-roundtrip")

@@ -4,7 +4,7 @@ using Deviant.Browser;
 
 internal static class MenuDeclarationSearch
 {
-    internal static async Task RunAsync(string path,string[] terms)
+    internal static async Task RunAsync(string path,string[] terms,bool exactCatalogIds=false)
     {
         if(terms.Length is <1 or >8)throw new ArgumentException("Supply 1–8 terms.");
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -15,10 +15,12 @@ internal static class MenuDeclarationSearch
         {
             foreach(var term in terms)
             {
-                var page=index.SearchDeclarations(term,256,true,token);
+                var page=exactCatalogIds?
+                    index.SearchCatalogDeclarations(uint.Parse(term,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture),256,true,token):
+                    index.SearchDeclarations(term,256,true,token);
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
-                    Term=term,index.QualifiedGroups,index.GroupCount,index.ObjectCount,index.SceneRootCount,
+                    Term=term,ExactCatalogIds=exactCatalogIds,index.QualifiedGroups,index.GroupCount,index.ObjectCount,index.SceneRootCount,
                     page.MatchCount,page.IncompleteScope,page.Truncated,
                     Matches=page.Matches.Select(m=>new
                     {

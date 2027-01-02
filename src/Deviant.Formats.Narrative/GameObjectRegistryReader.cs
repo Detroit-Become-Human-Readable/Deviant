@@ -350,6 +350,23 @@ public sealed class GameObjectRegistryGraph
         }
         return new(total,rows.AsReadOnly(),!complete,total>rows.Count);
     }
+    /// <summary>Matches only explicit typed mesh or character catalog references, never
+    /// substrings of labels, raw words, runtime instances or unqualified declarations.</summary>
+    public GameObjectDeclarationPage SearchCatalog(uint catalogId,int limit=128,bool includeCharacter=false,CancellationToken token=default)
+    {
+        if(limit is <1 or >512)throw new ArgumentOutOfRangeException(nameof(limit));
+        token.ThrowIfCancellationRequested();
+        var rows=new List<GameObjectDeclarationMatch>();int total=0;
+        foreach(var group in groups.Values.OrderBy(g=>g.Identity.Ordinal))
+        foreach(var item in group.Objects)
+        {
+            token.ThrowIfCancellationRequested();
+            if(item.Catalog?.CatalogId!=catalogId&&(!includeCharacter||item.CharacterCatalog?.CatalogId!=catalogId))continue;
+            total++;
+            if(rows.Count<limit)rows.Add(new(group.StoredName,item));
+        }
+        return new(total,rows.AsReadOnly(),!complete,total>rows.Count);
+    }
     public GameObjectRegistryResolution Resolve(ulong guid,MovieAliasTargetContextEvidence context,SourceRevision sourceRevision)
     {
         if(sourceRevision!=revision)return new(GameObjectRegistryStatus.Foreign,null,null,null,null);

@@ -100,6 +100,32 @@ internal static class DetachedResizedTextureChecks
             var flagsSnapshot=await Open("flagged",flagsIndex,volume);var flagsReceipt=await ArchiveVerifier.VerifyContentAsync(flagsSnapshot);
             var altIndex=idx.ToArray();Row(altIndex,0,2229,0,7,3,(uint)original.Length,(uint)original.Length);
             var altSnapshot=await Open("alternate",altIndex,volume);var altReceipt=await ArchiveVerifier.VerifyContentAsync(altSnapshot);
+            byte[] source29=[..original.AsSpan(32),7,8,9,10];
+            byte[] replacement29=[..Fixture([new byte[4096],random],[true,true]).AsSpan(32),7,8,9,10];
+            byte[] vol29=[..new byte[]{3,2,1},..source29,..other];
+            var idx29=idx.ToArray();Row(idx29,0,29,1,7,3,(uint)source29.Length,4);
+            Row(idx29,1,1234,0,8,(uint)(3+source29.Length),(uint)other.Length,0);
+            var snap29=await Open("segs29",idx29,vol29);
+            if(snap29.IndexStamp.Reliable&&snap29.ReliableVolumeStamps)
+            {
+                var p29=await ArchiveAppendPlanner.PreviewNativeContainerAsync(snap29,0,Hash(source29),replacement29,Hash(replacement29),16);
+                var expected29=idx29.ToArray();Row(expected29,0,29,1,7,(uint)p29.ProposedRow.Offset,(uint)replacement29.Length,4);
+                Need(p29.PayloadProfile=="SEGS_TYPE29"&&p29.IndexBytes.Span.SequenceEqual(expected29)&&
+                    p29.AppendBytes.Span.SequenceEqual(replacement29)&&p29.ProposedRow.AlternativeSize==4&&
+                    !p29.CrossesSigned32BitBoundary&&p29.NativeWrite=="Unsupported"&&p29.SidecarSemantics=="Unresolved",
+                    "SEGS native preview changed unqualified index fields.");
+                async Task Reject29(Func<Task> action){try{await action();}catch(ArchiveException){return;}throw new InvalidOperationException("Expected SEGS preview refusal.");}
+                await Reject29(()=>ArchiveAppendPlanner.PreviewRawTextureAsync(snap29,0,Hash(source29),replacement29,Hash(replacement29),16));
+                await Reject29(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snapshot,0,Hash(original),replacement29,Hash(replacement29),16));
+                await Reject29(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snap29,0,Hash(source29),replacement29[..^1],Hash(replacement29.AsSpan(0,replacement29.Length-1)),16));
+                var broken29=replacement29.ToArray();broken29[12]^=1;
+                await Reject29(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snap29,0,Hash(source29),broken29,Hash(broken29),16));
+                broken29=replacement29.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(broken29.AsSpan(28),1);
+                await Reject29(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snap29,0,Hash(source29),broken29,Hash(broken29),16));
+                Need(File.ReadAllBytes(snap29.IndexPath).SequenceEqual(idx29)&&File.ReadAllBytes(snap29.Volumes.Single().FilePath).SequenceEqual(vol29),
+                    "SEGS native preview wrote source files.");
+                Console.WriteLine("PASS detached SEGS type29 append preview: exact row, suffix, wrong-profile, truncation, malformed span and overlap refusal.");
+            }
             var id=new ResourceIdentity(snapshot.IndexContentId,0);var rev=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);
             var origin=new SourceExtent("fixture.dat",3,original.Length,Hash(original));
             var expected=chunks.SelectMany(x=>x).ToArray();

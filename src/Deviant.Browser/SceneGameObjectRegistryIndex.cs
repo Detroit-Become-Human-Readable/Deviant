@@ -284,6 +284,12 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
         var result=graph!.Search(term,limit,includeGroupName,token);
         EnsureCurrent(snapshot);return result;
     }
+    public GameObjectDeclarationPage SearchCatalogDeclarations(uint catalogId,int limit=128,bool includeCharacter=false,CancellationToken token=default)
+    {
+        EnsureCurrent(snapshot);token.ThrowIfCancellationRequested();
+        var result=graph!.SearchCatalog(catalogId,limit,includeCharacter,token);
+        EnsureCurrent(snapshot);return result;
+    }
     public GameObjectSceneRoot? GetQualifiedSceneCatalog(uint id)
     {
         EnsureCurrent(snapshot);

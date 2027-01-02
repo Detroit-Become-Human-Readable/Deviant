@@ -18,6 +18,15 @@ internal static class NativeMeshLayoutEvidenceChecks
         var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
         if(snapshot.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||
             !snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps)throw new InvalidDataException("Unexpected pinned native archive.");
+        string depPath=Path.ChangeExtension(snapshot.IndexPath,".dep");
+        var provider=new FileRevisionProvider();var depStamp=provider.Capture(depPath);
+        if(!depStamp.Exists||!depStamp.Reliable||depStamp.Length is <28 or >64L<<20)
+            throw new InvalidDataException("Dependency proof unavailable or exceeds bound.");
+        byte[] dep=await File.ReadAllBytesAsync(depPath,token);
+        if(dep.LongLength!=depStamp.Length||provider.Capture(depPath)!=depStamp)
+            throw new InvalidDataException("Dependency source changed.");
+        var depReader=new SceneDependencyReader();
+        var catalogReader=new LocalizationReferenceReader();
         var budget=new AssetMemoryBudget(384L<<20);
         if(new FileInfo(authoredPath).Length>16<<20)throw new InvalidDataException("Authored input cap.");
         byte[] originalAuthored=File.ReadAllBytes(authoredPath);
@@ -29,13 +38,41 @@ internal static class NativeMeshLayoutEvidenceChecks
             foreach(var (ordinal,nativeId,metaHash,gpuHash) in new (long,uint,string,string)[]
             {
                 (1619,194150,"e32991f44bf6f7db38c4aceed274b7052759269026e552ae7e503e7289fa5efe","893034a737417dc945676b70cbc93b84ee4b13cbb56e34ac89d63345b7c40571"),
-                (137158,194079,"12f3eea69c91cc967dd12cac6790fd50bcc4d75b019779db065c0182f68b6c20","a02d61c1419bb0400018193732bfe2813a288d2389aa01cd940829c38bca1313")
+                (137158,194079,"12f3eea69c91cc967dd12cac6790fd50bcc4d75b019779db065c0182f68b6c20","a02d61c1419bb0400018193732bfe2813a288d2389aa01cd940829c38bca1313"),
+                (39059,194069,"2a1d0fe2f1df8918e2d3ce3b4829a2f33fe5abae611bd8291d19531b92c90006","631fc6309b1842cfb526b3e88611fb8416065b4280fbb3518a66c6f28c7e49a9")
             })
             {
                 var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
                 using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,id,budget,token);
                 using(var full=await NativeContainerLease.OpenAsync(snapshot,id,budget,token))
                 {
+                    var rowForContainer=snapshot.RequireRecord(ordinal);
+                    long catalogOrdinal=ordinal switch{1619=>1618,137158=>137157,39059=>39058,_=>throw new InvalidDataException("Unpinned catalog owner.")};
+                    var catalogId=new ResourceIdentity(snapshot.IndexContentId,catalogOrdinal);
+                    var catalogRow=snapshot.RequireRecord(catalogOrdinal);
+                    var catalog=await catalogReader.ReadAsync(snapshot,catalogId,token);
+                    var catalogDep=depReader.Inspect(dep,snapshot,catalogId,Path.GetFileName(depPath),token:token).Value
+                        ??throw new InvalidDataException("Catalog DEP invalid.");
+                    if(catalog.Status!=LocalizationReferenceReadStatus.Verified||catalogRow.Type!=3||
+                        catalog.Revision!=full.Revision||catalogDep.OwnerId!=catalogRow.Id)
+                        throw new InvalidDataException("Exact catalog owner proof missing.");
+                    var links=catalog.Relationships.Where(r=>r.Reference.ResourceType==29).ToArray();
+                    if(links is not [var link]||link.Reference.Id!=rowForContainer.Id.ToString(CultureInfo.InvariantCulture)||
+                        !link.Evidence.Verified||link.Resolution.Status!=ReferenceStatus.Unique||
+                        link.Resolution.Candidates is not [var linked]||linked!=id)
+                        throw new InvalidDataException("Unique typed COM_CONT container reference missing.");
+                    var catalogDepLinks=catalogDep.References.Where(r=>r.Words.Word0==29&&r.Words.Word1==rowForContainer.Id).ToArray();
+                    if(catalogDepLinks is not [var depLink]||depLink.TopLevelMatch.Status!=ReferenceStatus.Unique||
+                        depLink.TopLevelMatch.Candidates is not [var depTarget]||depTarget!=id)
+                        throw new InvalidDataException("Unique typed DEP catalog reference missing.");
+                    var nativeDep=depReader.Inspect(dep,snapshot,id,Path.GetFileName(depPath),token:token);
+                    var dcDir=new DcInfoDirectoryReader().Inspect(full.Segments!.Value!.DecodedPrefix,id,full.Revision,
+                        [full.StoredSource.Extent],token:token);
+                    var pairProof=new DependencyDirectoryCorrelator().Compare(nativeDep,dcDir,token).Value;
+                    if(pairProof is not {SamePairMultiset:true}||pairProof.Matches.Count!=full.Directory.Objects.Count||
+                        pairProof.Matches.Any(m=>m.Cardinality!=ReferenceStatus.Unique))
+                        throw new InvalidDataException("Native directory and DEP pair inventory differ.");
+                    Console.WriteLine($"PASS ACTUAL CATALOG {catalogOrdinal}/{catalogRow.Id} -> {ordinal}/{rowForContainer.Id}, COM_CONT and DEP unique; native pairs={pairProof.Matches.Count}, same order={pairProof.SamePairOrder}.");
                     var storedSource=full.StoredSource;
                     var candidate=DetachedRigidContainerWriter.Rewrite(storedSource.OriginalBytes.Span,id,full.Revision,
                         storedSource.Extent,snapshot.RequireRecord(ordinal).AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
@@ -53,11 +90,37 @@ internal static class NativeMeshLayoutEvidenceChecks
                     Reject(raw,extent,actualRow.AlternativeSize+1,metaHash,gpuHash);
                     Reject(raw,extent,actualRow.AlternativeSize,new string('0',64),gpuHash);
                     Reject(raw,extent,actualRow.AlternativeSize,metaHash,new string('0',64));
-                    int gap=checked((int)(full.Segments!.Value!.RawSuffixExtent!.Offset-extent.Offset))+(ordinal==1619?200:204);
+                    int gap=checked((int)(full.Segments!.Value!.RawSuffixExtent!.Offset-extent.Offset))+checked((int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(full.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==nativeId).RawHeader.AsSpan(36)));
                     raw[gap]=1;
                     Reject(raw,extent,actualRow.AlternativeSize,metaHash,gpuHash);
                     Reject(raw,extent with{PayloadSha256=Convert.ToHexStringLower(SHA256.HashData(raw))},
                         actualRow.AlternativeSize,metaHash,gpuHash);
+                    var plan=await ArchiveAppendPlanner.PreviewNativeContainerAsync(snapshot,ordinal,extent.PayloadSha256!,
+                        candidate.StoredBytes,candidate.StoredSha256,16,token);
+                    if(plan.OriginalRow!=actualRow||plan.ProposedRow!=actualRow with{Offset=plan.ProposedRow.Offset,StoredSize=candidate.StoredBytes.Length}||
+                        plan.PayloadProfile!="SEGS_TYPE29"||plan.NativeWrite!="Unsupported"||plan.NativeCompatibility!="Unverified"||
+                        plan.SidecarSemantics!="Unresolved"||!plan.AppendBytes.Span.SequenceEqual(candidate.StoredBytes.Span)||
+                        plan.Sidecars.Count(x=>x.RelativeName==Path.GetFileName(depPath)&&x.Sha256==Convert.ToHexStringLower(SHA256.HashData(dep)))!=1)
+                        throw new InvalidDataException("Detached append receipt differs.");
+                    byte[] originalIndex=await File.ReadAllBytesAsync(snapshot.IndexPath,token);
+                    int at=IndexLayout.HeaderLength+checked((int)ordinal)*IndexLayout.RecordLength;
+                    var expectedIndex=originalIndex.ToArray();
+                    IndexLayout.WriteRecord(expectedIndex.AsSpan(at,IndexLayout.RecordLength),plan.ProposedRow,ordinal);
+                    if(!expectedIndex.AsSpan().SequenceEqual(plan.IndexBytes.Span)||
+                        IndexLayout.ReadRecord(plan.IndexBytes.Span.Slice(at,IndexLayout.RecordLength),ordinal,
+                            Path.GetFileNameWithoutExtension(snapshot.IndexPath))!=plan.ProposedRow||
+                        Convert.ToHexStringLower(SHA256.HashData(originalIndex))!=snapshot.IndexContentId)
+                        throw new InvalidDataException("Detached append index differs outside selected encoded row.");
+                    async Task RefusePlan(Func<Task> action)
+                    {
+                        try{await action();}catch(ArchiveException){return;}
+                        throw new InvalidOperationException("Unqualified append preview accepted.");
+                    }
+                    await RefusePlan(()=>ArchiveAppendPlanner.PreviewRawTextureAsync(snapshot,ordinal,extent.PayloadSha256!,candidate.StoredBytes,candidate.StoredSha256,16,token));
+                    await RefusePlan(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snapshot,ordinal,new string('0',64),candidate.StoredBytes,candidate.StoredSha256,16,token));
+                    var altered=candidate.StoredBytes.ToArray();altered[12]^=1;
+                    await RefusePlan(()=>ArchiveAppendPlanner.PreviewNativeContainerAsync(snapshot,ordinal,extent.PayloadSha256!,altered,Convert.ToHexStringLower(SHA256.HashData(altered)),16,token));
+                    Console.WriteLine($"PASS ACTUAL TYPE29 INDEX PREVIEW {ordinal}, offset {actualRow.Offset}->{plan.ProposedRow.Offset}, alternate={plan.ProposedRow.AlternativeSize}, index={plan.ProposedIndexSha256}, dependency sidecar exact, crossSigned32={plan.CrossesSigned32BitBoundary}, file writes=0.");
                     full.EnsureUnchanged();
                     Console.WriteLine($"PASS ACTUAL DETACHED TYPE29 {ordinal}: {storedSource.OriginalBytes.Length}->{candidate.StoredBytes.Length} bytes, alt={candidate.AlternativeSize}, sha={candidate.StoredSha256}, no runtime write.");
                 }
@@ -102,6 +165,7 @@ internal static class NativeMeshLayoutEvidenceChecks
                 Console.WriteLine($"PASS ACTUAL RIGID REPLACEMENT {ordinal}/{nativeId}, complete metadata {result.MetadataBytes.Length} bytes, GPU {stored.Length}->{result.GpuPackageBytes.Length}, local material {material.Id}, meta={result.MetadataSha256}, gpu={result.GpuPackageSha256}; no native archive write.");
             }
         }
+        if(provider.Capture(depPath)!=depStamp)throw new InvalidDataException("Dependency source changed.");
         if(budget.UsedBytes!=0)throw new InvalidDataException("Detached rigid replacement leaked memory.");
     }
     private sealed class ReadCapException:Exception{}
@@ -177,13 +241,13 @@ internal static class NativeMeshLayoutEvidenceChecks
             !snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps)throw new InvalidDataException("Unexpected native layout archive.");
         var budget=new AssetMemoryBudget(256L<<20);
         int documents=0,groups=0,parts=0;
-        foreach(long ordinal in new long[]{1619,137158,28215,33237,129545})
+        foreach(long ordinal in new long[]{1619,137158,28215,39059,33237,129545})
         {
             using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,ordinal),budget,token);
             foreach(var frame in lease.Directory.Objects.Where(f=>f.NativeType==2130))
             {
                 token.ThrowIfCancellationRequested();
-                if(ordinal==1619&&frame.NativeId!=194150||ordinal==137158&&frame.NativeId!=194079||ordinal==28215&&frame.NativeId!=194092)continue;
+                if(ordinal==1619&&frame.NativeId!=194150||ordinal==137158&&frame.NativeId!=194079||ordinal==28215&&frame.NativeId!=194092||ordinal==39059&&frame.NativeId!=194069)continue;
                 if(!new NativeMeshDataReader().TryRead(frame,out var meta,out var error,token)||meta==null)
                     throw new InvalidDataException(error);
                 using var gpu=await NativeGpuReader.ReadAsync(lease,frame.Identity,token);
@@ -192,8 +256,16 @@ internal static class NativeMeshLayoutEvidenceChecks
                     throw new InvalidDataException("Pinned native layout cap exceeded.");
                 using var scratch=budget.Reserve(checked(8L*raw.ActualDecodedLength+(1L<<20)),"stock mesh layout evidence");
                 Console.WriteLine($"MESH {ordinal}/{frame.Identity.MemberPath} bytes={frame.RawPayload.Length} GPU={raw.ActualDecodedLength} groupCount={meta.Groups.Count} clusterFlag={meta.ClusterFlag} clusterCount={meta.ClusterMetadata?.EntryCount} blend={string.Join(',',meta.BlendShapeMetadata!.Groups.Select(x=>x.EntryCount))} header={meta.ReferenceControl}/{meta.StoredWord} tail={meta.TailWord}/{meta.TailFlag1}/{meta.TailFlag2}/{meta.TailWord2}");
-                if(ordinal is 1619 or 137158 or 28215)
+                if(ordinal is 1619 or 137158 or 28215 or 39059)
                 {
+                    if(ordinal==39059)
+                    {
+                        using var full=await NativeContainerLease.OpenAsync(snapshot,new(snapshot.IndexContentId,ordinal),budget,token);
+                        var seg=full.Segments!.Value!;
+                        Console.WriteLine($"MENU TEMPLATE CONTAINER storedSHA={full.StoredSource.Extent.PayloadSha256} alt={snapshot.RequireRecord(ordinal).AlternativeSize} prefix={seg.DecodedPrefix.Length} suffix={seg.RawSuffix.Length}");
+                        foreach(var item in full.Directory.Objects.Where(x=>x.WrapperFlag==1))
+                            Console.WriteLine($"MENU TEMPLATE WRAP {item.NativeType}/{item.NativeId} len={item.RawHeader.Length} hdr={Convert.ToHexString(item.RawHeader)}");
+                    }
                     Console.WriteLine($" SIMPLE sourceSHA={Convert.ToHexStringLower(SHA256.HashData(frame.RawPayload.Span))} gpuSHA={Convert.ToHexStringLower(SHA256.HashData(raw.DecodedPrefix))} name='{meta.Name}' tailref={meta.TailReference?.Id} refCount={meta.References.Count} indexCounts={string.Join(',',meta.IndexCounts)} rawHeader={frame.RawHeader.Length} material={string.Join(',',meta.Groups.SelectMany(g=>g.Parts).Select(p=>p.Material.Id))}");
                     Console.WriteLine($" SIMPLE GPU extent={gpu.PhysicalExtent.Offset}/{gpu.PhysicalExtent.Length} sha={gpu.PhysicalExtent.PayloadSha256}, table={raw.TableEndOffset}/{raw.DataStartOffset} suffix={raw.RawSuffix.Length} segs={string.Join(',',raw.Chunks.Select(c=>$"{c.CompressedLength}/{c.DecodedLengthWord}/{c.EncodedOffsetTag}"))}");
                     foreach(var material in meta.Groups.SelectMany(g=>g.Parts).Select(p=>p.Material))
