@@ -544,3 +544,42 @@ recomputed digest. Multiple GPU packages in one native container remain
 unsupported. Unchanged auxiliary native objects (including any
 collision/animation data) are not converted by the geometry writer.
 The preview is not evidence of a loadable live game mod.
+
+### Multiple native mesh and material GPU packages
+
+Variable recipes now accept a bounded, completely described GPU
+inventory in a native DC_DATA v23 container. Every 52-byte wrapper
+must have exact matching stored/decoded lengths and a unique identity;
+its physical start is independently checked against the previous
+package end aligned to 16 bytes. Unsupported wrappers, overlaps,
+nonzero padding, unowned suffix bytes, mismatched repeated decoded
+lengths, truncated nested SEGS and missing material bindings are
+rejected. The selected mesh is rebuilt; unchanged packages retain their
+raw bytes and every metadata/header field except the required relative
+GPU offset. The outer body length and alternative size are updated.
+V1 retains its fixed two-package layout and prior exact output.
+
+Actual native container 111405 (catalog 111404): two mesh GPU packages
+and two material packages, at original offsets 0, 224, 448 and 53568.
+Selecting either mesh independently rebuilt its geometry while
+preserving the other three GPU byte sequences exactly. In the first
+mesh (189577), the independently decoded opaque StoredWord/TailFlag2
+pair 1232348160/1 differs from the usual 2139095039/0; the variable
+path accepts that observed pair unchanged and rejects a mismatched
+pair even with a correct recomputed digest. The second mesh (194742)
+uses the usual pair. Both original 24/36 cube inputs now derive
+version-2 receipts in this multiple-package container.
+
+The actual prism and column candidates cold reopened all 16 native
+dependencies with one complete selected material and no loader issues.
+Exact native SHA-256 values:
+9391f4094dff80b4b46f9cfa276ba060db87ff629ae805f4ab1a5c96e79fbd50
+and 01b8df94692157c0aa6fdf414e38870149118c0a00f53c1c6133934caa1971b6.
+Actual RTX frames had 85,175 / 51,384 foreground pixels and
+91,853 / 55,761 on another angle, with stable repeat/empty/restore.
+Both actual selected NODEs have flags 268435465 and a nonzero
+pivot (0, 0.49851313, 0); the local translation writer correctly refuses
+their unqualified pivot semantics. The editor retains geometry import,
+preview, save and reopen despite an attempted rejected placement; the
+previous draft remains byte-for-byte unchanged. No unsupported physics,
+pivot movement or other runtime behavior is inferred.

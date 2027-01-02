@@ -69,8 +69,9 @@ public static class DetachedSimpleRigidMeshWriter
             part.VertexCount!=buffer.ElementCount||part.IndexBufferIndex!=0||part.FirstIndex!=0||part.IndexCount!=stockIndexCount||
             part.TopologySelector!=0||part.Palette.Count!=0||part.VectorCount!=0||part.VectorExtent.Length!=0||
             (variable?part.Control is not (393536 or 393537 or 393539):part.Control!=393536)||part.Material.ResourceType!=2133||!uint.TryParse(part.Material.Id,out uint mat)||mat==0||
-            stock.ReferenceControl!=0||stock.References.Count!=0||stock.ReferenceFactor!=null||stock.StoredWord!=2139095039||
-            stock.Name!=""||stock.TailWord!=uint.MaxValue||stock.TailReference!=null||stock.TailFlag1!=0||stock.TailFlag2!=0||
+            stock.ReferenceControl!=0||stock.References.Count!=0||stock.ReferenceFactor!=null||
+            !(stock.StoredWord==2139095039&&stock.TailFlag2==0||variable&&stock.StoredWord==1232348160&&stock.TailFlag2==1)||
+            stock.Name!=""||stock.TailWord!=uint.MaxValue||stock.TailReference!=null||stock.TailFlag1!=0||
             stock.TailWord2!=0||stock.ClusterFlag!=0||stock.ClusterMetadata is not {Flag:0,EntryCount:0}||
             stock.BlendShapeMetadata?.Groups is not [{EntryCount:0}]||part.Bounds.Extra!=new Vector4(0,0,0,-float.MaxValue))
             throw Invalid("Source is not the observed single-part rigid split metadata profile.");

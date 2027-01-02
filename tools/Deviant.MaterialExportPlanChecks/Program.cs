@@ -27,6 +27,8 @@ if(args is ["--native-reference-audit",var auditIndex])
     await NativeReferenceRemapChecks.RunAsync(auditIndex);return;
 }
 if(args is ["--discover-rigid-sources",var discoverRigidIndex]){await VariableRigidMeshChecks.DiscoverSourcesAsync(discoverRigidIndex);return;}
+if(args is ["--multiple-rigid-packages",var multiIndex,var multiFixtures,var multiCube,var multiOutput]){await VariableRigidMeshChecks.RunMultiplePackagesAsync(multiIndex,multiFixtures,multiCube,multiOutput);return;}
+if(args is ["--multiple-rigid-packages",var multiIndex2,var multiFixtures2,var multiCube2]){await VariableRigidMeshChecks.RunMultiplePackagesAsync(multiIndex2,multiFixtures2,multiCube2);return;}
 if(args is ["--broader-rigid",var broaderIndex,var broaderFixtures,var broaderCube,var broaderOutput]){await VariableRigidMeshChecks.RunBroaderSourcesAsync(broaderIndex,broaderFixtures,broaderCube,broaderOutput);return;}
 if(args is ["--broader-rigid",var broaderIndex2,var broaderFixtures2,var broaderCube2]){await VariableRigidMeshChecks.RunBroaderSourcesAsync(broaderIndex2,broaderFixtures2,broaderCube2);return;}
 if(args is ["--variable-rigid",var rigidIndex,var variableFixtures])

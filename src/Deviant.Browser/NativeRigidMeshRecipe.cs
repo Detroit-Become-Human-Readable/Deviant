@@ -94,8 +94,10 @@ public sealed class NativeRigidMeshRecipe:IDisposable
             if(members is not [var frame])throw Bad("The selected native mesh member is unavailable or ambiguous.");
             using var gpu=await NativeGpuReader.ReadAsync(lease,mesh,token).ConfigureAwait(false);
             // V1 is retained only for the exact legacy source and authored shape.
-            if(recipeVersion==1&&(!new NativeMeshDataReader().TryRead(frame,out var original,out _,token)||
-                original?.VertexBuffers is not [{ElementCount:24}]||original.IndexCounts is not [36]||
+            if(recipeVersion==1&&(lease.Directory.Objects.Count(x=>x.WrapperFlag==1&&x.NativeType is 2130 or 2133)!=2||
+                frame.RawHeader.Length!=52||BinaryPrimitives.ReadUInt32LittleEndian(frame.RawHeader.AsSpan(44))!=0||
+                !new NativeMeshDataReader().TryRead(frame,out var original,out _,token)||
+                original?.VertexBuffers is not [{ElementCount:24}]||original.IndexCounts is not [36]||original.StoredWord!=2139095039||original.TailFlag2!=0||
                 original.Groups is not [{Parts:[{Control:393536}]}]))recipeVersion=2;
             receipt=new(recipeVersion,snapshot.IndexContentId,catalog.Ordinal,catalogRow.Id,container.Ordinal,containerRow.Id,
                 frame.NativeId,containerRow.AlternativeSize,catalogHash,depHash,lease.StoredSource.Extent.PayloadSha256!,

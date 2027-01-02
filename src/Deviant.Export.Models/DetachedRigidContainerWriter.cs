@@ -13,9 +13,9 @@ public sealed record DetachedRigidContainerCandidate(ReadOnlyMemory<byte> Stored
     public string NativeWrite=>"Unsupported";
 }
 
-/// <summary>Rebuilds the observed two-GPU-package native container. The fixed path retains
-/// the original texture offset. The opt-in variable path relocates the exact stock texture
-/// bytes on a 16-byte boundary and updates the independently read body/alternative extents.</summary>
+/// <summary>Rebuilds an observed bounded native GPU package inventory. The fixed path retains
+/// the original texture offset. The opt-in variable path relocates exact unselected GPU
+/// bytes on 16-byte boundaries and updates the independently read body/alternative extents.</summary>
 public static class DetachedRigidContainerWriter
 {
     public static DetachedRigidContainerCandidate Rewrite(ReadOnlySpan<byte> source,ResourceIdentity owner,
@@ -52,46 +52,74 @@ public static class DetachedRigidContainerWriter
         var mesh=directory.Objects.SingleOrDefault(x=>x.NativeType==2130&&x.NativeId==nativeId)
             ??throw Bad("Original mesh missing.");
         var gpuFrames=directory.Objects.Where(x=>x.NativeType is 2130 or 2133&&x.WrapperFlag==1).ToArray();
-        if(directory.Objects.Any(x=>x.WrapperFlag==1&&x.NativeType is not (2130 or 2133)&&!(x.NativeType==2137&&x.RawHeader.Length==34&&x.RawHeader[17]==1&&x.WrapperCount==1))||
-            gpuFrames.Length!=2||gpuFrames.Any(x=>x.RawHeader.Length!=52||x.WrapperCount!=1||x.RawHeader[17]!=0))
+        if(directory.DataVersion!=23||directory.Objects.Any(x=>x.WrapperFlag==1&&x.NativeType is not (2130 or 2133)&&!(x.NativeType==2137&&x.RawHeader.Length==34&&x.RawHeader[17]==1&&x.WrapperCount==1))||
+            gpuFrames.Length<2||gpuFrames.Length>(variable?16:2)||gpuFrames.Any(x=>x.RawHeader.Length!=52||x.WrapperCount!=1||x.RawHeader[17]!=0)||
+            gpuFrames.Select(x=>x.Identity).Distinct().Count()!=gpuFrames.Length)
             throw Bad("Unsupported GPU package inventory.");
-        var texture=gpuFrames.SingleOrDefault(x=>x.NativeType==2133)??throw Bad("Original texture missing.");
-        var h=mesh.RawHeader;var t=texture.RawHeader;
-        int oldLength=checked((int)U32(h,36)),textureStart=checked((int)U32(t,44)),
-            textureLength=checked((int)U32(t,36));
-        if(U32(h,44)!=0||textureStart!=Align(oldLength)||oldLength<32||
-            textureLength<32||textureStart+textureLength!=parsed.RawSuffix.Length||
-            parsed.RawSuffix.AsSpan(oldLength,textureStart-oldLength).ContainsAnyExcept((byte)0))
-            throw Bad("Unqualified GPU suffix layout or nonzero padding.");
-        var textureBytes=parsed.RawSuffix.AsSpan(textureStart,textureLength);
-        var textureExtent=parsed.RawSuffixExtent with{Offset=checked(parsed.RawSuffixExtent.Offset+textureStart),
-            Length=textureLength,PayloadSha256=Hash(textureBytes)};
-        var textureSegs=reader.Parse(textureBytes,texture.Identity,revision,textureExtent,limits:limits,cancellationToken:token).Value
-            ??throw Bad("Original texture GPU package is invalid.");
-        if(textureSegs.RawSuffix.Length!=0||textureSegs.DeclaredDecodedLength!=U32(t,40))
-            throw Bad("Original texture descriptor mismatch.");
-        var oldGpu=parsed.RawSuffix.AsSpan(0,oldLength);
+        // All raw suffix bytes must have a unique qualified wrapper or be exact alignment padding.
+        // The inventory is ordered by physical placement, not object-directory order.
+        var packages=gpuFrames.OrderBy(x=>U32(x.RawHeader,44)).ToArray();
+        if(!variable&&(packages[0].Identity!=mesh.Identity||packages[1].NativeType!=2133))
+            throw Bad("Fixed replacement requires the original two-package layout.");
+        if(!packages.Any(x=>x.Identity==mesh.Identity))throw Bad("Selected mesh has no qualified GPU wrapper.");
+        cursor=0;
+        foreach(var frame in packages)
+        {
+            token.ThrowIfCancellationRequested();
+            uint start=U32(frame.RawHeader,44),length=U32(frame.RawHeader,36),decoded=U32(frame.RawHeader,40);
+            if(start!=Align(cursor)||length<32||start>(uint)parsed.RawSuffix.Length||
+                length>(uint)parsed.RawSuffix.Length-start||decoded==0||decoded>limits.MaximumDecodedBytes||U32(frame.RawHeader,18)!=decoded||
+                parsed.RawSuffix.AsSpan(cursor,(int)start-cursor).ContainsAnyExcept((byte)0))
+                throw Bad("Unqualified GPU suffix layout or nonzero padding.");
+            var bytes=parsed.RawSuffix.AsSpan((int)start,(int)length);
+            var extent=parsed.RawSuffixExtent with{Offset=checked(parsed.RawSuffixExtent.Offset+start),Length=length,PayloadSha256=Hash(bytes)};
+            var nested=reader.Parse(bytes,frame.Identity,revision,extent,limits:limits,cancellationToken:token).Value
+                ??throw Bad("Original nested GPU package is invalid.");
+            if(nested.RawSuffix.Length!=0||nested.DeclaredDecodedLength!=decoded)
+                throw Bad("Original GPU descriptor mismatch.");
+            cursor=checked((int)(start+length));
+        }
+        if(cursor!=parsed.RawSuffix.Length)throw Bad("Unowned GPU suffix bytes.");
+        int oldStart=(int)U32(mesh.RawHeader,44),oldLength=(int)U32(mesh.RawHeader,36);
+        var oldGpu=parsed.RawSuffix.AsSpan(oldStart,oldLength);
         if(Hash(oldGpu)!=gpuHash)throw Bad("Original GPU digest mismatch.");
-        var gpuExtent=parsed.RawSuffixExtent with{Length=oldLength,PayloadSha256=gpuHash};
+        var gpuExtent=parsed.RawSuffixExtent with{Offset=checked(parsed.RawSuffixExtent.Offset+oldStart),Length=oldLength,PayloadSha256=gpuHash};
         var changed=variable?DetachedSimpleRigidMeshWriter.RewriteVariable(mesh,oldGpu,gpuExtent,revision,metadataHash,authored,token):
             DetachedSimpleRigidMeshWriter.Rewrite(mesh,oldGpu,gpuExtent,revision,metadataHash,authored,token);
-        int newTextureStart=Align(changed.GpuPackageBytes.Length);
-        if(!variable&&newTextureStart!=textureStart)
-            throw Bad("Replacement cannot preserve texture alignment and offset.");
-        byte[] prefix=parsed.DecodedPrefix.ToArray(),suffix=new byte[checked(newTextureStart+textureLength)];
-        if(suffix.Length>limits.MaximumStoredBytes||prefix.Length+suffix.Length>limits.MaximumDecodedBytes)
+        if(!uint.TryParse(changed.OriginalMaterial.Id,out uint materialId)||
+            packages.Count(x=>x.NativeType==2133&&x.NativeId==materialId)!=1)
+            throw Bad("Selected mesh material has no unique qualified GPU package.");
+        var newStarts=new Dictionary<ResourceIdentity,int>();
+        var newHeaders=new Dictionary<ResourceIdentity,byte[]>();
+        cursor=0;
+        foreach(var frame in packages)
+        {
+            int start=Align(cursor),length=frame.Identity==mesh.Identity?changed.GpuPackageBytes.Length:(int)U32(frame.RawHeader,36);
+            if(!variable&&start!=(int)U32(frame.RawHeader,44))
+                throw Bad("Replacement cannot preserve texture alignment and offset.");
+            newStarts.Add(frame.Identity,start);
+            byte[] header=frame.Identity==mesh.Identity?changed.ProposedFrameHeader.ToArray():frame.RawHeader.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(44),(uint)start);
+            newHeaders.Add(frame.Identity,header);
+            cursor=checked(start+length);
+        }
+        if(newStarts[mesh.Identity]!=oldStart)throw Bad("Selected GPU start changed before its replacement.");
+        if(cursor>limits.MaximumStoredBytes||parsed.DecodedPrefix.Length+cursor>limits.MaximumDecodedBytes)
             throw Bad("Detached resized extent exceeds cap.");
-        var textureHeader=t.ToArray();
-        BinaryPrimitives.WriteUInt32LittleEndian(textureHeader.AsSpan(44),(uint)newTextureStart);
-        textureHeader.CopyTo(prefix,checked((int)texture.HeaderExtent.Offset));
+        byte[] prefix=parsed.DecodedPrefix.ToArray(),suffix=new byte[cursor];
         int bodyStart=checked(32+(int)U32(prefix,12));
         if(U32(prefix,bodyStart-4)!=prefix.Length-bodyStart+parsed.RawSuffix.Length)
             throw Bad("Detached DC_DATA body size changed.");
         BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(bodyStart-4),(uint)(prefix.Length-bodyStart+suffix.Length));
-        changed.ProposedFrameHeader.Span.CopyTo(prefix.AsSpan(checked((int)mesh.HeaderExtent.Offset)));
+        foreach(var frame in packages)
+        {
+            token.ThrowIfCancellationRequested();
+            newHeaders[frame.Identity].CopyTo(prefix,checked((int)frame.HeaderExtent.Offset));
+            var bytes=frame.Identity==mesh.Identity?changed.GpuPackageBytes.Span:
+                parsed.RawSuffix.AsSpan((int)U32(frame.RawHeader,44),(int)U32(frame.RawHeader,36));
+            bytes.CopyTo(suffix.AsSpan(newStarts[frame.Identity]));
+        }
         changed.MetadataBytes.Span.CopyTo(prefix.AsSpan(checked((int)mesh.PayloadExtent.Offset)));
-        changed.GpuPackageBytes.Span.CopyTo(suffix);
-        textureBytes.CopyTo(suffix.AsSpan(newTextureStart));
         byte[] output;
         using(var payload=new MemoryStream())
         {
@@ -128,23 +156,29 @@ public static class DetachedRigidContainerWriter
         var verified=reader.Parse(output,owner,revision,candidateExtent,(uint)suffix.Length,limits,token).Value
             ??throw Bad("Detached outer package failed independent decode.");
         if(!verified.DecodedPrefix.AsSpan().SequenceEqual(prefix)||!verified.RawSuffix.AsSpan().SequenceEqual(suffix)||
-            verified.AlternativeSizeMatchesRawSuffix!=true||
-            !verified.RawSuffix.AsSpan(newTextureStart).SequenceEqual(parsed.RawSuffix.AsSpan(textureStart)))
-            throw Bad("Detached outer contents or original texture changed.");
+            verified.AlternativeSizeMatchesRawSuffix!=true||verified.RawSuffixExtent==null)
+            throw Bad("Detached outer contents changed.");
         var reread=ParseDirectory(verified,owner,revision,candidateExtent,token);
         if(reread.Objects.Count!=directory.Objects.Count)throw Bad("Directory count changed.");
         for(int i=0;i<directory.Objects.Count;i++)
         {
             var before=directory.Objects[i];var after=reread.Objects[i];
             if(before.Identity!=after.Identity||before.NativeType!=after.NativeType||before.NativeId!=after.NativeId||
-                !(before.Identity==mesh.Identity?changed.ProposedFrameHeader.Span:
-                    before.Identity==texture.Identity?textureHeader.AsSpan():before.RawHeader.AsSpan()).SequenceEqual(after.RawHeader)||
+                !(newHeaders.TryGetValue(before.Identity,out var header)?header.AsSpan():before.RawHeader.AsSpan()).SequenceEqual(after.RawHeader)||
                 !(before.Identity==mesh.Identity?changed.MetadataBytes.Span:before.RawPayload.Span).SequenceEqual(after.RawPayload.Span))
                 throw Bad("Unexpected directory object change.");
         }
+        foreach(var frame in packages.Where(x=>x.Identity!=mesh.Identity))
+        {
+            int length=(int)U32(frame.RawHeader,36);
+            if(!verified.RawSuffix.AsSpan(newStarts[frame.Identity],length).SequenceEqual(
+                parsed.RawSuffix.AsSpan((int)U32(frame.RawHeader,44),length)))
+                throw Bad("Unselected native GPU bytes changed.");
+        }
         var updated=reread.Objects.Single(x=>x.Identity==mesh.Identity);
-        var gpu=reader.Parse(verified.RawSuffix.AsSpan(0,changed.GpuPackageBytes.Length),updated.Identity,revision,
-            verified.RawSuffixExtent! with{Length=changed.GpuPackageBytes.Length,PayloadSha256=changed.GpuPackageSha256},limits:limits,cancellationToken:token).Value
+        int selectedStart=newStarts[mesh.Identity];
+        var gpu=reader.Parse(verified.RawSuffix.AsSpan(selectedStart,changed.GpuPackageBytes.Length),updated.Identity,revision,
+            verified.RawSuffixExtent with{Offset=checked(verified.RawSuffixExtent.Offset+selectedStart),Length=changed.GpuPackageBytes.Length,PayloadSha256=changed.GpuPackageSha256},limits:limits,cancellationToken:token).Value
             ??throw Bad("Detached nested GPU failed independent decode.");
         if(!new NativeMeshDataReader().TryRead(updated,out var metadata,out _,token)||metadata==null)
             throw Bad("Detached mesh metadata failed independent decode.");

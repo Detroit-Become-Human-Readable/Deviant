@@ -14,7 +14,7 @@ using Deviant.Desktop;
 
 internal static class NativeMeshRecipePanelChecks
 {
-    internal static void Run(string indexPath,string authoredPath,string output,string? blenderExe=null,string? expectedPath=null)
+    internal static void Run(string indexPath,string authoredPath,string output,string? blenderExe=null,string? expectedPath=null,bool placementUnsupported=false)
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
@@ -22,14 +22,14 @@ internal static class NativeMeshRecipePanelChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
-            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output,blenderExe,expectedPath);
+            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output,blenderExe,expectedPath,placementUnsupported);
             _=work.ContinueWith(_=>dispatcher.BeginInvoke(new Action(()=>pump.Continue=false)),TaskScheduler.Default);
             Dispatcher.PushFrame(pump);work.GetAwaiter().GetResult();
             Need(app.Windows.Count==0,"Unexpected visible UI.");
         }
         finally{SynchronizationContext.SetSynchronizationContext(previous);ThemePalette.Dispose();}
     }
-    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output,string? blenderExe,string? expectedPath)
+    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output,string? blenderExe,string? expectedPath,bool placementUnsupported)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));var token=deadline.Token;
         var budget=new AssetMemoryBudget(768L<<20);
@@ -40,19 +40,31 @@ internal static class NativeMeshRecipePanelChecks
         var expected=await File.ReadAllBytesAsync(expectedPath??Path.Combine(Path.GetDirectoryName(authoredPath)!,"menu-"+Path.GetFileNameWithoutExtension(authoredPath)["original-".Length..]+".dmsh"),token);
         int expectedVertices,expectedIndices;
         NativeRigidMeshReceipt receipt;
-        NativeRigidPlacementEvidence expectedPlacement;
+        NativeRigidPlacementEvidence? expectedPlacement=null;
         using(var originalRecipe=NativeRigidMeshRecipe.Read(expected,budget,token))
         using(var imported=Deviant.Export.Models.AuthoredStaticMeshImporter.ReadGlb(originalRecipe.AuthoredGlb,budget.Reserve,token))
         {
             receipt=originalRecipe.Receipt;
-            byte[] placedWire=await originalRecipe.WithPlacementAsync(source,new(.4f,.3f,.2f),budget,token);
-            using var placed=NativeRigidMeshRecipe.Read(placedWire,budget,token);
-            expectedPlacement=NativeRigidPlacementProjection.InspectCandidate(await placed.ReplayArchiveAsync(source,budget,token),token);
-            if(expectedPath==null)
-                Need(expectedPlacement.CatalogWorld.Translation==new Vector3(.4f,.3f,.2f)&&
-                    expectedPlacement.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal)&&
-                    expectedPlacement.Entity.MemberPath!.EndsWith("/2009/10151",StringComparison.Ordinal),
-                    "Pinned menu fixture placement changed.");
+            if(placementUnsupported)
+            {
+                try
+                {
+                    await originalRecipe.WithPlacementAsync(source,new(.4f,.3f,.2f),budget,token);
+                    throw new InvalidOperationException("Unqualified pivot was accepted.");
+                }
+                catch(InvalidDataException error) when(error.Message.Contains("nonzero pivot",StringComparison.Ordinal)){}
+            }
+            else
+            {
+                byte[] placedWire=await originalRecipe.WithPlacementAsync(source,new(.4f,.3f,.2f),budget,token);
+                using var placed=NativeRigidMeshRecipe.Read(placedWire,budget,token);
+                expectedPlacement=NativeRigidPlacementProjection.InspectCandidate(await placed.ReplayArchiveAsync(source,budget,token),token);
+                if(expectedPath==null)
+                    Need(expectedPlacement.CatalogWorld.Translation==new Vector3(.4f,.3f,.2f)&&
+                        expectedPlacement.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal)&&
+                        expectedPlacement.Entity.MemberPath!.EndsWith("/2009/10151",StringComparison.Ordinal),
+                        "Pinned menu fixture placement changed.");
+            }
             expectedVertices=imported.Geometry.Primitives.Single().Positions.Count;
             expectedIndices=imported.Geometry.Primitives.Single().Indices.Count;
         }
@@ -105,6 +117,38 @@ internal static class NativeMeshRecipePanelChecks
                 };
                 await Click(panel.Preview);
                 Need(shown&&panel.HasRecipe&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual prepared preview failed: "+panel.Status.Text);
+                if(placementUnsupported)
+                {
+                    panel.OffsetX.Text=".4";panel.OffsetY.Text=".3";panel.OffsetZ.Text=".2";
+                    await Click(panel.ApplyPlacement);
+                    Need(panel.Status.Text.Contains("nonzero pivot",StringComparison.Ordinal)&&
+                        panel.Status.Text.Contains("Previous recipe remains ready",StringComparison.Ordinal)&&panel.HasRecipe&&panel.Save.IsEnabled,
+                        "Unsupported placement lost geometry draft: "+panel.Status.Text);
+                foreach(int width in new[]{280,540})
+                {
+                    var size=new Size(width,580);panel.Measure(size);panel.Arrange(new Rect(size));panel.UpdateLayout();
+                    foreach(var control in new Control[]{panel.Choose,panel.ApplyPlacement,panel.ResetPlacement,panel.OffsetX,panel.OffsetY,panel.OffsetZ,panel.Preview,panel.Save,panel.Cancel})
+                    {
+                        var bounds=control.TransformToAncestor(panel).TransformBounds(new Rect(control.RenderSize));
+                        Need(bounds.Width>0&&bounds.Height>0&&new Rect(size).Contains(bounds),"Clipped mesh recipe control.");
+                    }
+                    var raster=new RenderTargetBitmap(width,580,96,96,PixelFormats.Pbgra32);raster.Render(panel);
+                    byte[] pixels=new byte[width*580*4];raster.CopyPixels(pixels,width*4,0);Need(pixels.Distinct().Count()>16,"Blank UI capture.");
+                    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(raster));
+                    using var file=new FileStream(Path.Combine(output,$"mesh-recipe-{(light?"light":"dark")}-{width}.png"),FileMode.CreateNew,FileAccess.Write);png.Save(file);
+                }
+                    string retained=Path.Combine(output,light?"light-mesh-only.dmsh":"dark-mesh-only.dmsh");
+                    panel.ChooseOutput=()=>retained;await Click(panel.Save);
+                    Need(File.ReadAllBytes(retained).SequenceEqual(expected),"Rejected placement changed the mesh recipe.");
+                    await Click(panel.ResetPlacement);
+                    Need(panel.Status.Text.Contains("offset cleared",StringComparison.Ordinal),"Mesh-only reset failed.");
+                    panel.ChooseInput=()=>retained;await Click(panel.Choose);
+                    Need(panel.Status.Text.Contains("Recipe reopened",StringComparison.Ordinal)&&panel.OffsetX.Text=="0"&&panel.OffsetY.Text=="0"&&panel.OffsetZ.Text=="0","Mesh-only recipe did not reopen.");
+                    shown=false;await Click(panel.Preview);Need(shown,"Mesh-only preview disappeared after rejected placement.");
+                    Console.WriteLine("PASS source nonzero pivot refused placement; import, preview, save and reopen remain usable.");
+                }
+                else
+                {
                 panel.OffsetX.Text=".4";panel.OffsetY.Text=".3";panel.OffsetZ.Text=".2";
                 await Click(panel.ApplyPlacement);
                 Need(panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal)&&panel.Details.Text.Contains("Local offset: 0.4, 0.3, 0.2",StringComparison.Ordinal),
@@ -113,9 +157,9 @@ internal static class NativeMeshRecipePanelChecks
                 panel.PresentPreview=(preview,ct)=>
                 {
                     ct.ThrowIfCancellationRequested();shown=true;var occurrence=preview.Occurrences.Single();
-                    Need(occurrence.World==expectedPlacement.CatalogWorld&&
-                        occurrence.Node==expectedPlacement.Node&&
-                        occurrence.Entity==expectedPlacement.Entity&&
+                    Need(occurrence.World==expectedPlacement!.CatalogWorld&&
+                        occurrence.Node==expectedPlacement!.Node&&
+                        occurrence.Entity==expectedPlacement!.Entity&&
                         preview.IncompletePreviewReason?.Contains("Detached catalog-local",StringComparison.Ordinal)==true&&
                         preview.Meshes.Values.Single().Geometry.Primitives.Single().Positions.Count==expectedVertices,
                         "Placed UI preview did not project exact native NODE.");
@@ -129,7 +173,7 @@ internal static class NativeMeshRecipePanelChecks
                 {
                     Need(placed.Receipt.Version==3&&placed.Receipt.Placement?.Delta==new Vector3(.4f,.3f,.2f),"Placed UI save differs.");
                     var replay=await placed.ReplayArchiveAsync(source,budget,token);
-                    Need(NativeRigidPlacementProjection.InspectCandidate(replay,token).CatalogWorld==expectedPlacement.CatalogWorld,"Placed UI recipe did not replay.");
+                    Need(NativeRigidPlacementProjection.InspectCandidate(replay,token).CatalogWorld==expectedPlacement!.CatalogWorld,"Placed UI recipe did not replay.");
                 }
                 foreach(int width in new[]{280,540})
                 {
@@ -169,6 +213,7 @@ internal static class NativeMeshRecipePanelChecks
                 await Click(panel.ResetPlacement);
                 Need(panel.Status.Text.Contains("offset cleared",StringComparison.Ordinal),"Reopened offset did not reset.");
                 Console.WriteLine("PASS existing recipe reopen, exact preservation, corrupt input rejection and reset.");
+                }
                 var originalBuild=panel.Build;
                 panel.Build=async(_,_,_,_,_,ct)=>
                 {await Task.Delay(Timeout.InfiniteTimeSpan,ct);throw new InvalidOperationException("Cancellation never delivered.");};

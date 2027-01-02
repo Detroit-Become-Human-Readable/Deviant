@@ -51,10 +51,12 @@ public static class DetachedNodeTranslationWriter
         var frame=before.Objects.SingleOrDefault(x=>x.Identity==selectedNode&&x.NativeType==NodeRecordReader.NativeType)
             ??throw Bad("Selected NODE not available.");
         var selected=hierarchy.Nodes.Single(x=>x.Identity==selectedNode);
-        if(Hash(frame.RawPayload.Span)!=expectedNodeSha||selected.Record.Flags is not (8 or 268435464)||
-            selected.Record.Pivot!=Vector3.Zero||selected.Record.ParentAttachmentIndex!=-1||
+        if(Hash(frame.RawPayload.Span)!=expectedNodeSha)throw Bad("Selected NODE source changed.");
+        if(selected.Record.Pivot!=Vector3.Zero)throw Bad("Selected NODE has a nonzero pivot; placement is not qualified.");
+        if(selected.Record.Flags is not (8 or 268435464)||
+            selected.Record.ParentAttachmentIndex!=-1||
             selected.LocalTransform is not {} localSource||!SceneTransformMath.TryRead(localSource,out var local)||!Affine(local))
-            throw Bad("Unqualified selected NODE local transform profile or stale source.");
+            throw Bad("Selected NODE local transform profile is not qualified.");
         var oldPosition=local.Translation;
         var desired=oldPosition+localDelta;
         if(!Finite(desired)||desired==oldPosition||Vector3.Abs(desired).X>10000||
