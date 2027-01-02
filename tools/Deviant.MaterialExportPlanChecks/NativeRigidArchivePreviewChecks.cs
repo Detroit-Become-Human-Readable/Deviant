@@ -32,6 +32,16 @@ internal static class NativeRigidArchivePreviewChecks
             evidence.Namespaces[2] is not {IndexRows:0,DependencyReferences:2,MaximumObservedId:uint.MaxValue,NextUnobservedId:null}||
             evidence.Namespaces[3].MaximumObservedId!=null||evidence.NativeAllocation!="Unqualified")
             throw new InvalidDataException("Typed namespace fixture differs.");
+        // The native per-archive resolver accepts only positive signed IDs.
+        // Preserve out-of-range census evidence, but never suggest an unresolvable next ID.
+        foreach(var (observed,next) in new (uint,uint?)[]{(int.MaxValue-1u,int.MaxValue),(int.MaxValue,null),(0x80000000u,null)})
+        {
+            Word(84,observed);
+            var boundary=reader.InspectIdentityNamespaces(dep,snapshot,[2002]).Namespaces.Single();
+            if(boundary.MaximumObservedId!=observed||boundary.NextUnobservedId!=next)
+                throw new InvalidDataException("Signed native identity candidate boundary differs.");
+        }
+        Word(84,uint.MaxValue);
         try{reader.InspectIdentityNamespaces(dep,snapshot,[3,3]);throw new Exception("Duplicate type accepted.");}catch(ArgumentException){}
         try{reader.InspectIdentityNamespaces(dep,snapshot,[3],new(true));throw new Exception("Canceled census accepted.");}catch(OperationCanceledException){}
         Word(68,0);try{reader.InspectIdentityNamespaces(dep,snapshot,[3]);throw new Exception("Broken owner accepted.");}catch(ArchiveException){}

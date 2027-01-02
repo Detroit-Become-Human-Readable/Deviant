@@ -10,7 +10,7 @@ namespace Deviant.Formats.Scenes;
 public sealed record DependencyIdentityNamespaceEvidence(uint Type,int IndexRows,int DependencyReferences,uint? MaximumObservedId)
 {
     // An ID above this observed set is an offline candidate, not a native registration contract.
-    public uint? NextUnobservedId=>MaximumObservedId.HasValue&&MaximumObservedId.Value<uint.MaxValue?MaximumObservedId.Value+1:null;
+    public uint? NextUnobservedId=>MaximumObservedId is >0 and <int.MaxValue?MaximumObservedId.Value+1:null;
 }
 public sealed record DependencyIdentityNamespaceCensus(string DependencySha256,uint TableRows,long TableReferences,
     IReadOnlyList<DependencyIdentityNamespaceEvidence> Namespaces,uint MaximumOpaqueWord2,long NonzeroOpaqueWord3)
