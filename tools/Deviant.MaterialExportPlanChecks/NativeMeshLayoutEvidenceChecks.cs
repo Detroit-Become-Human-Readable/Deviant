@@ -27,7 +27,7 @@ internal static class NativeMeshLayoutEvidenceChecks
             throw new InvalidDataException("Dependency source changed.");
         var depReader=new SceneDependencyReader();
         using var catalogReader=new LocalizationReferenceReader();
-        NativeRigidMeshReceipt? menuRecipe=null;string? menuCandidate=null;
+        NativeRigidMeshReceipt? menuRecipe=null,alternateRecipe=null;string? menuCandidate=null;
         var budget=new AssetMemoryBudget(384L<<20);
         if(new FileInfo(authoredPath).Length>16<<20)throw new InvalidDataException("Authored input cap.");
         byte[] originalAuthored=File.ReadAllBytes(authoredPath);
@@ -77,6 +77,10 @@ internal static class NativeMeshLayoutEvidenceChecks
                     var storedSource=full.StoredSource;
                     var candidate=DetachedRigidContainerWriter.Rewrite(storedSource.OriginalBytes.Span,id,full.Revision,
                         storedSource.Extent,snapshot.RequireRecord(ordinal).AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
+                    if(ordinal==137158)
+                        alternateRecipe=new(1,snapshot.IndexContentId,catalogOrdinal,catalogRow.Id,ordinal,rowForContainer.Id,nativeId,
+                            rowForContainer.AlternativeSize,catalog.ReferenceTableSha256!,Convert.ToHexStringLower(SHA256.HashData(dep)),
+                            storedSource.Extent.PayloadSha256!,metaHash,gpuHash,imported.SourceSha256);
                     if(ordinal==39059)
                     {
                         menuRecipe=new(1,snapshot.IndexContentId,catalogOrdinal,catalogRow.Id,ordinal,rowForContainer.Id,nativeId,
@@ -175,6 +179,14 @@ internal static class NativeMeshLayoutEvidenceChecks
         }
         if(menuRecipe==null||menuCandidate==null)throw new InvalidDataException("Menu-linked native recipe receipt missing.");
         var recipeBytes=await NativeRigidMeshRecipeChecks.CheckActualAsync(snapshot,menuRecipe,originalAuthored,menuCandidate,budget,token);
+        if(alternateRecipe==null)throw new InvalidDataException("Missing alternate catalog receipt.");
+        var alternateWire=await NativeRigidMeshRecipe.CreateVerifiedAsync(snapshot,alternateRecipe,originalAuthored,budget,token);
+        using(var alternate=NativeRigidMeshRecipe.Read(alternateWire,budget,token))
+        {
+            try{await NativeRigidArchivePreview.CreateAsync(snapshot,alternate,budget,token);throw new Exception("External catalog closure accepted.");}
+            catch(InvalidDataException){}
+        }
+        Console.WriteLine("PASS local standalone archive refuses actual multi-resource catalog closure.");
         if(provider.Capture(depPath)!=depStamp)throw new InvalidDataException("Dependency source changed.");
         if(budget.UsedBytes!=0)throw new InvalidDataException("Detached rigid replacement leaked memory.");
         if(recipeOutput!=null)

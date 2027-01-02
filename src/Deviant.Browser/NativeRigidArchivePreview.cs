@@ -1,0 +1,120 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Deviant.Archives;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Export.Models;
+using Deviant.Formats.Scenes;
+
+namespace Deviant.Browser;
+
+/// <summary>A local two-row structural fixture. It contains locally reconstructed stock-derived
+/// container bytes and must not be redistributed or registered beside the retail index.</summary>
+public sealed record NativeRigidArchiveBundle(ReadOnlyMemory<byte> Index,ReadOnlyMemory<byte> Volume,
+    ReadOnlyMemory<byte> Dependencies,ResourceRecord CatalogRow,ResourceRecord ContainerRow,
+    string CatalogSha256,string ContainerSha256,string IndexSha256,string VolumeSha256,string DependencySha256)
+{
+    public string NativeWrite=>"Unsupported";
+    public string NativeCompatibility=>"Unverified";
+    public string SidecarSemantics=>"OpaqueReferenceWordsPreserved";
+    public bool RetailIdCollision=>true;
+    public bool CanRegisterLive=>false;
+}
+
+/// <summary>Builds a bounded detached structural preview of one self-contained type-3 catalog
+/// and its type-29 resource. The source is read-only. The original keys and uninterpreted DEP
+/// reference words are preserved, so this is not yet a collision-free game mod.</summary>
+public static class NativeRigidArchivePreview
+{
+    private const int Alignment=2048;
+    public static async Task<NativeRigidArchiveBundle> CreateAsync(ArchiveSnapshot snapshot,
+        NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(recipe);
+        ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
+        var r=recipe.Receipt;
+        if(snapshot.IndexContentId!=r.IndexContentId||snapshot.Version!=18)throw Bad("Foreign source archive.");
+        var catalog=snapshot.FindRecord(r.CatalogOrdinal)??throw Bad("Catalog unavailable.");
+        var container=snapshot.FindRecord(r.ContainerOrdinal)??throw Bad("Container unavailable.");
+        if(catalog.Type!=3||catalog.Id!=r.CatalogId||catalog.StoredSize!=45||catalog.AlternativeSize!=0||
+            container.Type!=29||container.Id!=r.ContainerId||container.AlternativeSize!=r.AlternativeSize||
+            catalog.Flags!=1||container.Flags!=1||catalog.Offset%Alignment!=0||container.Offset%Alignment!=0)
+            throw Bad("Only the complete observed one-reference PC v18 catalog profile is qualified.");
+        var rebuilt=await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false);
+        if(rebuilt.AlternativeSize!=r.AlternativeSize||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
+        var catalogId=new ResourceIdentity(snapshot.IndexContentId,catalog.Ordinal);
+        var containerId=new ResourceIdentity(snapshot.IndexContentId,container.Ordinal);
+        var resourceResolver=new ArchiveResourceResolver(snapshot);
+        byte[] catalogBytes=await resourceResolver.ReadAsync(catalogId,0,45,token).ConfigureAwait(false);
+        if(!catalogBytes.AsSpan(0,8).SequenceEqual("COM_CONT"u8)||U32(catalogBytes,8)!=6||
+            U32(catalogBytes,12)!=13||U32(catalogBytes,16)!=1||U32(catalogBytes,20)!=29||
+            U32(catalogBytes,24)!=container.Id||catalogBytes[28]!=1||
+            !catalogBytes.AsSpan(29,8).SequenceEqual("LOADCONT"u8)||U32(catalogBytes,37)!=2||
+            U32(catalogBytes,41)!=0||Hash(catalogBytes.AsSpan(0,29))!=r.CatalogTableSha256)
+            throw Bad("Catalog contains unqualified fields or external resource references.");
+        string path=Path.ChangeExtension(snapshot.IndexPath,".dep");
+        var provider=new FileRevisionProvider();var stamp=provider.Capture(path);
+        if(!stamp.Exists||!stamp.Reliable||stamp.Length is <28 or >64L<<20)throw Bad("Dependency source unavailable.");
+        byte[] owner1,owner2;
+        using(var scratch=budget.Reserve(checked(2*stamp.Length+(4L<<20)),"detached archive dependency source"))
+        {
+            byte[] dep=await File.ReadAllBytesAsync(path,token).ConfigureAwait(false);
+            if(dep.LongLength!=stamp.Length||provider.Capture(path)!=stamp||Hash(dep)!=r.DependencySha256)
+                throw Bad("Dependency source changed.");
+            var reader=new SceneDependencyReader();
+            var c=reader.Inspect(dep,snapshot,catalogId,Path.GetFileName(path),token:token).Value??throw Bad("Catalog DEP invalid.");
+            var n=reader.Inspect(dep,snapshot,containerId,Path.GetFileName(path),token:token).Value??throw Bad("Native DEP invalid.");
+            if(c.References is not [var link]||link.Words.Word0!=29||link.Words.Word1!=container.Id||
+                link.TopLevelMatch.Status!=ReferenceStatus.Unique||link.TopLevelMatch.Candidates is not [var found]||found!=containerId)
+                throw Bad("Catalog dependency closure includes another top-level resource.");
+            if(n.References.Count is <1 or >128||n.References.Any(x=>x.TopLevelMatch.Status!=ReferenceStatus.Missing))
+                throw Bad("Container dependency closure includes unqualified top-level resources.");
+            owner1=dep.AsSpan(checked((int)c.OwnerExtent.Offset),checked((int)c.OwnerExtent.Length)).ToArray();
+            owner2=dep.AsSpan(checked((int)n.OwnerExtent.Offset),checked((int)n.OwnerExtent.Length)).ToArray();
+        }
+        var result=Assemble(snapshot,catalog,container,catalogBytes,rebuilt,owner1,owner2,token);
+        if(provider.Capture(path)!=stamp||provider.Capture(snapshot.IndexPath)!=snapshot.IndexStamp||
+            snapshot.Volumes.Any(v=>provider.Capture(v.FilePath)!=v.Stamp))
+            throw Bad("Source archive changed during detached assembly.");
+        token.ThrowIfCancellationRequested();return result;
+    }
+
+    private static NativeRigidArchiveBundle Assemble(ArchiveSnapshot snapshot,ResourceRecord catalog,ResourceRecord container,
+        byte[] catalogBytes,DetachedRigidContainerCandidate rebuilt,byte[] owner1,byte[] owner2,CancellationToken token)
+    {
+        ValidateOwner(owner1,catalog);ValidateOwner(owner2,container);
+        var newCatalog=catalog with{Ordinal=0,Offset=0,Package=0,VolumeName="preview.dat"};
+        var newContainer=container with{Ordinal=1,Offset=Alignment,StoredSize=rebuilt.StoredBytes.Length,
+            Package=0,VolumeName="preview.dat"};
+        byte[] index=new byte[IndexLayout.HeaderLength+2*IndexLayout.RecordLength];
+        IndexLayout.WriteHeader(index.AsSpan(0,IndexLayout.HeaderLength),snapshot.Version,
+            snapshot.UnknownHeaderWord,snapshot.ReservedHeaderBytes,2);
+        IndexLayout.WriteRecord(index.AsSpan(IndexLayout.HeaderLength,IndexLayout.RecordLength),newCatalog,0);
+        IndexLayout.WriteRecord(index.AsSpan(IndexLayout.HeaderLength+IndexLayout.RecordLength,IndexLayout.RecordLength),newContainer,1);
+        byte[] volume=new byte[checked(Alignment+rebuilt.StoredBytes.Length)];
+        catalogBytes.CopyTo(volume,0);rebuilt.StoredBytes.Span.CopyTo(volume.AsSpan(Alignment));
+        byte[] dep=new byte[checked(28+owner1.Length+owner2.Length)];
+        IndexLayout.Magic.CopyTo(dep);BinaryPrimitives.WriteUInt32BigEndian(dep.AsSpan(20),18);
+        BinaryPrimitives.WriteUInt32BigEndian(dep.AsSpan(24),2);
+        owner1.CopyTo(dep,28);owner2.CopyTo(dep,28+owner1.Length);
+        if(IndexLayout.ReadRecord(index.AsSpan(IndexLayout.HeaderLength,IndexLayout.RecordLength),0,"preview")!=newCatalog||
+            IndexLayout.ReadRecord(index.AsSpan(IndexLayout.HeaderLength+IndexLayout.RecordLength,IndexLayout.RecordLength),1,"preview")!=newContainer||
+            !volume.AsSpan(0,catalogBytes.Length).SequenceEqual(catalogBytes)||
+            !volume.AsSpan(Alignment).SequenceEqual(rebuilt.StoredBytes.Span)||
+            volume.AsSpan(catalogBytes.Length,Alignment-catalogBytes.Length).ContainsAnyExcept((byte)0))
+            throw Bad("Detached archive assembly differs.");
+        token.ThrowIfCancellationRequested();
+        return new(index,volume,dep,newCatalog,newContainer,Hash(catalogBytes),rebuilt.StoredSha256,
+            Hash(index),Hash(volume),Hash(dep));
+    }
+    private static void ValidateOwner(ReadOnlySpan<byte> owner,ResourceRecord row)
+    {
+        if(owner.Length<16||(owner.Length-16)%20!=0||B32(owner,0)!=row.Type||B32(owner,4)!=row.Flags||
+            B32(owner,8)!=row.Id||B32(owner,12)!=(owner.Length-16)/20)
+            throw Bad("Original dependency owner extent differs.");
+    }
+    private static uint U32(ReadOnlySpan<byte> b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b[at..]);
+    private static uint B32(ReadOnlySpan<byte> b,int at)=>BinaryPrimitives.ReadUInt32BigEndian(b[at..]);
+    private static string Hash(ReadOnlySpan<byte> b)=>Convert.ToHexStringLower(SHA256.HashData(b));
+    private static InvalidDataException Bad(string text)=>new(text);
+}

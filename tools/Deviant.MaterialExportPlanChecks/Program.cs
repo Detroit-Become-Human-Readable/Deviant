@@ -10,6 +10,16 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--preview-rigid-archive",var sourceArchive,var authoredRecipe,var previewDirectory])
+{
+    await NativeRigidArchivePreviewChecks.CreateFileFixtureAsync(sourceArchive,authoredRecipe,previewDirectory);
+    return;
+}
+if(args is ["--check-rigid-archive",var originalArchive,var replayRecipe,var previewArchive])
+{
+    await NativeRigidArchivePreviewChecks.ColdVerifyAsync(originalArchive,replayRecipe,previewArchive);
+    return;
+}
 if (args is ["--replay-rigid-recipe", var recipeIndex, var recipePath])
 {
     await NativeRigidMeshRecipeChecks.ReplayFileAsync(recipeIndex,recipePath);

@@ -274,7 +274,7 @@ internal static class ProjectMaterialChecks
         }
     }
 
-    static byte[] ReadTarget(HelixToolkit.SharpDX.IRenderHost host,AssetViewportService service)
+    internal static byte[] ReadTarget(HelixToolkit.SharpDX.IRenderHost host,AssetViewportService service)
     {
         if(host.RenderContext is null||host.RenderBuffer?.ColorBuffer?.Resource is not D3D.Texture2D target||
            host.Device is not {} device)throw new Exception("No render target.");

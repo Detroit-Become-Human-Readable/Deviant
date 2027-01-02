@@ -217,3 +217,53 @@ No native loading, collision, coordinate conversion or rendering is claimed.
 Test command: --pinned-rigid-replacement <local BigFile_PC.idx>
 <authored cube.glb> [new recipe path outside game folder]. Cold replay:
 --replay-rigid-recipe <local BigFile_PC.idx> <recipe.dmsh>.
+
+## Standalone local archive and real viewport proof
+
+`NativeRigidArchivePreview` reconstructs an exact, bounded one-reference
+COM_CONT v6 / LOADCONT v2 catalog and its complete type-29 native resource
+from the portable authored recipe and verified local stock source. The
+new PC v18 index preserves the source header/version/opaque fields, uses
+exact source type/flags/native IDs/alternative sizes, and two projected
+rows (catalog offset 0, container offset 2,048 in package 0). Its DEP has
+exact original owner extents and all opaque reference words untouched.
+The independently reopened local fixture uses 161 index bytes, 65,281 data
+bytes and 220 dependency bytes; both top-level catalog references resolve
+uniquely and all seven native directory pairs match. A real catalog with
+additional external resources is refused rather than silently dropping them.
+
+The detached fixture reopens in the ordinary model browser: one 24-vertex,
+12-triangle mesh, one fully prepared surface material and zero model issues.
+The stock material has constant linear color 0.214041 in RGB, no stored
+opacity/cutoff graph, program mode 1 and blend/draw selector 0; its unsupported
+normal graph is still reported. On the RTX 4080, the actual unshown viewport
+rendered two camera angles, with 112,625 foreground pixels compared against
+an empty control and 113,398 changed pixels between angles. Repeated first
+angle and restored drawing were byte-exact. The 512x512 PNGs are unaltered
+B8G8R8A8 hardware framebuffer readbacks with display alpha made opaque.
+
+The small archive is a local structural fixture, not a distributable mod.
+It retains existing retail IDs, including seven globally unique nested
+resource keys, so registering it beside the retail archive is unqualified.
+Only the original-authored .dmsh recipe may be distributed. The stored DEP
+opaque words, runtime duplicate-key policy, native placement and collision
+remain unresolved. Retail files and game process were not modified.
+
+Commands: --preview-rigid-archive <retail index> <recipe> <new local folder>;
+--check-rigid-archive <retail index> <recipe> <preview.idx>; and
+Deviant.SceneMaterialChecks --detached-rigid-render <preview.idx> <output>.
+
+### Version-bound loader evidence
+
+DetroitSDK (MIT, commit a206b9d) identifies GAME_MANAGER AddBigFile and
+RemoveBigFile on the retail executable. The exact installed SHA-256 was
+ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF.
+Read-only instruction inspection confirms the Add handler passes a
+string-like context value to its archive service, returns no Lua values,
+and the called native implementation constructs .idx/.dbg/.dep/.dat
+names from a stem. It invokes the matching remove path first, then creates
+and registers an archive object. Retail .dbg is absent. This is evidence
+for separate archive registration, not a qualified callable ABI, success
+receipt, thread/ownership contract or general asset binding API. The
+same-ID fixture must not be installed or registered without further
+qualification of duplicate-key behavior and lifecycle.
