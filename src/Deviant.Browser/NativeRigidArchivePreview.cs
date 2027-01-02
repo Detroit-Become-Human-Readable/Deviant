@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Numerics;
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Core;
@@ -29,6 +30,17 @@ public static class NativeRigidArchivePreview
     private const int Alignment=2048;
     public static async Task<NativeRigidArchiveBundle> CreateAsync(ArchiveSnapshot snapshot,
         NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,CancellationToken token=default)
+        => await CreateCoreAsync(snapshot,recipe,budget,null,token).ConfigureAwait(false);
+
+    /// <summary>Local structural archive proof of the combined authored mesh and selected
+    /// NODE translation. Original native identities still collide and the archive cannot
+    /// register live; this does not change the portable mesh recipe or source game.</summary>
+    public static Task<NativeRigidArchiveBundle> CreatePlacedAsync(ArchiveSnapshot snapshot,
+        NativeRigidMeshRecipe recipe,ResourceIdentity node,Vector3 localDelta,AssetMemoryBudget budget,CancellationToken token=default)
+        =>CreateCoreAsync(snapshot,recipe,budget,(node,localDelta),token);
+
+    private static async Task<NativeRigidArchiveBundle> CreateCoreAsync(ArchiveSnapshot snapshot,
+        NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,(ResourceIdentity Node,Vector3 Delta)? placement,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(recipe);
         ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
@@ -42,6 +54,24 @@ public static class NativeRigidArchivePreview
             throw Bad("Only the complete observed one-reference PC v18 catalog profile is qualified.");
         var rebuilt=await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false);
         if((r.Version==1&&rebuilt.AlternativeSize!=r.AlternativeSize)||rebuilt.AlternativeSize is <1 or >1<<20||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
+        if(placement is {} move)
+        {
+            var identity=new ResourceIdentity(snapshot.IndexContentId,container.Ordinal);
+            if(move.Node.IndexContentId!=identity.IndexContentId||move.Node.Ordinal!=identity.Ordinal||move.Node.MemberPath==null)
+                throw Bad("Selected placement NODE is from another native container.");
+            using var source=await NativeContainerLease.OpenAsync(snapshot,identity,budget,token).ConfigureAwait(false);
+            if(source.StoredSource.Extent.PayloadSha256!=r.OriginalContainerSha256)
+                throw Bad("Original placement source changed.");
+            var frame=source.Directory.Objects.SingleOrDefault(f=>f.Identity==move.Node&&f.NativeType==2002)
+                ??throw Bad("Selected placement NODE unavailable.");
+            var original=source.StoredSource.Extent with{Length=rebuilt.StoredBytes.Length,PayloadSha256=rebuilt.StoredSha256};
+            var translated=DetachedNodeTranslationWriter.Translate(rebuilt.StoredBytes.Span,identity,source.Revision,original,
+                (uint)rebuilt.AlternativeSize,move.Node,Hash(frame.RawPayload.Span),move.Delta,token);
+            if(translated.AlternativeSize!=rebuilt.AlternativeSize||translated.StoredBytes.Length>1<<20)
+                throw Bad("Combined detached placement exceeds qualified profile.");
+            rebuilt=rebuilt with{StoredBytes=translated.StoredBytes,StoredSha256=translated.StoredSha256};
+            source.EnsureUnchanged();
+        }
         var catalogId=new ResourceIdentity(snapshot.IndexContentId,catalog.Ordinal);
         var containerId=new ResourceIdentity(snapshot.IndexContentId,container.Ordinal);
         var resourceResolver=new ArchiveResourceResolver(snapshot);

@@ -403,3 +403,37 @@ unqualified subclass fields remain. Synthetic ambiguity/missing/null and
 opaque-only cases, changed byte preimages, omitted directory frames,
 cancellation, and all existing material tests passed. No native files
 were written. The global DEP Word2/engine lifetime policy is still unknown.
+
+
+### Detached local node placement
+
+A bounded type-29 rewriter now serializes a translation into the exact
+reversed-matrix local NODE v5 field. It checks source and node fingerprints,
+requires a complete finite affine hierarchy and qualified selected node
+flags/pivot/attachment profile, changes only the three stored local
+translation components, preserves the raw GPU suffix and other native
+bytes, and independently reopens the rebuilt container. The computed
+world-space translation is checked for the selected node and descendants;
+unrelated nodes retain their transforms. The separately stored world
+matrix remains unchanged: the actual menu scene has both identity and
+nonidentity stored world matrices even for nonidentity authored local poses.
+Its runtime cache semantics are not established, so this is a detached
+placement proof rather than a live mutation.
+
+Five actual root/leaf tests in containers 1619, 39059 and 137158 passed
+with inverse translation restoring exact decoded metadata and GPU bytes.
+Three nonidentity leaves in the actual menu section 137178 (IDs 467727,
+467729 and camera node 467794) independently reopened the complete 16-node
+hierarchy with only the selected composed pose changed. An independent
+rotated-parent synthetic case verifies parent-basis translation and
+preserves unrelated parent and stored-world matrices. No-op, nonfinite,
+out-of-range, stale and cancelled operations are refused.
+
+The local two-row structural preview also accepts a selected NODE
+translation after verifying the authored mesh recipe and exact source.
+A variable 36-vertex prism recipe combined with root delta (1,2,3)
+preserved its changed GPU buffers and moved both hierarchy nodes with the
+same seven native identities. The rebuilt original-ID container digest is
+8ffb38b4027bd69c5c8266cc0b1d7ca9fd8094bb4f145b76092a04b180374f94.
+This is still a local detached archive proof; no collision-free registration,
+retail file change or actual game load has occurred.

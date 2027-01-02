@@ -10,6 +10,14 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--detached-node-translation",var translationIndex,var translatedRecipe])
+{
+    await DetachedNodeTranslationChecks.RunAsync(translationIndex,translatedRecipe);return;
+}
+if(args is ["--detached-node-translation",var translationOnlyIndex])
+{
+    await DetachedNodeTranslationChecks.RunAsync(translationOnlyIndex);return;
+}
 if(args is ["--native-reference-audit",var auditIndex])
 {
     await NativeReferenceRemapChecks.RunAsync(auditIndex);return;
@@ -87,6 +95,7 @@ AuthoredMeshImportChecks.Run();
 NativeRigidMeshRecipeChecks.RunFixtures();
 NativeRigidArchivePreviewChecks.RunNamespaceFixtures();
 NativeReferenceRemapChecks.RunFixtures();
+DetachedNodeTranslationChecks.RunFixtures();
 
 static void Require(bool ok, string message)
 {
