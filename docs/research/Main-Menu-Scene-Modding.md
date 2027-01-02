@@ -381,3 +381,17 @@ changed pixels at the second angle, exact repeat and restored draw,
 zero retained CPU budget. The existing single-mesh and authored
 placement render tests still pass. Both meshes are shown in their
 model-local preview; this establishes rendering, not scene placement.
+
+The desktop Mesh tab now has a collapsed Multiple mesh replacements
+section. It combines saved recipes, opens an existing project,
+previews all meshes together in the normal model viewer, and saves
+the portable .dmproj without overwriting an existing file. It leaves
+the single-mesh draft independent, retains the previous valid
+project on cancellation or failure, and cleans only its own three
+small scratch archive files after preview. The preview is explicitly
+model-local and never installed. Actual two-recipe button workflows
+passed in both themes at widths 280 and 540; cold native materials
+and geometry are complete, the saved project is byte-exact on
+reopen, and the scratch directory and model budget are released.
+The original single mesh selection/import/preview/save/reopen
+and unsupported-pivot regressions still pass.

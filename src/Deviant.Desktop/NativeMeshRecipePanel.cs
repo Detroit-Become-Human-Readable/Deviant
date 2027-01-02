@@ -14,7 +14,7 @@ namespace Deviant.Desktop;
 
 /// <summary>Explicit detached mesh authoring for the small, verified static rigid shape.
 /// It never modifies a source mesh, game archive, or its source viewport.</summary>
-internal sealed class NativeMeshRecipePanel:UserControl
+internal sealed partial class NativeMeshRecipePanel:UserControl
 {
     internal readonly Button Choose=new(){Content="Choose mesh or recipe…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Preview=new(){Content="Preview validated mesh",Margin=new Thickness(0,4,0,4)};
@@ -71,6 +71,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         Grid.SetColumn(ResetPlacement,1);placementActions.Children.Add(ApplyPlacement);placementActions.Children.Add(ResetPlacement);stack.Children.Add(placementActions);
         stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
         stack.Children.Add(Status);stack.Children.Add(Details);
+        AddProjectControls(stack);
         stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not modify the game or install a mod. Original collision, animation and other native objects remain unchanged; in-game compatibility is unverified.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
         Content=new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
@@ -290,7 +291,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         using var service=new AssetViewportService();
         await using var view=new AssetModelView();
         view.SetViewportService(service);view.SetBackLabel("Close preview");
-        var dialog=new Window{Title="Detached authored mesh preview",Content=view,Width=800,Height=620,
+        var dialog=new Window{Title=preview.Meshes.Count>1?"Detached mesh project preview":"Detached authored mesh preview",Content=view,Width=800,Height=620,
             MinWidth=460,MinHeight=360,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         if(Window.GetWindow(this) is {} owner)dialog.Owner=owner;
         view.BackRequested+=(_,_)=>dialog.Close();
@@ -317,14 +318,14 @@ internal sealed class NativeMeshRecipePanel:UserControl
     internal async Task DetachAsync()
     {
         ++generation;pending?.Cancel();try{await Running;}catch{}
-        archive=null;catalog=null;mesh=null;budget=null;sourceModel=null;sourceModelLease?.Dispose();sourceModelLease=null;ResetRecipe();preparedVertices=preparedTriangles=0;SetOffset(Vector3.Zero);Status.Text=Details.Text="";Refresh();
+        archive=null;catalog=null;mesh=null;budget=null;sourceModel=null;sourceModelLease?.Dispose();sourceModelLease=null;ResetRecipe();ResetProject();preparedVertices=preparedTriangles=0;SetOffset(Vector3.Zero);Status.Text=Details.Text="";Refresh();
     }
 
-    private static async Task WriteNewRecipeAsync(string sourceRoot,string path,byte[] bytes,CancellationToken token)
+    private static async Task WriteNewRecipeAsync(string sourceRoot,string path,byte[] bytes,CancellationToken token,string extension=".dmsh")
     {
         string full=Path.GetFullPath(path);var parent=Directory.GetParent(full);
-        if(parent==null||!parent.Exists||!StringComparer.OrdinalIgnoreCase.Equals(Path.GetExtension(full),".dmsh")||
-            File.Exists(full)||Directory.Exists(full))throw new InvalidDataException("Choose a new .dmsh file in an existing folder.");
+        if(parent==null||!parent.Exists||!StringComparer.OrdinalIgnoreCase.Equals(Path.GetExtension(full),extension)||
+            File.Exists(full)||Directory.Exists(full))throw new InvalidDataException("Choose a new "+extension+" file in an existing folder.");
         string relative=Path.GetRelativePath(Path.GetFullPath(sourceRoot),full);
         if(!Path.IsPathRooted(relative)&&relative!=".."&&!relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal))
             throw new InvalidDataException("Save the recipe outside the installed game.");
@@ -346,5 +347,6 @@ internal sealed class NativeMeshRecipePanel:UserControl
     {
         Choose.IsEnabled=archive!=null&&!busy;Preview.IsEnabled=recipe!=null&&!busy;Save.IsEnabled=recipe!=null&&!busy;Cancel.IsEnabled=busy;
         ResetPlacement.IsEnabled=ApplyPlacement.IsEnabled=OffsetX.IsEnabled=OffsetY.IsEnabled=OffsetZ.IsEnabled=recipe!=null&&!busy;
+        RefreshProject();
     }
 }
