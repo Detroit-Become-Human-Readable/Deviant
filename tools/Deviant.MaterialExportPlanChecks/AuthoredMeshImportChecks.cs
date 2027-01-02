@@ -101,7 +101,9 @@ internal static class AuthoredMeshImportChecks
                     gpu.Reconstructed.Primitives[0].Indices.SequenceEqual(authored.Indices) &&
                     gpu.MaximumNormalComponentError<=1f/511 && gpu.MaximumUvComponentError<.001f &&
                     gpu.Reconstructed.Primitives[0].Tangents![1].W==-1 &&
-                    gpu.Reconstructed.Primitives[0].Colors![2].W==128/255f,"Detached GPU quantization/shape mismatch.");
+                    gpu.Reconstructed.Primitives[0].Colors![2].W==128/255f && gpu.GroupBounds.Obb[0]==.5f && gpu.GroupBounds.Obb[1]==1.5f &&
+                    gpu.GroupBounds.Obb[12]==1.5f && gpu.GroupBounds.Obb[13]==1.5f && gpu.GroupBounds.Extra.W>=MathF.Sqrt(4.5f) &&
+                    gpu.Layouts[0].Bounds.Extra==new Vector4(0,0,0,-float.MaxValue),"Detached GPU quantization/shape/bounds mismatch.");
                 var stored=gpu.GpuBytes.Span;
                 Need(BinaryPrimitives.ReadUInt16LittleEndian(stored[4..])==2 &&
                     BinaryPrimitives.ReadSingleLittleEndian(stored[16..])==-1,"Independent native GPU index/position layout differs.");

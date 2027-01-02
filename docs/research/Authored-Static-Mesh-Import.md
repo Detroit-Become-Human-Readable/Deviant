@@ -33,7 +33,7 @@ defined quantization bounds before the result is published. Multiple primitive
 buffers and all four UV sets have independent fixture controls. Duplicate keys,
 stale/unqualified shape, malformed indices, overflowed UVs, bad attributes,
 cancellation and memory limits are refused. Source coordinates are recorded
-separately; fabricated bounds/cluster metadata are not exported.
+separately; bounds candidates remain detached and cluster metadata is not exported.
 
 There is still no native object or native asset file: OBB/cluster/bounds,
 material allocation, complete MESHDATA41 serialization, native resource
@@ -70,3 +70,41 @@ under Blender --background --factory-startup --disable-autoexec --python-exit-co
 Deviant.MaterialExportPlanChecks --authored-glb <generated GLB>, for both files.
 This is an independently tested FBX authoring conversion through Blender, not
 a generic untrusted-FBX parser or in-game object placement.
+
+
+## Actual stock rigid bounds qualification
+
+Read-only pinned retail containers 33237 (broom) and 129545 (container)
+yielded two native MESHDATA41 frames dc-object/21/2130/197880 and
+dc-object/21/2130/207342, three groups and six parts, 9,411 decoded
+vertices. Their GPU data is 136,864 and 127,904 bytes. The source
+native layouts use distinct UV stream 0, float3 position stream 1,
+and packed normal/tangent stream 2 (position descriptor 00020001).
+The detached authored encoder's single-stream variant is decoder-verified,
+not a claim about native material/shader stream binding.
+
+On every stock group and part, the 15 stored OBB floats qualify as
+center XYZ, three orthonormal axis vectors, and three half extents.
+Projecting every decoded local vertex into those axes verified all nine
+bounds; maximum outward error 4.77e-7. The group's extra four floats
+are a candidate bounding sphere center/radius: all three radii match
+the actual farthest vertex to float precision. Every part has the exact
+extra sentinel (0,0,0,-float.MaxValue). Both frames have CLUPSKME flag
+zero and all BLSHAPES group entry counts zero, proving that those
+optional sections can be absent in these actual rigid sources.
+
+AuthoredNativeMeshBounds now constructs conservative identity-axis OBB
+candidates and a group sphere from actual authored local positions,
+rounding extents/radius outward, and the exact observed part sentinel.
+DetachedAuthoredGpuEncoder includes these candidates instead of zero
+placeholders. The group contains encoded local geometry, not a claimed
+world-space authored node composition. No minimum-volume native OBB
+algorithm or runtime culling behavior is claimed. These fields have
+not been serialized into the native game metadata.
+
+Still unresolved: the stock per-part vector arrays have 2/4/10 entries
+of 48 bytes, with some magnitude lanes changing by powers of 4 while
+other lanes stay identical. Their semantics, native StoredWord and
+material-binding/metadata serialization remain unqualified; no dummy
+zero substitution is used. Reproduce the bounded real source check with
+Deviant.MaterialExportPlanChecks --pinned-mesh-layout <local BigFile_PC.idx>.

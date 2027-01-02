@@ -7,7 +7,7 @@ using Deviant.Formats.Models;
 namespace Deviant.Export.Models;
 
 public sealed record AuthoredGpuPrimitiveLayout(string AuthoredKey,int VertexCount,int IndexCount,
-    int IndexOffset,int VertexOffset,int VertexStride,IReadOnlyList<uint> DescriptorWords);
+    int IndexOffset,int VertexOffset,int VertexStride,IReadOnlyList<uint> DescriptorWords,NativeMeshBounds Bounds);
 
 /// <summary>Only the proven index/vertex stream bytes and an independently decoded view.
 /// No serialized MESHDATA, mesh catalog, cluster/OBB, collision or runtime ownership is implied.</summary>
@@ -15,9 +15,9 @@ public sealed class DetachedAuthoredGpuEncoding : IDisposable
 {
     private IDisposable? reservation;
     internal DetachedAuthoredGpuEncoding(byte[] bytes,IReadOnlyList<AuthoredGpuPrimitiveLayout> layouts,
-        GeometryAsset reconstructed,CoordinateProfile authoredCoordinates,float normalError,float uvError,IDisposable reservation)
+        GeometryAsset reconstructed,CoordinateProfile authoredCoordinates,NativeMeshBounds groupBounds,float normalError,float uvError,IDisposable reservation)
     {
-        GpuBytes=bytes;Layouts=layouts;Reconstructed=reconstructed;AuthoredCoordinates=authoredCoordinates;MaximumNormalComponentError=normalError;
+        GpuBytes=bytes;Layouts=layouts;Reconstructed=reconstructed;AuthoredCoordinates=authoredCoordinates;GroupBounds=groupBounds;MaximumNormalComponentError=normalError;
         MaximumUvComponentError=uvError;this.reservation=reservation;
         GpuSha256=Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
@@ -26,6 +26,7 @@ public sealed class DetachedAuthoredGpuEncoding : IDisposable
     public IReadOnlyList<AuthoredGpuPrimitiveLayout> Layouts {get;}
     public GeometryAsset Reconstructed {get;}
     public CoordinateProfile AuthoredCoordinates {get;}
+    public NativeMeshBounds GroupBounds {get;}
     public float MaximumNormalComponentError {get;}
     public float MaximumUvComponentError {get;}
     public string NativeWrite=>"Unsupported";
@@ -86,9 +87,9 @@ public static class DetachedAuthoredGpuEncoder
             var bytes=new byte[(int)cursor];
             var identity=new ResourceIdentity(sourceSha256,0,"detached-authored-mesh");
             var syntheticExtent=new DecodedExtent(identity,0,0);
-            // This bounds record is only a descriptor for our managed decoder, which computes
-            // actual min/max from vertices. It is not native OBB/cluster authoring or serialized.
-            var placeholderBounds=new NativeMeshBounds(new float[15],Vector4.Zero,syntheticExtent);
+            // Stock rigid bounds are qualified independently by actual vertex containment.
+            // Use conservative axis-aligned OBB/sphere values, not assumed stock tight-fit algorithms.
+            var groupBounds=AuthoredNativeMeshBounds.Create(plans.SelectMany(p=>p.Mesh.Positions),true,syntheticExtent,token);
             var buffers=new List<NativeVertexBuffer>();var parts=new List<NativeMeshPart>();
             var counts=new List<uint>();var layouts=new List<AuthoredGpuPrimitiveLayout>();
             for(int i=0;i<plans.Count;i++)
@@ -100,7 +101,8 @@ public static class DetachedAuthoredGpuEncoder
                 buffers.Add(new((uint)n,0,words.Select(w=>new NativeVertexDescriptor(w,syntheticExtent)).ToArray(),
                     [new((uint)p.Stride,null),new(0,null),new(0,null),new(0,null)]));
                 var material=mesh.Submeshes[0].Materials.SingleOrDefault()??new(IdentifierNamespace.Native,"unbound-authored-material",identity);
-                parts.Add(new(0,0,0,(uint)i,0,(uint)n,(uint)i,0,(uint)m,0,[],material,0,syntheticExtent,0,placeholderBounds,syntheticExtent));
+                var partBounds=AuthoredNativeMeshBounds.Create(mesh.Positions,false,syntheticExtent,token);
+                parts.Add(new(0,0,0,(uint)i,0,(uint)n,(uint)i,0,(uint)m,0,[],material,0,syntheticExtent,0,partBounds,syntheticExtent));
                 for(int j=0;j<m;j++)
                 {
                     if((j&4095)==0)token.ThrowIfCancellationRequested();
@@ -142,10 +144,10 @@ public static class DetachedAuthoredGpuEncoder
                         }
                     }
                 }
-                layouts.Add(new(mesh.Key,n,m,p.IndexOffset,p.VertexOffset,p.Stride,Array.AsReadOnly(words)));
+                layouts.Add(new(mesh.Key,n,m,p.IndexOffset,p.VertexOffset,p.Stride,Array.AsReadOnly(words),partBounds));
             }
             var descriptor=new NativeMeshDataDocument(identity,0,syntheticExtent,buffers.AsReadOnly(),counts.AsReadOnly(),
-                [new(0,0,parts.AsReadOnly(),0,0,placeholderBounds)],0,[],null,0,"Detached authored descriptor only",0,null,0,0,0,syntheticExtent,0,[]);
+                [new(0,0,parts.AsReadOnly(),0,0,groupBounds)],0,[],null,0,"Detached authored descriptor only",0,null,0,0,0,syntheticExtent,0,[]);
             var actual=new NativeMeshGeometryDecoder().Decode(descriptor,bytes,0,token);
             if(actual.Primitives.Count!=plans.Count)throw Invalid("Decoded authored primitive count differs.");
             float normalError=0,uvError=0;
@@ -188,7 +190,7 @@ public static class DetachedAuthoredGpuEncoder
                 }
             }
             token.ThrowIfCancellationRequested();
-            return new(bytes,layouts.AsReadOnly(),actual,geometry.Coordinates,normalError,uvError,reservation);
+            return new(bytes,layouts.AsReadOnly(),actual,geometry.Coordinates,groupBounds,normalError,uvError,reservation);
         }
         catch{reservation.Dispose();throw;}
     }

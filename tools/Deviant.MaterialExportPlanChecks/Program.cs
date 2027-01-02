@@ -10,6 +10,11 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--pinned-mesh-layout", var meshLayoutIndex])
+{
+    await NativeMeshLayoutEvidenceChecks.RunAsync(meshLayoutIndex);
+    return;
+}
 if (args is ["--authored-glb", var authoredGlb])
 {
     AuthoredMeshImportChecks.RunActual(authoredGlb);
