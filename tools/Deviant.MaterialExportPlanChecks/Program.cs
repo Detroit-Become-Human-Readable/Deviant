@@ -10,6 +10,21 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--pinned-overlay-origins", var pinnedOrigins])
+{
+    await OverlayOriginDiscoveryChecks.InspectPinnedAsync(pinnedOrigins);
+    return;
+}
+if (args is ["--find-overlay-origins-medium", var discoveryMedium])
+{
+    await OverlayOriginDiscoveryChecks.RunAsync(discoveryMedium, true);
+    return;
+}
+if (args is ["--find-overlay-origins", var discoveryIndex])
+{
+    await OverlayOriginDiscoveryChecks.RunAsync(discoveryIndex);
+    return;
+}
 if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
 {
     ProjectTextureStoreChecks.Reopen(fixtureDirectory, fingerprint);
@@ -183,6 +198,44 @@ try
         Require(charged == previous, "Read on cancellation or stale source.");
         var plan = await Read(selection, token);
         Require(ReceiptDigest(plan) == selection.Original.EvidenceSha256, "Original slot digest changed.");
+        if (localOnly && c.Catalog == 229453)
+        {
+            // This actual stock BC4 mip chain must not be treated as an editable BGRA8 overlay.
+            // Create a valid portable envelope with the real selected slot/source hashes but a
+            // deliberately incompatible authored RGBA image. It must fail during fresh proof.
+            byte[] replacement = Dds(false);
+            var firstPayload = plan.Payloads.First(p => p.Row.Ordinal == selection.Original.TextureResource);
+            var firstMip = plan.Mips.First(m => m.MipIndex == 0);
+            var receipt = new TextureOverlayReceipt(1,selection.Original,1,plan.CatalogTable.Verified.PayloadSha256!,
+                plan.FileText.Sha256,firstPayload.Row.Id,firstPayload.Verified.PayloadSha256!,new string('f',64),
+                firstMip.DecodedSha256,Hash(replacement.AsSpan(148)),2,1,false,Hash(replacement),replacement.Length);
+            TextureOverlayPackage Package(TextureOverlayReceipt value)
+            {
+                byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(value);
+                byte[] envelope = new byte[44 + manifest.Length + replacement.Length];
+                "DTXOVL01"u8.CopyTo(envelope);
+                BinaryPrimitives.WriteInt32LittleEndian(envelope.AsSpan(8),manifest.Length);
+                SHA256.HashData(manifest).CopyTo(envelope,12);
+                manifest.CopyTo(envelope,44);replacement.CopyTo(envelope,44+manifest.Length);
+                return TextureOverlayPackage.Read(new MemoryStream(envelope),budget,token);
+            }
+            var exactPackage=Package(receipt);
+            try
+            {
+                await TextureOverlayPreflight.InspectArchiveAsync(exactPackage,textures,lease,Id(c.Catalog),key,token);
+                throw new InvalidOperationException("Unsupported stock BC4 overlay accepted.");
+            }
+            catch(InvalidDataException error)
+            {
+                Require(error.Message.StartsWith("Unsupported overlay origin",StringComparison.Ordinal),
+                    "Actual source did not reach the expected exact layout decision: "+error.Message);
+            }
+            var stalePackage=Package(receipt with {Owner=old});
+            long admissionBefore=charged;
+            await Reject<InvalidDataException>(()=>TextureOverlayPreflight.InspectArchiveAsync(stalePackage,textures,lease,Id(c.Catalog),key,token));
+            Require(charged==admissionBefore,"Stale archive receipt caused source reads.");
+            Console.WriteLine("PASS real retail selected BC4 slot/source verified then unsupported overlay refused; stale stamp refused before reads.");
+        }
         var texture = lease.Directory.Objects.Single(f => f.Identity.MemberPath == "dc-object/" + c.Texture);
         int fileTextStart = checked((int)(plan.FileText.Extent.Offset - texture.PayloadExtent.Offset));
         int fileTextLength = checked((int)plan.FileText.Extent.Length);

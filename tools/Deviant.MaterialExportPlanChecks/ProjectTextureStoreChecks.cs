@@ -123,6 +123,35 @@ internal static class ProjectTextureStoreChecks
                 new MemoryStream(ModifyManifest(json => json["EditedMipSha256"] = new string('0', 64))), budget));
             Reject<InvalidDataException>(() => TextureOverlayPackage.Read(
                 new MemoryStream(ModifyManifest(json => json["Width"] = 0)), budget));
+            // A package's own self-consistency is not proof of its original source.
+            var replay = TextureOverlayPreflight.ReplayDetached(portable, owner, source, budget);
+            Need(replay.Owner == owner && replay.OriginalEtfSha256 == initial.Texture.Stored.PayloadSha256 &&
+                replay.EditedEtfSha256 == edited.Texture.Stored.PayloadSha256 &&
+                replay.EditedMipSha256 == edited.Texture.Mip.DecodedSha256 &&
+                replay.FreshSelectedBindingVerified == false && replay.NativeWrite == "Unsupported", "Exact detached replay failed.");
+            Need(TextureOverlayPreflight.ReplayDetached(forward, owner, source, budget) == replay,
+                "Harmless additive overlay metadata prevented exact replay.");
+            foreach (var field in new[] { "CatalogSha256", "FileTextSha256", "OriginalEtfSha256",
+                "OriginalMipSha256", "EditedEtfSha256" })
+            {
+                var forged = TextureOverlayPackage.Read(new MemoryStream(ModifyManifest(json => json[field] = new string('f', 64))), budget);
+                Reject<InvalidDataException>(() => TextureOverlayPreflight.ReplayDetached(forged, owner, source, budget));
+            }
+            var wrongPayload = TextureOverlayPackage.Read(new MemoryStream(ModifyManifest(json => json["PayloadId"] = portable.Receipt.PayloadId + 1)), budget);
+            Reject<InvalidDataException>(() => TextureOverlayPreflight.ReplayDetached(wrongPayload, owner, source, budget));
+            Reject<InvalidDataException>(() => TextureOverlayPreflight.ReplayDetached(portable,
+                owner with { EvidenceSha256 = new string('f',64) }, source,budget));
+            Reject<InvalidDataException>(() => TextureOverlayPreflight.ReplayDetached(portable, owner,
+                source with { Revision = source.Revision with { PhysicalSourceStamp = new string('f',64) } }, budget));
+            var changedPayload = source.Payloads.Single();
+            byte[] changedStored = changedPayload.OriginalBytes.ToArray(); changedStored[^1] ^= 1;
+            Reject<InvalidDataException>(() => TextureOverlayPreflight.ReplayDetached(portable, owner,
+                source with { Payloads = [changedPayload with { OriginalBytes = changedStored }] }, budget));
+            Reject<OperationCanceledException>(() => TextureOverlayPreflight.ReplayDetached(portable, owner, source, budget, new(true)));
+            Reject<ArchiveException>(() => TextureOverlayPreflight.ReplayDetached(portable, owner, source, new AssetMemoryBudget(1)));
+            Need(budget.UsedBytes == 0 && source.Payloads.Single().OriginalBytes.Span.SequenceEqual(original),
+                "Replay changed original native bytes or leaked a reservation.");
+            Console.WriteLine("PASS detached overlay exact source/replay proof, stale owner, payload/metadata/ETF/mip digest refusal, additive metadata, cancellation and budget.");
             var corruptedOverlay = overlay.ToArray();
             corruptedOverlay[^1] ^= 1;
             Reject<InvalidDataException>(() => TextureOverlayPackage.Read(new MemoryStream(corruptedOverlay), budget));
