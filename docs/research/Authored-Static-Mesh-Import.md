@@ -346,3 +346,60 @@ the original FBX, then saved the exact same 2,594-byte menu-cube recipe as
 GLB import. The wedge remains outside the currently qualified native
 replacement shape, not silently coerced into a cube. Direct FBX does not
 imply arbitrary-topology native serialization or runtime registration.
+
+### Resized rigid geometry and portable recipe v2
+
+The detached writer now has an explicitly separate variable-topology path.
+It accepts the same independently validated original rigid cube profile, one
+authored static part using the observed split position/normal/UV0 layout,
+and one bounded canonical GPU SEGS segment. It writes the two geometry
+count fields (24 and 33) and two part count fields (67 and 79), both bounds,
+and independently verified wrapper sizes. The original opaque mesh control
+word, palette, cluster and blend-shape metadata are not invented. The
+two-GPU-package container adjusts the 16-byte-aligned texture start and
+DC_DATA body/alternative sizes, while retaining exactly the stock texture
+bytes and unrelated native objects. An original fixed-shape recipe remains
+byte-for-byte replayable; DMSHRCP2/version 2 stores the same source receipt
+and authored GLB only and selects the resized path. It is not an installed
+resource or a collision-free mod.
+
+Two original Blender FBX fixtures (hexagonal prism 36 vertices/20 triangles;
+tapered column 72 vertices/44 triangles) passed across native containers
+1619 and 39059. The menu-linked local fixture moved the texture start from
+208 to 336 or 640 and the alternative size from 51,489 to 51,617 or 51,921
+respectively. Both cold detached archives resolve the exact same seven
+native dependencies, and the normal model loader supplies one mesh and one
+complete material with no loader issues. Real RTX 4080 viewport capture
+shows both from two camera angles, with stable exact repeat/restore and
+nonempty empty-control differences. Both direct FBX imports pass normal
+Mesh inspector tests in light/dark themes. Source data and previous
+2,594-byte v1 recipe remain unchanged. None of these tests executes Detroit.
+
+### Typed local reference preflight
+
+NativeReferenceRemapAudit consumes an exact bounded native directory with
+verified byte preimages. It takes precise reference extents from COM_CONT,
+ENTITY, NODE, MESH, MESHDATA, SHADCUST and FX_EVNT readers, resolving each by
+the full local type/ID pair. MESHDATA byte-range capture is opt-in, so
+ordinary model loads retain their previous parsing behavior. A separate
+bytewise scan reports only opaque local-key matches, never elevating them
+to typed writable fields. Missing and duplicate local keys are distinct,
+and no result can authorize remapping or invent DEP allocation words.
+
+Actual container results:
+
+| Ordinal | Frames | Typed local reference sites | Opaque local matches |
+| --- | ---: | ---: | ---: |
+| 39059 (menu-related) | 7 | 8 | 0 |
+| 1619 | 5 | 3 | 0 |
+| 137158 | 12 | 11 | 4 |
+
+All 22 typed sites have unique local targets. The four opaque matches in
+137158 are three pairs in type 2173/23 at byte offsets 44700, 44708 and
+44716 (target FILETEXT IDs 28549, 28517 and 36468), and one ACDB type
+2177/115 pair at 381 (target 2173/23). Zero opaque matches is not proof of
+complete reference coverage: shader program, Lua, implicit identities and
+unqualified subclass fields remain. Synthetic ambiguity/missing/null and
+opaque-only cases, changed byte preimages, omitted directory frames,
+cancellation, and all existing material tests passed. No native files
+were written. The global DEP Word2/engine lifetime policy is still unknown.

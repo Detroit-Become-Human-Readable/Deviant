@@ -16,7 +16,7 @@ public sealed class NativeMeshDataReader
     public const int MaximumMetadataBytes = 64 * 1024 * 1024;
 
     public bool TryRead(NativeObjectFrame frame, out NativeMeshDataDocument? document,
-        out string? diagnostic, CancellationToken token = default)
+        out string? diagnostic, CancellationToken token = default,bool captureReferenceFields=false)
     {
         ArgumentNullException.ThrowIfNull(frame);
         document = null; diagnostic = null; token.ThrowIfCancellationRequested();
@@ -29,6 +29,14 @@ public sealed class NativeMeshDataReader
                 frame.PayloadExtent.Container.Ordinal != frame.Identity.Ordinal)
                 throw new InvalidDataException("NativeMeshSourceMismatch");
             var r = new NativeMeshByteReader(frame.RawPayload, frame.PayloadExtent);
+            var referenceFields = captureReferenceFields?new List<NativeMeshReferenceField>():null;
+            ResourceReference ReadReference(string? field)
+            {
+                int at=r.Position;
+                var value=r.Reference(frame.Identity);
+                if(field!=null)referenceFields!.Add(new(field,value,r.Extent(at,8)));
+                return value;
+            }
             if (r.Word() != 3 || frame.ClassCount != 3) throw new InvalidDataException("NativeMeshClassCountUnsupported");
             r.Tag("MESHDATA"u8, 41);
             var bufferCount = r.Count(MaximumBuffers);
@@ -60,7 +68,7 @@ public sealed class NativeMeshDataReader
                     var ib = r.Word(); var firstIndex = r.Word(); var indexCount = r.Word();
                     var topology = r.Word(); var palette = new uint[r.Count(4096)];
                     for (var i = 0; i < palette.Length; i++) palette[i] = r.Word();
-                    var material = r.Reference(frame.Identity);
+                    var material = ReadReference(captureReferenceFields?$"Group{g}.Part{p}.Material":null);
                     var vectors = (uint)r.Count(65536);
                     var vectorExtent = r.Skip(checked((int)vectors * 48));
                     var control = r.Word(); var bounds = r.Bounds();
@@ -78,7 +86,7 @@ public sealed class NativeMeshDataReader
             var referenceControl = r.Word();
             if ((referenceControl & ~0x1ffu) != 0) throw new InvalidDataException("NativeMeshReferenceControlUnsupported");
             var references = new ResourceReference[referenceControl & 255];
-            for (var i = 0; i < references.Length; i++) references[i] = r.Reference(frame.Identity);
+            for (var i = 0; i < references.Length; i++) references[i] = ReadReference(captureReferenceFields?$"Reference{i}":null);
             float? factor = (referenceControl & 256) != 0 ? r.Float() : null;
             var stored = r.Word();
             var buffers = new NativeVertexBuffer[bufferCount];
@@ -102,7 +110,7 @@ public sealed class NativeMeshDataReader
                 buffers[b] = new(header.Elements, header.Flag, descriptors, streams);
             }
             var name = r.Utf8(1048576);
-            var tailWord = r.Word(); var tailRef = r.Reference(frame.Identity);
+            var tailWord = r.Word(); var tailRef = ReadReference(captureReferenceFields?"TailReference":null);
             var flag1 = r.Byte(); var flag2 = r.Byte(); var tailWord2 = r.Word();
             var metadataExtent = r.Extent(0, r.Position);
             if (!new NativeMeshClusterV2Reader().TryRead(frame.RawPayload, frame.PayloadExtent,
@@ -121,6 +129,7 @@ public sealed class NativeMeshDataReader
                 tailRef.ResourceType == 0 && tailRef.Id == "0" ? null : tailRef,
                 flag1, flag2, tailWord2, metadataExtent, clusterFlag, blendShapeCounts)
                 {
+                    ReferenceFields = referenceFields?.AsReadOnly() ?? (IReadOnlyList<NativeMeshReferenceField>)[],
                     ClusterMetadata = clusterMetadata,
                     BlendShapeMetadata = blendShapeMetadata
                 };

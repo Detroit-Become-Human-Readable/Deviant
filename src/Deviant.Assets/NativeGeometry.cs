@@ -21,6 +21,7 @@ public sealed record NativeMeshPart(uint LeadingWord, byte StoredByte, byte Flag
     NativeMeshBounds Bounds, DecodedExtent Extent);
 public sealed record NativeMeshGroup(uint HeaderWord1, uint HeaderWord2,
     IReadOnlyList<NativeMeshPart> Parts, byte Flag1, byte Flag2, NativeMeshBounds Bounds);
+public sealed record NativeMeshReferenceField(string Field, ResourceReference Reference, DecodedExtent Extent);
 public sealed record NativeMeshDataDocument(ResourceIdentity Identity, uint NativeId, DecodedExtent PayloadExtent,
     IReadOnlyList<NativeVertexBuffer> VertexBuffers, IReadOnlyList<uint> IndexCounts,
     IReadOnlyList<NativeMeshGroup> Groups, uint ReferenceControl,
@@ -29,6 +30,7 @@ public sealed record NativeMeshDataDocument(ResourceIdentity Identity, uint Nati
     uint TailWord2, DecodedExtent MetadataExtent, byte ClusterFlag,
     IReadOnlyList<DecodedExtent> BlendShapeCountExtents)
 {
+    [JsonIgnore] public IReadOnlyList<NativeMeshReferenceField> ReferenceFields { get; init; } = [];
     public NativeMeshClusterV2Section? ClusterMetadata { get; init; }
     public NativeMeshBlendShapeSection? BlendShapeMetadata { get; init; }
 }

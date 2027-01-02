@@ -10,6 +10,10 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--native-reference-audit",var auditIndex])
+{
+    await NativeReferenceRemapChecks.RunAsync(auditIndex);return;
+}
 if(args is ["--variable-rigid",var rigidIndex,var variableFixtures])
 {
     await VariableRigidMeshChecks.RunAsync(rigidIndex,variableFixtures);return;
@@ -82,6 +86,7 @@ if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
 AuthoredMeshImportChecks.Run();
 NativeRigidMeshRecipeChecks.RunFixtures();
 NativeRigidArchivePreviewChecks.RunNamespaceFixtures();
+NativeReferenceRemapChecks.RunFixtures();
 
 static void Require(bool ok, string message)
 {
