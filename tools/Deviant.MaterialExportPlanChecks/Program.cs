@@ -94,7 +94,11 @@ FileTextRoundtripChecks.Run();
 DetachedTextureBufferChecks.Run();
 MaterialDetachedEligibilityChecks.Run();
 NativeMaterialBindingCensusChecks.Run();
-if (args.Length == 0) return;
+if (args.Length == 0)
+{
+    await DetachedTextureBufferChecks.CheckArchiveRoundTripAsync();
+    return;
+}
 if (args.Length != 2 || args[0] is not ("--pinned" or "--pinned-local" or "--pinned-etf"))
     throw new ArgumentException("Supply --pinned, --pinned-local or --pinned-etf and a local PC index.");
 bool etfOnly = args[0] == "--pinned-etf";

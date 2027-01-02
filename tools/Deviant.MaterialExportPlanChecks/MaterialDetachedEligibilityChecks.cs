@@ -82,7 +82,8 @@ internal static class MaterialDetachedEligibilityChecks
             var original = Dds(2, 2, true, srgb, new byte[16]);
             var replacement = Dds(2, 2, false, srgb, colors);
             var reader = new DdsTextureReader();
-            var sourceDoc = NativeBgra(srgb, expected).Document;
+            Transaction(srgb, colors, expected);
+            var sourceDoc = NativeBgra(srgb, expected, out _).Document;
             var replacementDoc = reader.Read(replacement);
             var converted = TextureBgra8Channels.ReorderRgba8ForBgra8(sourceDoc, replacementDoc);
             Require(converted.SequenceEqual(expected), "Incorrect native BGRA channel order.");
@@ -120,7 +121,7 @@ internal static class MaterialDetachedEligibilityChecks
 
     // Independent synthetic format-0 native source; exercises the real FILETEXT and ETF decoder,
     // not merely a DDS header that claims a byte order.
-    private static NativeTextureDecodedDocument NativeBgra(bool srgb, byte[] bgra)
+    private static NativeTextureDecodedDocument NativeBgra(bool srgb, byte[] bgra, out NativeTextureSource fixture)
     {
         var index = new string('f', 64);
         var revision = new SourceRevision(index, new string('c', 64));
@@ -168,6 +169,7 @@ internal static class MaterialDetachedEligibilityChecks
             new(container, 29, 1, metadataExtent, metadata, Hash(metadata)),
             parsed.Value!, metadata, Hash(metadata),
             [new(payloadId, 2229, 1, new("fixture.dat", 400, payload.Length, Hash(payload)), payload, Hash(payload))]);
+        fixture = source;
         var decoded = new NativeTextureDecoder().ReadDetailed(source);
         Require(decoded.Conversion == null && decoded.Document.Info.Format == TextureStorageFormat.Bgra8 &&
             decoded.Document.Info.IsSrgb == srgb && decoded.OmittedMipIndices.Count == 0 &&
@@ -176,6 +178,153 @@ internal static class MaterialDetachedEligibilityChecks
             decoded.Document.OriginalBytes.Span[148..].SequenceEqual(bgra),
             "Native format 0 did not preserve the exact BGRA byte order and range.");
         return decoded;
+    }
+
+    private static void Transaction(bool srgb, byte[] pixels, byte[] expected)
+    {
+        var original = new byte[16];
+        _ = NativeBgra(srgb, original, out var source);
+        var owner = new MaterialSlotReceipt(source.Revision, new(51, "dc-object/1/2130/101", 0, 0, 0),
+            52, "dc-object/2/2133/102", "dc-object/3/2137/103", 53, new string('b',64));
+        source = source with { NativeTextureIdentity = new(source.Revision.IndexContentId, 51, owner.TextureMember) };
+        var other = owner with { Key = owner.Key with { Primitive = 1 } };
+        var project = Guid.NewGuid();
+        var dds = Dds(2, 2, false, srgb, pixels);
+        var journal = MaterialOverrideManifest.Empty.Set(owner, dds);
+        var budget = new AssetMemoryBudget(32L << 20);
+        var payload = source.Payloads.Single();
+        var stored = payload.OriginalBytes.ToArray();
+        static string Sha(ReadOnlySpan<byte> b) => Convert.ToHexStringLower(SHA256.HashData(b));
+        static void RejectEdit<T>(Action op) where T : Exception
+        {
+            try { op(); }
+            catch (T) { return; }
+            throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+        }
+        void Refuse(NativeTextureSource s, params MaterialSlotReceipt[] owners) =>
+            RejectEdit<InvalidDataException>(() =>
+            {
+                using var invalid = ProjectTextureTransaction.CreatePrivateCopy(project, owners, s, budget);
+            });
+
+        Refuse(source);
+        Refuse(source, owner, other);
+        Refuse(source, owner, owner);
+        Refuse(source, owner with { TextureResource = 54 });
+        Refuse(source with { CatalogBindingCount = 2 }, owner);
+        Refuse(source with { PreviewDimension = 1 }, owner);
+        Refuse(source with { Payloads = [payload with { Extent = payload.Extent with { Offset = 10 } }] }, owner);
+        Refuse(source with { Payloads = [payload with { Extent = payload.Extent with { RelativeSource = "../data" } }] }, owner);
+        Refuse(source with { MetadataSha256 = new string('0',64) }, owner);
+        Refuse(source with { Container = source.Container with { OriginalBytes = stored } }, owner);
+        Refuse(source with { NativeTextureIdentity = null }, owner);
+        Refuse(source with { Payloads = [payload, payload] }, owner);
+        Refuse(source with { Payloads = [payload with { Type = 2230 }] }, owner);
+        Refuse(source with { Metadata = source.Metadata with { FirstByte = 7 } }, owner);
+        Refuse(source with { Metadata = source.Metadata with { MipSizeCount = 2 } }, owner);
+        Refuse(source with { Metadata = source.Metadata with { PostSelectorBoolean = true } }, owner);
+        var link = source.Metadata.References.Single();
+        Refuse(source with { Metadata = source.Metadata with { References = [link with
+            { Resolution = new(ReferenceStatus.Unresolved, []) }] } }, owner);
+        var corrupt = stored.ToArray();
+        corrupt[^1] ^= 1;
+        Refuse(source with { Payloads = [payload with { OriginalBytes = corrupt }] }, owner);
+        Require(budget.UsedBytes == 0, "Rejected project texture leaked reservations.");
+
+        using (var edit = ProjectTextureTransaction.CreatePrivateCopy(project, [owner], source, budget))
+        {
+            var pin = edit.Current;
+            long retained = budget.UsedBytes;
+            Require(pin.Owner == owner && pin.IsSrgb == srgb && pin.Stored.PayloadSha256 == Sha(stored) &&
+                pin.Mip.MipExtent == new DecodedExtent(payload.Identity, 0, 16), "Incomplete local texture identity.");
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { Project = Guid.NewGuid() },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { Copy = Guid.NewGuid() },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { FileTextSha256 = new string('0',64) },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { Mip = pin.Mip with
+                { DecodedSha256 = new string('0',64) } },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { Mip = pin.Mip with
+                { MipExtent = new(payload.Identity, 1, 16) } },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin with { Stored = pin.Stored with { Offset = 0 } },journal,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,journal.Set(other,dds),dds));
+            var samePrimitive = owner with { Key = owner.Key with { Slot = 1 }, TextureResource = 54,
+                TextureMember = "dc-object/4/2137/104" };
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,journal.Set(samePrimitive,dds),dds));
+            var future = MaterialOverrideManifest.Parse("{\"version\":2}"u8);
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,future,dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,MaterialOverrideManifest.Empty.Set(
+                owner with { EvidenceSha256 = new string('f',64) },dds),dds));
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,MaterialOverrideManifest.Empty,dds));
+            var tampered = dds.ToArray(); tampered[^1] ^= 1;
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,journal,tampered));
+            foreach (var invalid in new[]{Dds(2,2,false,!srgb,pixels), Dds(2,2,true,srgb,pixels),
+                Dds(1,2,false,srgb,pixels[..8])})
+                RejectEdit<TextureFormatException>(() => edit.Apply(pin,MaterialOverrideManifest.Empty.Set(owner,invalid),invalid));
+            using (budget.Reserve(budget.MaximumBytes - retained - 1, "synthetic pressure"))
+                RejectEdit<ArchiveException>(() => edit.Apply(pin,journal,dds));
+            RejectEdit<OperationCanceledException>(() => edit.Apply(pin,journal,dds,new(true)));
+            Require(edit.Current == pin && budget.UsedBytes == retained && edit.Read(pin).SequenceEqual(stored),
+                "Rejected edit modified the original.");
+
+            var noChange = Dds(2,2,false,srgb,original);
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,MaterialOverrideManifest.Empty.Set(owner,noChange),noChange));
+            var after = edit.Apply(pin,journal,dds);
+            var output = edit.Read(after);
+            var wanted = stored.ToArray();
+            expected.CopyTo(wanted.AsSpan(64));
+            Require(after.Revision == 1 && after.Stored.PayloadSha256 == Sha(wanted) && after.Mip.DecodedSha256 == Sha(expected) &&
+                after.ReplacementSha256 == Sha(dds) && output.SequenceEqual(wanted) && payload.OriginalBytes.Span.SequenceEqual(stored),
+                "Envelope, channel order, alpha or padding changed.");
+            var persisted = payload with { OriginalBytes = output, Sha256 = Sha(output), Extent = after.Stored };
+            using (var reopened = ProjectTextureTransaction.CreatePrivateCopy(project, [owner],
+                source with { Payloads = [persisted] },budget))
+            {
+                Require(reopened.Current.Mip == after.Mip && reopened.Current.Copy != after.Copy,
+                    "Reload must decode the same pixels in an independent private copy.");
+                RejectEdit<InvalidDataException>(() => reopened.Undo(after));
+            }
+            output[64] ^= 1;
+            Require(edit.Read(after).SequenceEqual(wanted), "Read leaked mutable project memory.");
+            RejectEdit<InvalidDataException>(() => edit.Undo(pin));
+            RejectEdit<OperationCanceledException>(() => edit.Undo(after,new(true)));
+            Require(edit.Current == after, "Failed undo changed the current version.");
+            var restored = edit.Undo(after);
+            Require(restored == (pin with { Revision = 2 }) && edit.Read(restored).SequenceEqual(stored),
+                "Undo did not restore original ETF bytes.");
+            RejectEdit<InvalidDataException>(() => edit.Apply(pin,journal,dds));
+            RejectEdit<InvalidOperationException>(() => edit.Undo(restored));
+            int winners = 0, losers = 0;
+            Parallel.For(0, 2, _ =>
+            {
+                try { edit.Apply(restored,journal,dds); Interlocked.Increment(ref winners); }
+                catch (InvalidDataException) { Interlocked.Increment(ref losers); }
+            });
+            Require(winners == 1 && losers == 1 && edit.Current.Revision == 3 && budget.UsedBytes == retained,
+                "Concurrent edits failed to serialize.");
+            edit.Dispose();
+            RejectEdit<ObjectDisposedException>(() => edit.Read(restored));
+        }
+        // A valid zlib segment decodes but cannot be edited by this literal-only transaction.
+        using var compressed = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(compressed, System.IO.Compression.CompressionLevel.Optimal, true))
+            z.Write(stored.AsSpan(64));
+        var zipped = stored[..64].Concat(compressed.ToArray()).ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(zipped.AsSpan(21), (uint)zipped.Length - 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(zipped.AsSpan(44), (uint)compressed.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(zipped.AsSpan(48), (ushort)compressed.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(zipped.AsSpan(52), 1);
+        var zPayload = payload with { OriginalBytes = zipped, Sha256 = Sha(zipped),
+            Extent = payload.Extent with { Length = zipped.Length, PayloadSha256 = Sha(zipped) } };
+        using (var constrained = ProjectTextureTransaction.CreatePrivateCopy(project, [owner],
+            source with { Payloads = [zPayload] },budget))
+        {
+            var before = constrained.Current;
+            RejectEdit<TextureFormatException>(() => constrained.Apply(before, journal, dds));
+            Require(constrained.Current == before && constrained.Read(before).SequenceEqual(zipped),
+                "A refused compressed edit changed the transaction.");
+        }
+        Require(budget.UsedBytes == 0, "Transaction leaked its project buffers.");
+        Console.WriteLine($"PASS private BGRA8 cold reopen, compressed refusal, peak={budget.PeakBytes}, end={budget.UsedBytes}.");
+        Console.WriteLine($"PASS private BGRA8 transaction sRGB={srgb}, exact ETF bytes, conflicts, rollback, stale undo, cancellation and drain.");
     }
 
     private static byte[] Dds(int width, int height, bool bgra, bool srgb, byte[] pixels)

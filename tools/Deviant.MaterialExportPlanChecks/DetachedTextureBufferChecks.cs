@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using Deviant.Archives;
 using Deviant.Assets;
+using Deviant.Core;
 using Deviant.Formats.Textures;
 
 internal static class DetachedTextureBufferChecks
@@ -206,6 +208,130 @@ internal static class DetachedTextureBufferChecks
         catch(TextureFormatException e){Require(e.Message.Contains("budget",StringComparison.OrdinalIgnoreCase),"Wrong byte-work-limit refusal.");}
 
         Console.WriteLine("PASS detached exact-length zlib: mixed and full-64KiB fixtures, deterministic unchanged spans, longer/shorter no-fit, opaque tail and corrupt trailer refused, stale/overlap/cancel, cumulative attempt and decoded-byte caps.");
+    }
+
+    // A closed synthetic fixture. No path, sidecar, replacement or game bytes from the caller.
+    // Match numeric IDs deliberately so a lookup by ID without type would select the wrong row.
+    internal static async Task CheckArchiveRoundTripAsync()
+    {
+        const TextureBufferPatternProfile profile = TextureBufferPatternProfile.ObservedEtfSeGsCandidateV1;
+        var reader = new ArchiveReader();
+        var inspector = new TextureBufferPatternInspector();
+        var root = Directory.CreateTempSubdirectory("Deviant-synthetic-etf-");
+        var files = new List<string>();
+        var folders = new List<DirectoryInfo>();
+        try
+        {
+            async Task<ArchiveSnapshot> OpenCopy(string name, byte[] idx, byte[] dat, byte[] d12)
+            {
+                var dir = root.CreateSubdirectory(name);
+                folders.Add(dir);
+                void Create(string file, byte[] data)
+                {
+                    var path = Path.Combine(dir.FullName, file);
+                    using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+                    files.Add(path);
+                    output.Write(data);
+                }
+                Create("fixture.idx", idx);
+                Create("fixture.dat", dat);
+                Create("fixture.d12", d12);
+                return await reader.OpenAsync(Path.Combine(dir.FullName, "fixture.idx"));
+            }
+
+            var buffers = new[] { Buffer(2229), Buffer(2230) };
+            var volumes = buffers.Select(b => new byte[] { 0xa1, 0xa2, 0xa3 }.Concat(b.Stored)
+                .Concat(new byte[] { 0xd1, 0xd2 }).ToArray()).ToArray();
+            var index = Enumerable.Repeat((byte)0x69, 105 + 2 * 28).ToArray();
+            "QUANTICDREAMTABINDEX"u8.CopyTo(index);
+            void Word(byte[] bytes, int offset, uint value) => BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(offset), value);
+            Word(index, 20, 18);
+            Word(index, 101, 2);
+            for (int i = 0; i < 2; i++)
+            {
+                uint size = (uint)buffers[i].Stored.Length;
+                uint[] fields = [(uint)(2229 + i), 0, 77, 3, size, i == 0 ? 0u : size, i == 0 ? 0u : 12u];
+                for (int j = 0; j < fields.Length; j++) Word(index, 105 + i * 28 + j * 4, fields[j]);
+            }
+            var original = await OpenCopy("source", index, volumes[0], volumes[1]);
+            var receipt = await ArchiveVerifier.VerifyContentAsync(original);
+            var inputs = new Dictionary<uint, ReadOnlyMemory<byte>> { [0] = volumes[0], [12] = volumes[1] };
+            for (int i = 0; i < 2; i++)
+            {
+                var row = original.Records[i];
+                var (stored, decoded, literal, _) = buffers[i];
+                string storedHash = Hash(stored);
+                var source = (await inspector.ReadAsync(original, row, profile)).Value
+                    ?? throw new InvalidOperationException("Synthetic source unreadable.");
+                Require(source.StoredExtent == new SourceExtent(row.VolumeName, 3, stored.Length, storedHash) &&
+                    source.Segments.DecodedPrefix.SequenceEqual(decoded), "Unexpected ETF source.");
+
+                // Relocation verifies the full input file inventory and rejects overlapping ranges.
+                // Only the new append slot may be replaced. Never reuse its original digest afterwards.
+                var moved = ArchiveRelocator.Relocate(original, receipt, index, inputs, i, storedHash, 16);
+                int offset = checked((volumes[i].Length + 15) & ~15);
+                var expectedIndex = index.ToArray();
+                Word(expectedIndex, 105 + 28 * i + 12, (uint)offset);
+                Require(moved.IndexBytes.SequenceEqual(expectedIndex) && moved.RelocatedRow == (row with { Offset = offset }) &&
+                    moved.RelocatedVolumeBytes.AsSpan(offset).SequenceEqual(stored), "Wrong relocation.");
+
+                var desired = decoded.ToArray();
+                desired[1] ^= 0x7f;
+                if (i == 1) desired.AsSpan(8, 128).Fill(0x43);
+                var id = new ResourceIdentity(original.IndexContentId, row.Ordinal);
+                var revision = new SourceRevision(original.IndexContentId, original.PhysicalSourceStamp);
+                TextureDecodedRangeEdit edit = new(0, Hash(decoded), desired);
+                var candidate = i == 0
+                    ? DetachedTextureBufferWriter.RewriteLiteralRanges(stored, id, revision, source.StoredExtent, row.Type, decoded.Length, [edit])
+                    : DetachedTextureBufferWriter.RewriteExactRanges(stored, id, revision, source.StoredExtent, row.Type, decoded.Length, [edit]);
+                Require(candidate.OriginalExtent == source.StoredExtent && candidate.Kind == source.Kind &&
+                    candidate.StoredBytes.Length == row.StoredSize && candidate.CandidateSha256 != storedHash &&
+                    candidate.DecodedSha256 == Hash(desired) && candidate.StoredBytes.Span[literal + 1] == desired[1] &&
+                    candidate.ChangedLiteralSegments.SequenceEqual(new[] { 0 }) &&
+                    candidate.ChangedCompressedSegments.SequenceEqual(i == 1 ? new[] { 1 } : Array.Empty<int>()),
+                    "Unexpected changed segments.");
+
+                var changed = moved.RelocatedVolumeBytes.ToArray();
+                candidate.StoredBytes.Span.CopyTo(changed.AsSpan(offset));
+                Require(changed.AsSpan(0, volumes[i].Length).SequenceEqual(volumes[i]) &&
+                    changed.AsSpan(volumes[i].Length, offset - volumes[i].Length).IndexOfAnyExcept((byte)0) < 0 &&
+                    Hash(changed.AsSpan(offset)) == candidate.CandidateSha256, "Altered prefix, padding or stored candidate.");
+                var result = await OpenCopy("edit" + i, moved.IndexBytes, i == 0 ? changed : volumes[0], i == 1 ? changed : volumes[1]);
+                var verified = await ArchiveVerifier.VerifyContentAsync(result);
+                Require(verified.IndexContentId != receipt.IndexContentId && verified.ArchiveContentId != receipt.ArchiveContentId &&
+                    result.Records[i] == moved.RelocatedRow && result.Records[1-i] == original.Records[1-i] &&
+                    verified.Files.Single(f => f.Package == row.Package).Sha256 == Hash(changed) &&
+                    verified.Files.Single(f => f.Package == original.Records[1-i].Package).Sha256 == Hash(volumes[1-i]),
+                    "Archive receipt did not isolate the edit.");
+                Require((await inspector.ReadAsync(result, row, profile)).Value == null, "Old row accepted at new index.");
+                var reopened = (await inspector.ReadAsync(result, result.Records[i], profile)).Value
+                    ?? throw new InvalidOperationException("Edited ETF unreadable.");
+                Require(reopened.StoredExtent == new SourceExtent(row.VolumeName, offset, stored.Length, candidate.CandidateSha256) &&
+                    reopened.Segments.DecodedPrefix.SequenceEqual(desired) && reopened.Segments.RawSuffix.Length == 0,
+                    "Reopened ETF differs from intended decoded edit.");
+
+                // Undo keeps the verified prefix. Recompressing the old decoded bytes could change their encoding.
+                var rows = result.Records.ToArray();
+                rows[i] = rows[i] with { Offset = row.Offset };
+                var restoredIndex = new byte[index.Length];
+                IndexLayout.WriteIndex(restoredIndex, result with { Records = rows });
+                var written = await File.ReadAllBytesAsync(Path.Combine(result.SourceRoot, row.VolumeName));
+                Require(Hash(written) == verified.Files.Single(f => f.Package == row.Package).Sha256, "Stale undo source.");
+                var restored = written[..volumes[i].Length];
+                Require(restoredIndex.SequenceEqual(index) && restored.SequenceEqual(volumes[i]), "Undo bytes differ.");
+                var undo = await OpenCopy("undo" + i, restoredIndex, i == 0 ? restored : volumes[0], i == 1 ? restored : volumes[1]);
+                Require((await ArchiveVerifier.VerifyContentAsync(undo)).ArchiveContentId == receipt.ArchiveContentId &&
+                    (await ArchiveVerifier.VerifyContentAsync(original)).ArchiveContentId == receipt.ArchiveContentId,
+                    "Undo or untouched source differs.");
+                Console.WriteLine($"PASS synthetic v18 + {candidate.Kind}: exact edited append, stale row refusal and byte-identical undo.");
+            }
+        }
+        finally
+        {
+            foreach (var file in files) File.Delete(file);
+            foreach (var dir in folders) dir.Delete();
+            root.Delete();
+        }
     }
 
     private static byte[] Compress(byte[] decoded)
