@@ -37,6 +37,7 @@ public partial class AudioWindow
         HomeSetupActions.Visibility = !ready && !indexing ? Visibility.Visible : Visibility.Collapsed;
         HomeIndexingState.Visibility = indexing ? Visibility.Visible : Visibility.Collapsed;
         HomeLaunchers.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        PrivateProjectButton.Visibility = indexing ? Visibility.Collapsed : Visibility.Visible;
         if (indexing)
         {
             var progress = session?.CurrentProgress;
@@ -59,6 +60,40 @@ public partial class AudioWindow
         HomeScenesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
         HomeMoviesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed; HomeAnimationButton.Visibility = types.Contains(Deviant.Formats.Animation.AnimationDataReader.ResourceType) ? Visibility.Visible : Visibility.Collapsed;
         HomeFlowchartsButton.Visibility=types.Contains(18002)?Visibility.Visible:Visibility.Collapsed;HomeResearchButton.Visibility = Visibility.Visible;
+    }
+
+    internal Action<Window>? PresentPrivateProject { get; set; }
+
+    private async void PrivateProject_Click(object sender, RoutedEventArgs e)
+    {
+        if (closingInProgress || !PrivateProjectButton.IsEnabled || indexOpeningActive || AudioIndexingActive) return;
+        PrivateProjectButton.IsEnabled = false;
+        try
+        {
+            await using var panel = new PrivateTexturePanel(renderMemoryBudget ?? new(cache.AssetMemoryMiB * 1048576L),
+                session?.Snapshot.SourceRoot);
+            var dialog = new Window
+            {
+                Title = "Private texture project", Content = panel, Width = 760, Height = 600,
+                MinWidth = 316, MinHeight = 380, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            ThemePalette.ApplyWindow(dialog);
+            dialog.Closing += (_, args) =>
+            {
+                if (panel.IsWriting) { args.Cancel = true; return; }
+                if (panel.HasDraft && MessageBox.Show(dialog, "Discard the unsaved preview?", dialog.Title,
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    args.Cancel = true;
+            };
+            if (PresentPrivateProject != null) PresentPrivateProject(dialog);
+            else { dialog.Owner = this; dialog.ShowDialog(); }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            HomeStatus.Text = "Could not open the private texture editor. " + error.Message;
+        }
+        finally { PrivateProjectButton.IsEnabled = !closingInProgress; }
     }
 
     private async void HomeView_Click(object sender, RoutedEventArgs e)

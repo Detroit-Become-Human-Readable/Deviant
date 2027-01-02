@@ -22,7 +22,7 @@ public static class ProjectTextureStore
     private const int HeaderLimit = 64 * 1024;
     private sealed record Header(int Version, string StoreIdentity, ProjectTextureVersion Initial,
         uint ContainerId, TextureFileTextV24Document Metadata);
-    private enum Operation { Inspect, Read, Apply, Undo }
+    private enum Operation { Inspect, Read, Preview, OriginalPreview, Apply, Undo }
 
     public static ProjectTextureCheckpoint Create(string directory, Guid project,
         ReadOnlySpan<MaterialSlotReceipt> bindings, NativeTextureSource source, AssetMemoryBudget budget,
@@ -79,6 +79,22 @@ public static class ProjectTextureStore
         ReadOnlySpan<byte> replacementDds, AssetMemoryBudget budget, CancellationToken token = default) =>
         Process(directory, expected, budget, Operation.Apply, replacementDds, token, out _);
 
+    /// <summary>Reopen the saved texture and optionally verify an unsaved edit. Never publishes a journal.</summary>
+    public static byte[] PreviewBgra(string directory, ProjectTextureCheckpoint expected,
+        AssetMemoryBudget budget, ReadOnlySpan<byte> replacementDds = default, CancellationToken token = default)
+    {
+        Process(directory, expected, budget, Operation.Preview, replacementDds, token, out var pixels);
+        return pixels!;
+    }
+
+    /// <summary>Read the original under the same verified head as the saved replacement.</summary>
+    public static byte[] PreviewOriginalBgra(string directory, ProjectTextureCheckpoint expected,
+        AssetMemoryBudget budget, CancellationToken token = default)
+    {
+        Process(directory, expected, budget, Operation.OriginalPreview, [], token, out var pixels);
+        return pixels!;
+    }
+
     public static ProjectTextureCheckpoint Undo(string directory, ProjectTextureCheckpoint expected,
         AssetMemoryBudget budget, CancellationToken token = default) =>
         Process(directory, expected, budget, Operation.Undo, [], token, out _);
@@ -90,7 +106,8 @@ public static class ProjectTextureStore
         ArgumentNullException.ThrowIfNull(budget);
         if (operation != Operation.Inspect) ArgumentNullException.ThrowIfNull(expected);
         token.ThrowIfCancellationRequested();
-        if (operation == Operation.Apply && input.Length is < 128 or > MaterialOverrideManifest.MaximumReplacementBytes)
+        bool replacing = operation == Operation.Apply || operation == Operation.Preview && !input.IsEmpty;
+        if (replacing && input.Length is < 128 or > MaterialOverrideManifest.MaximumReplacementBytes)
             throw new InvalidDataException("Invalid DDS size.");
         var path = Store.Location(directory);
         Store.CheckDirectory(path);
@@ -158,12 +175,17 @@ public static class ProjectTextureStore
         // Validate the edit in the private copy first. Commit checks the journal head
         // again under its own lock. Never publish on verification failure or cancellation.
         byte[] replacement = input.ToArray();
-        if (operation == Operation.Apply)
+        if (replacing)
         {
             var next = history.Journal.Set(owner, replacement);
             copy.Apply(copy.Current, next, replacement, token);
         }
-        else copy.Undo(copy.Current, token);
+        else if (operation == Operation.Undo) copy.Undo(copy.Current, token);
+        if (operation is Operation.Preview or Operation.OriginalPreview)
+        {
+            pixels = copy.PreviewBgra(copy.Current, token, operation == Operation.OriginalPreview);
+            return current;
+        }
         Store.CheckDirectory(path);
         token.ThrowIfCancellationRequested();
         var saved = operation == Operation.Apply ? history.Set(owner, replacement, token) : history.Clear(owner, token);

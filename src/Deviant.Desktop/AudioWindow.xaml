@@ -191,6 +191,10 @@
                     <Button Content="Bookmarks" Tag="bookmarks" Click="Bookmarks_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6" ToolTip="Reopen saved assets"/>
                     <Button x:Name="HomeResearchButton" Content="Advanced / Research" Tag="records" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6" ToolTip="Specialist raw archive, shader and physics tools"/>
                 </WrapPanel>
+                <Button x:Name="PrivateProjectButton" Content="Edit a private texture…" Tag="textures"
+                        Click="PrivateProject_Click" Style="{StaticResource WelcomeGlassButton}" Padding="18,10"
+                        Margin="0,12,0,0" HorizontalAlignment="Center"
+                        ToolTip="Open an existing private texture project folder. No game archive is required."/>
                 <TextBlock x:Name="HomePrereleaseNotice" Visibility="Collapsed"
                            MaxWidth="540" TextAlignment="Center" TextWrapping="Wrap" Margin="0,26,0,0" Opacity="0.7"/>
                 <TextBlock x:Name="HomeStatus" Foreground="{DynamicResource WelcomeForeground}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0"/>

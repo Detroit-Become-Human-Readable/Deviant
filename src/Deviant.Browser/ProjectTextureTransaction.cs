@@ -194,6 +194,25 @@ public sealed class ProjectTextureTransaction : IDisposable
         }
     }
 
+    // The caller owns the returned mip. Never expose ETF padding or the retained source.
+    internal byte[] PreviewBgra(ProjectTextureVersion expected, CancellationToken token, bool useOriginal = false)
+    {
+        lock (gate)
+        {
+            var source = RequireCurrent(expected, token);
+            if (useOriginal) source = original!;
+            using var scratch = Scratch(budget, source.Payloads[0].OriginalBytes.Length,
+                checked((int)source.Metadata.References[0].FollowingUInt32));
+            var decoded = Decode(source, token);
+            var level = decoded.Document.Subresources.Single();
+            if (decoded.SupportedMips[0] != (useOriginal ? initial.Mip : expected.Mip) ||
+                level.EncodedLength != checked(expected.Mip.Width * expected.Mip.Height * 4))
+                throw new InvalidDataException("Unexpected private texture preview extent.");
+            RequireCurrent(expected, token);
+            return decoded.Document.OriginalBytes.Slice(checked((int)level.SourceOffset), level.EncodedLength).ToArray();
+        }
+    }
+
     private NativeTextureSource RequireCurrent(ProjectTextureVersion expected, CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(original == null, this);

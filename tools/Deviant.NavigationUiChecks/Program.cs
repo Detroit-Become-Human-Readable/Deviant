@@ -97,6 +97,8 @@ class Program
         BuildIdentityChecks.Run();
         WindowPlacementChecks.Run();
         if(args is ["--window-placement"]) return;
+        if(args is ["--private-texture-panel"]) { PrivateTexturePanelChecks.Run(); return; }
+        if(args is ["--private-texture-panel", var output]) { PrivateTexturePanelChecks.Run(output); return; }
         if(args is ["--startup-presentation"]) { StartupPresentationDiagnosticChecks.Run(); StartupPresentationRefreshChecks.Run(); StartupRetainedRasterChecks.Run(); return; }
         if(args is ["--playback-close"]) { PlaybackCloseChecks.Run(); return; }
         if(args is ["--actor-scene-ui",var actorSceneIndex]) { ActorSceneUiChecks.Run(actorSceneIndex);return; }
@@ -128,6 +130,18 @@ class Program
                 var aliases=new AliasStore(Path.Combine(root,"library"));var library=new LibraryStore(aliases.LibraryRoot);
                 var cache=new CacheManager(Path.Combine(root,"settings"),new CacheSettings(Path.Combine(root,"cache"),512L*1024*1024,1){AssetMemoryMiB=512,AnimatedBackground=false});
                 window=new AudioWindow(cache,aliases);using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                var privateProject=Named<Button>(window,"PrivateProjectButton");
+                int projects=0;
+                window.PresentPrivateProject=dialog=>
+                {
+                    if(dialog.Content is PrivateTexturePanel { Current:null } panel && panel.Open.IsEnabled &&
+                        !dialog.IsVisible && !privateProject.IsEnabled)projects++;
+                    dialog.Close();
+                };
+                privateProject.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(projects==1&&privateProject.IsEnabled&&!window.IsWorkspaceValidated&&
+                    Named<Grid>(window,"HomeHost").Visibility==Visibility.Visible&&app.Windows.Count==1,
+                    "private texture project opens from Home without an archive and closes cleanly");
                 await window.OpenHomeViewAsync("bookmarks",timeout.Token);
                 var list=Named<ListView>(window,"LibraryList");var open=Named<Button>(window,"LibraryOpenButton");var clear=Named<Button>(window,"LibraryClearSelectionButton");
                 Check(!window.IsWorkspaceValidated && Named<Grid>(window,"LibraryHost").Visibility==Visibility.Visible && Named<Grid>(window,"ContentHost").Visibility==Visibility.Collapsed,"Bookmarks without an open archive is a real list, not a modal");
@@ -149,6 +163,11 @@ class Program
                 Check(open.IsEnabled,"one saved asset can open");await InvokeAsync(window,"OpenLibrarySelectionAsync");
 
                 Check(window.IsWorkspaceValidated&&Named<ContentControl>(window,"ReferencesHost").Visibility==Visibility.Visible&&window.ReferenceBrowser.SelectedIdentity==identity,"saved asset reopens exact workspace and exact resource directly");
+                await window.OpenHomeViewAsync("home",timeout.Token);
+                privateProject.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(projects==2&&privateProject.IsEnabled&&window.IsWorkspaceValidated&&
+                    Named<Grid>(window,"HomeHost").Visibility==Visibility.Visible&&app.Windows.Count==1,
+                    "private project closes back to Home without replacing the active workspace");
                 await window.OpenHomeViewAsync("shader-picker",timeout.Token);
                 var research=(FrameworkElement)typeof(AudioWindow).GetField("recordsView",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(window)!;
                 var rows=Named<ListView>(research,"ContainerRows");var search=Named<TextBox>(research,"ContainerSearch");var inspect=Named<Button>(research,"OpenContainerButton");
