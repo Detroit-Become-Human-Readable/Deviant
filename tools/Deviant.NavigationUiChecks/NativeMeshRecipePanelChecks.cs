@@ -50,9 +50,9 @@ internal static class NativeMeshRecipePanelChecks
                 try
                 {
                     await originalRecipe.WithPlacementAsync(source,new(.4f,.3f,.2f),budget,token);
-                    throw new InvalidOperationException("Unqualified pivot was accepted.");
+                    throw new InvalidOperationException("Unqualified source placement was accepted.");
                 }
-                catch(InvalidDataException error) when(error.Message.Contains("nonzero pivot",StringComparison.Ordinal)){}
+                catch(InvalidDataException error) when(error.Message.Contains("not qualified",StringComparison.Ordinal)){}
             }
             else
             {
@@ -121,7 +121,7 @@ internal static class NativeMeshRecipePanelChecks
                 {
                     panel.OffsetX.Text=".4";panel.OffsetY.Text=".3";panel.OffsetZ.Text=".2";
                     await Click(panel.ApplyPlacement);
-                    Need(panel.Status.Text.Contains("nonzero pivot",StringComparison.Ordinal)&&
+                    Need(panel.Status.Text.Contains("not qualified",StringComparison.Ordinal)&&
                         panel.Status.Text.Contains("Previous recipe remains ready",StringComparison.Ordinal)&&panel.HasRecipe&&panel.Save.IsEnabled,
                         "Unsupported placement lost geometry draft: "+panel.Status.Text);
                 foreach(int width in new[]{280,540})
@@ -145,7 +145,7 @@ internal static class NativeMeshRecipePanelChecks
                     panel.ChooseInput=()=>retained;await Click(panel.Choose);
                     Need(panel.Status.Text.Contains("Recipe reopened",StringComparison.Ordinal)&&panel.OffsetX.Text=="0"&&panel.OffsetY.Text=="0"&&panel.OffsetZ.Text=="0","Mesh-only recipe did not reopen.");
                     shown=false;await Click(panel.Preview);Need(shown,"Mesh-only preview disappeared after rejected placement.");
-                    Console.WriteLine("PASS source nonzero pivot refused placement; import, preview, save and reopen remain usable.");
+                    Console.WriteLine("PASS unqualified source refused placement; import, preview, save and reopen remain usable.");
                 }
                 else
                 {

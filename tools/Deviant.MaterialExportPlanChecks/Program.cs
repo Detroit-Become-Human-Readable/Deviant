@@ -10,6 +10,8 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--pivot-cohort",var pivotCohort]){await NativePivotTranslationChecks.DiscoverActualAsync(pivotCohort);return;}
+if(args is ["--pivot-native-placement",var pivotIndex,var pivotFirst,var pivotSecond,var pivotOutput]){await NativePivotTranslationChecks.RunActualAsync(pivotIndex,pivotFirst,pivotSecond,pivotOutput);return;}
 if(args is ["--batch-rigid-archive",var batchIndex,var firstRecipe,var secondRecipe,var batchOutput]){await NativeRigidBatchChecks.RunAsync(batchIndex,firstRecipe,secondRecipe,batchOutput);return;}
 if(args is ["--check-placed-recipe",var placedRecipeSource,var unplacedRecipe])
 {
@@ -116,6 +118,7 @@ NativeRigidBatchChecks.RunFixtures();
 NativeRigidArchivePreviewChecks.RunNamespaceFixtures();
 NativeReferenceRemapChecks.RunFixtures();
 DetachedNodeTranslationChecks.RunFixtures();
+NativePivotTranslationChecks.RunFixtures();
 
 static void Require(bool ok, string message)
 {

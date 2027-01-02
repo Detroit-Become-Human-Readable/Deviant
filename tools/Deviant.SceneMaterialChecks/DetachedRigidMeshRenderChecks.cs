@@ -39,6 +39,8 @@ internal static class DetachedRigidMeshRenderChecks
             "26d8b038ebdf880a50eba789f9e26439cca37fcf9e3bad9cd954beac8f2c6375"=>("prism-four-package",36,60,false),
             "0002ec2c1bb44872af7928080dff9bea23a346b47b0e34a5cd6ea23ec571691b"=>("column-four-package",72,132,false),
             "5c5d623fa772a5b56fa1a011cf1d95857e85e0b6336d13c3d326799ac1bd8426" => ("combined-batch",108,192,false),
+            "e31491f92cedf6c0fb370f6c2bce6bd742d3bfd2f6897c6b8d0f69be446f0ba5"=>("prism-pivot",36,60,true),
+            "c204e76c9f0730285d74baa79a484fd92ec2ceba033a8ad6282cb82d4f540660"=>("column-pivot",72,132,true),
             _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
         };
         if(snapshot.Records.Count!=2)
@@ -54,7 +56,7 @@ internal static class DetachedRigidMeshRenderChecks
             await using(var textures=new NativeTextureSession(catalogs))
             using(var native=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,1),budget,token))
             {
-                uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,"prism-two-segment" or "column-two-segment"=>227767u,"prism-four-package"=>189577u,"column-four-package"=>194742u,_=>194069u};
+                uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,"prism-two-segment" or "column-two-segment"=>227767u,"prism-four-package" or "prism-pivot"=>189577u,"column-four-package" or "column-pivot"=>194742u,_=>194069u};
                 bool batch=fixture.Item1=="combined-batch";
                 var nativeIds=batch?new[]{189577u,194742u}:new[]{nativeId};
                 var members=nativeIds.Select(id=>native.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==id)).ToArray();
@@ -70,7 +72,7 @@ internal static class DetachedRigidMeshRenderChecks
                 if(fixture.Item4&&!placementCapture)throw new InvalidDataException("Placed fixture requires explicit placement capture.");
                 using var placement=placementCapture?NativeRigidPlacementProjection.CreatePreview(model,
                     NativeRigidPlacementProjection.Inspect(native.Directory,member.Identity,0,geometry.Bounds!,native.SourceExtents,token)):null;
-                if(placement!=null&&placement.Occurrences.Single().World.Translation!=(fixture.Item4?new Vector3(.4f,.3f,.2f):Vector3.Zero))
+                if(placement!=null&&(placement.Occurrences.Single().World.Translation-(fixture.Item4?new Vector3(.4f,.3f,.2f):Vector3.Zero)).Length()>(fixture.Item1.EndsWith("-pivot",StringComparison.Ordinal)?.0001f:0))
                     throw new InvalidDataException("Native NODE placement differs from pinned fixture.");
                 using var service=new AssetViewportService();service.SetGpuMaximum(128L<<20);
                 await using var view=new AssetViewport{Width=Width,Height=Height};view.SetService(service);

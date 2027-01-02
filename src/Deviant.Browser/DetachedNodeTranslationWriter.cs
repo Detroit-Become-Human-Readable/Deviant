@@ -52,17 +52,26 @@ public static class DetachedNodeTranslationWriter
             ??throw Bad("Selected NODE not available.");
         var selected=hierarchy.Nodes.Single(x=>x.Identity==selectedNode);
         if(Hash(frame.RawPayload.Span)!=expectedNodeSha)throw Bad("Selected NODE source changed.");
-        if(selected.Record.Pivot!=Vector3.Zero)throw Bad("Selected NODE has a nonzero pivot; placement is not qualified.");
-        if(selected.Record.Flags is not (8 or 268435464)||
+        // Native NODE loading reads flags, pivot, raw local and world matrices.
+        // Bit 0 applies a basis/pivot-only correction during world recomputation;
+        // raw local xyz is the serialized field, not the corrected position.
+        if(selected.Record.Flags is not (8 or 9 or 268435464 or 268435465)||
+            !Finite(selected.Record.Pivot)||
             selected.Record.ParentAttachmentIndex!=-1||
-            selected.LocalTransform is not {} localSource||!SceneTransformMath.TryRead(localSource,out var local)||!Affine(local))
+            selected.LocalTransform is not {} localSource||!SceneTransformMath.TryRead(localSource,out var local)||!Affine(local)||
+            !SceneTransformMath.TryRead(selected.Record.StoredLocalTransform,out var raw)||!Affine(raw))
             throw Bad("Selected NODE local transform profile is not qualified.");
-        var oldPosition=local.Translation;
+        var oldPosition=raw.Translation;
         var desired=oldPosition+localDelta;
         if(!Finite(desired)||desired==oldPosition||Vector3.Abs(desired).X>10000||
             Vector3.Abs(desired).Y>10000||Vector3.Abs(desired).Z>10000)
             throw Bad("Detached translation is outside the qualified range or has no representable change.");
-        local.Translation=desired;
+        raw.Translation=desired;
+        var updatedRecord=selected.Record with{StoredLocalTransform=SceneTransformMath.ToSource(raw)};
+        if(!SceneTransformMath.TryGetLocal(updatedRecord,out var expectedLocal)||!Affine(expectedLocal)||
+            (expectedLocal.Translation-local.Translation-(desired-oldPosition)).Length()>0.001f||
+            expectedLocal.Translation==local.Translation)
+            throw Bad("Detached pivot-corrected translation is not representable.");
         var extent=selected.Record.FieldExtents["StoredLocalTransform"];
         if(extent.Container!=owner||extent.Length!=64||extent.Offset!=frame.PayloadExtent.Offset+32||
             extent.Offset<0||extent.Offset>parsed.DecodedPrefix.Length-64)
@@ -132,7 +141,7 @@ public static class DetachedNodeTranslationWriter
         }
         var after=Hierarchy(reread,candidateSource);
         var afterSelected=after.Nodes.Single(x=>x.Identity==selectedNode);
-        if(!SceneTransformMath.TryRead(afterSelected.LocalTransform!,out var afterLocal)||afterLocal!=local||
+        if(!SceneTransformMath.TryRead(afterSelected.LocalTransform!,out var afterLocal)||afterLocal!=expectedLocal||
             !afterSelected.Record.StoredWorldTransform.Elements.SequenceEqual(selected.Record.StoredWorldTransform.Elements))
             throw Bad("Independently decoded NODE transform differs.");
         // All affected descendants inherit the same world-space delta through parent basis.

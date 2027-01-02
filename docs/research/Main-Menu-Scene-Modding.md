@@ -395,3 +395,73 @@ and geometry are complete, the saved project is byte-exact on
 reopen, and the scratch directory and model budget are released.
 The original single mesh selection/import/preview/save/reopen
 and unsupported-pivot regressions still pass.
+
+### Pivot-bearing NODE translation, exact native serializer evidence
+
+The local read-only verifier verify_node_transform_contract.py pins
+the retail EXE and checks 71 decoded instruction anchors, both
+16-float reverse matrix serialization orders and seven SIMD constants.
+At 0x14022DC10 the native reader loads flags to +0x120, three
+pivot floats to +0x100/+0x104/+0x108, the raw local matrix to
++0x40 and the stored world matrix to +0x80. It reads a parent
+reference and attachment index, then clears bit 1 (mask
+0xFFFFFFFD) on load. The corresponding writer at 0x14022DDA0
+uses the same field order. Matrix read/write at
+0x1405F4B30 / 0x1405F4CC0 both run from +0x3C down to +0x00,
+confirming serialized raw XYZ at the reversed local matrix words.
+
+Native world access at 0x14013A4A0 calls recompute 0x14022B320
+when bit 1 is clear. The latter tests bit 0, reads the pivot and
+calls 0x14022AFE0 only when set. Its SIMD routine preserves
+the basis and computes the position correction from pivot and
+basis-row norms independently of the raw translation. It adds
+the original position and pivot after the normalized transformed
+negative pivot, preserving W; this matches the existing
+SceneTransformMath position correction, up to floating-point
+rounding. Then the code composes parent (different route for a
+nonnegative attachment index), caches world at +0x80 and sets bit 1.
+The native local-position script wrapper also updates only xyz
+at +0x70 and clears bit 1 recursively. This offline evidence
+supports translation, not arbitrary pivot edits, rotation,
+attachment transforms or native resource ownership.
+
+The detached writer now adds the requested delta to the RAW
+serialized matrix translation rather than to the pivot-adjusted
+position. It preserves the entire pivot, flag word, stored world
+cache, GPU bytes and every other native payload. Independent
+reparse must recover the exact corrected local matrix, then a
+matching parent-basis world delta. Supported flags remain bounded
+to 8/9/268435464/268435465, finite values, and no parent attachment.
+A nonzero pivot with bit 0 disabled is valid and left untouched.
+Unknown flags, nonfinite/degenerate matrices and attachments
+remain refused. The independent synthetic fixture uses a rotated
+nonuniform basis with nontrivial pivot correction and a rotated
+parent. Zero-pivot legacy wire and replay hashes stay unchanged.
+
+Actual read-only sample: 384/384 evenly sampled bounded native
+containers, 6,610 NODEs, 586 nonzero pivots. 484 flag 268435465
+and 101 flag 268435464 records had attachment -1; one enabled
+pivot had attachment 0. None in this sample exhibited a
+nontrivial pivot position correction above 0.0001 source unit;
+do not claim an actual rotated nontrivial pivot observation.
+Six actual nodes in four containers (2361/355676,
+2644/286444, 3207/369023, 3207/381909, 3207/381910,
+3433/420306) successfully translated in detached memory,
+including both active and inactive pivot profiles. Container
+2126/275182 was correctly refused by the existing SEGS bound.
+
+Both real authored meshes in 111405 now support the previously
+refused local placement. Actual NODE 235529 and 235528 retained
+pivot (0, .49851313, 0) and exact untouched state. Portable v3
+cold replay yields catalog-local (.4, .30000004, .2) and zero
+offset restores the original byte-exact v2 recipe. Candidate
+SHA-256 1a11e7f8197d0d9adce0f5c80bcfecacf4dfb00d2e19bc45d72abf1f168bcafd
+and c46d34d96b4154a9d35ffc2440a137ce2315e5606820f4562d602918398e17be.
+Actual RTX4080 viewport with fixed camera verifies both moved:
+prism pixel centroid (257.075,258.357) to (307.812,224.760);
+column (255.325,299.286) to (297.498,274.928).
+Both real WPF editor workflows passed in light/dark and
+280/540px layouts, including persisted offset, preview, save,
+reopen, zero reset, cancellation and preservation on invalid
+input. This is catalog-local detached behavior only. It does not
+establish a live newly loaded object in Chloe's menu.
