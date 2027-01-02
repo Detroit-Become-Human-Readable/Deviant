@@ -191,3 +191,29 @@ reopens the exact selected row with only offset/length changed. Candidate
 1619 would cross the signed 32-bit boundary of its existing volume;
 137158 and 39059 do not. Runtime offsets and opaque dependency-sidecar
 semantics are still unqualified. No archive is physically modified.
+
+## Portable original-author geometry recipe
+
+`DMSHRCP1` is a bounded versioned manifest and a self-contained authored
+GLB, not a repacked retail container. It includes exact index fingerprint,
+owner catalog/typed container/native mesh IDs, source catalog/dependency/
+container/mesh/GPU digests, alternative size and authored GLB digest.
+Unknown additive JSON is retained; duplicate/missing required properties,
+wrong shape/version, truncated/trailing bytes and digest mismatches fail.
+The hashes detect stale/corrupt bytes, not authorship or permission.
+
+Creation independently reopens the exact local archive and validates
+COM_CONT and DEP ownership, complete native pair correspondence, the original
+source extent and authored split stream before emitting any package. Replay
+rebuilds all native bytes from the installed source, not embedded materials
+or stock geometry. The real menu-linked catalog 241 recipe is 2,594 bytes
+(1,756 original-authored GLB bytes), SHA-256
+514a36658f08a68c0f7b1167ae9840ff0483aeec7e8f7b7278857c3df917c0b9.
+A cold independent process reconstructed the complete 63,233-byte resource
+with SHA-256 0ca0c7b34db6064fd736b77edf53fbd06c0067dfe286317fcf1bcf658b0997f4.
+The portable recipe contains no original game asset payloads or local paths.
+No native loading, collision, coordinate conversion or rendering is claimed.
+
+Test command: --pinned-rigid-replacement <local BigFile_PC.idx>
+<authored cube.glb> [new recipe path outside game folder]. Cold replay:
+--replay-rigid-recipe <local BigFile_PC.idx> <recipe.dmsh>.

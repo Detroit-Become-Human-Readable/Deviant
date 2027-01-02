@@ -11,7 +11,7 @@ using System.Security.Cryptography;
 
 internal static class NativeMeshLayoutEvidenceChecks
 {
-    internal static async Task TestReplacementAsync(string indexPath,string authoredPath)
+    internal static async Task TestReplacementAsync(string indexPath,string authoredPath,string? recipeOutput=null)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token=deadline.Token;
@@ -26,7 +26,8 @@ internal static class NativeMeshLayoutEvidenceChecks
         if(dep.LongLength!=depStamp.Length||provider.Capture(depPath)!=depStamp)
             throw new InvalidDataException("Dependency source changed.");
         var depReader=new SceneDependencyReader();
-        var catalogReader=new LocalizationReferenceReader();
+        using var catalogReader=new LocalizationReferenceReader();
+        NativeRigidMeshReceipt? menuRecipe=null;string? menuCandidate=null;
         var budget=new AssetMemoryBudget(384L<<20);
         if(new FileInfo(authoredPath).Length>16<<20)throw new InvalidDataException("Authored input cap.");
         byte[] originalAuthored=File.ReadAllBytes(authoredPath);
@@ -76,6 +77,13 @@ internal static class NativeMeshLayoutEvidenceChecks
                     var storedSource=full.StoredSource;
                     var candidate=DetachedRigidContainerWriter.Rewrite(storedSource.OriginalBytes.Span,id,full.Revision,
                         storedSource.Extent,snapshot.RequireRecord(ordinal).AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
+                    if(ordinal==39059)
+                    {
+                        menuRecipe=new(1,snapshot.IndexContentId,catalogOrdinal,catalogRow.Id,ordinal,rowForContainer.Id,nativeId,
+                            rowForContainer.AlternativeSize,catalog.ReferenceTableSha256!,Convert.ToHexStringLower(SHA256.HashData(dep)),
+                            storedSource.Extent.PayloadSha256!,metaHash,gpuHash,imported.SourceSha256);
+                        menuCandidate=candidate.StoredSha256;
+                    }
                     var actualRow=snapshot.RequireRecord(ordinal);
                     if(candidate.NativeWrite!="Unsupported"||candidate.AlternativeSize!=actualRow.AlternativeSize||
                         Convert.ToHexStringLower(SHA256.HashData(candidate.StoredBytes.Span))!=candidate.StoredSha256)
@@ -165,8 +173,20 @@ internal static class NativeMeshLayoutEvidenceChecks
                 Console.WriteLine($"PASS ACTUAL RIGID REPLACEMENT {ordinal}/{nativeId}, complete metadata {result.MetadataBytes.Length} bytes, GPU {stored.Length}->{result.GpuPackageBytes.Length}, local material {material.Id}, meta={result.MetadataSha256}, gpu={result.GpuPackageSha256}; no native archive write.");
             }
         }
+        if(menuRecipe==null||menuCandidate==null)throw new InvalidDataException("Menu-linked native recipe receipt missing.");
+        var recipeBytes=await NativeRigidMeshRecipeChecks.CheckActualAsync(snapshot,menuRecipe,originalAuthored,menuCandidate,budget,token);
         if(provider.Capture(depPath)!=depStamp)throw new InvalidDataException("Dependency source changed.");
         if(budget.UsedBytes!=0)throw new InvalidDataException("Detached rigid replacement leaked memory.");
+        if(recipeOutput!=null)
+        {
+            var outputPath=Path.GetFullPath(recipeOutput);
+            var sourceFolder=Path.GetDirectoryName(Path.GetFullPath(snapshot.IndexPath))!;
+            var relative=Path.GetRelativePath(sourceFolder,outputPath);
+            if(!Path.IsPathRooted(relative)&&relative!=".."&&!relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal))
+                throw new InvalidDataException("Recipe output must remain outside the game directory.");
+            using var file=new FileStream(outputPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            file.Write(recipeBytes);file.Flush(true);
+        }
     }
     private sealed class ReadCapException:Exception{}
     internal static async Task DiscoverSimpleAsync(string indexPath)

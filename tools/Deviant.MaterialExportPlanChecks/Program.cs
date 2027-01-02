@@ -10,6 +10,16 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--replay-rigid-recipe", var recipeIndex, var recipePath])
+{
+    await NativeRigidMeshRecipeChecks.ReplayFileAsync(recipeIndex,recipePath);
+    return;
+}
+if (args is ["--pinned-rigid-replacement", var outputSourceIndex, var outputAuthoredCube, var recipeOutput])
+{
+    await NativeMeshLayoutEvidenceChecks.TestReplacementAsync(outputSourceIndex,outputAuthoredCube,recipeOutput);
+    return;
+}
 if (args is ["--pinned-rigid-replacement", var rigidSourceIndex, var authoredCube])
 {
     await NativeMeshLayoutEvidenceChecks.TestReplacementAsync(rigidSourceIndex,authoredCube);
@@ -52,6 +62,7 @@ if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
 }
 
 AuthoredMeshImportChecks.Run();
+NativeRigidMeshRecipeChecks.RunFixtures();
 
 static void Require(bool ok, string message)
 {
