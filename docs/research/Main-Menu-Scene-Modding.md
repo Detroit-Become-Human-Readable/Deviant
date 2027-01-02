@@ -570,3 +570,29 @@ entries. The 12 refusals plus 28 rows outside the normal
 128 MiB stored/256 MiB decoded bounds remain unqualified.
 This is strong native namespace coverage, not a fresh
 global ID allocation or runtime ownership certificate.
+
+### Complete native directory inventory (prefix-only)
+
+A distinct read-only audit now verifies fixed-pair DC_INFO prefixes
+for all 3,265 indexed type-29 rows, including the 40 outside
+the previous full-metadata profile. It validates the complete SEGS
+v1 table (alignment, compressed/literal bounds, disjoint ranges,
+declared totals and span), independently decodes only chunks
+intersecting the directory and DC_DATA header with the existing
+validated zlib reader, and handles the direct QZIP profile.
+Every physical range is read through the revision-checking resolver
+and hashed; total retained prefix is bounded to the declared
+directory limit plus at most one chunk. The DC_DATA header and
+logical extent must agree with the source profile. This does not
+read the full object frames, suffix, or GPU payload.
+
+Run:
+`--native-identity-prefix-coverage <path-to-BigFile_PC.idx>`
+against the pinned retail PC v18 index and DEP. Actual result:
+3,265 selected, 3,265 directory prefixes parsed, zero refused,
+3,265 exact native/DEP multisets, zero directory-only, zero DEP-only,
+zero duplicate multisets; 460,657 directory pairs and DEP refs.
+Thus fixed-pair directory inventory is complete for this exact
+source. Full metadata-frame coverage remains 3,225/3,265;
+opaque references, new ID allocation, resource lifetime, and live
+registration remain unqualified. No game files were modified.

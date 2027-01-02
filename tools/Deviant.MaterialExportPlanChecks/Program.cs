@@ -10,6 +10,7 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--native-identity-prefix-coverage",var prefixIndex]){await NativeIdentityCoverageChecks.RunAsync(prefixIndex,prefixOnly:true);return;}
 if(args is ["--native-identity-coverage-larger",var largerIdentityIndex]){await NativeIdentityCoverageChecks.RunAsync(largerIdentityIndex,true);return;}
 if(args is ["--native-identity-coverage",var identityIndex]){await NativeIdentityCoverageChecks.RunAsync(identityIndex);return;}
 if(args is ["--pivot-cohort",var pivotCohort]){await NativePivotTranslationChecks.DiscoverActualAsync(pivotCohort);return;}
