@@ -501,6 +501,31 @@ internal static class MixedPreviewUiChecks
                 "absolute actors project once while item geometry keeps the native hierarchy transform");
             await SetMode(window,false);
             Check(Published(window,.75)&&window.PublishedStoredLayout==null,"separate views restored after absolute playback");
+            var scrub=Descendants(window).OfType<Slider>().Single(s=>
+                System.Windows.Automation.AutomationProperties.GetName(s)=="Stored cutscene time (seconds)");
+            // Consume the explicit seek on the worker, but keep the upload in flight.
+            // Replacing the view must transfer the pending time, even through a newer queued seek.
+            foreach(bool supersede in new[]{false,true})
+            {
+                uploading=Signal();finish=Signal();
+                Task switchView;
+                double latest=supersede?Math.BitDecrement(plan.End):.35;
+                try
+                {
+                    scrub.Value=supersede?1.5:latest;
+                    await uploading.Task.WaitAsync(ct);
+                    if(supersede)scrub.Value=latest;
+                    switchView=SetMode(window,true);
+                    Check(Hidden(window),"pending view change stays shielded during scrub");
+                }
+                finally{uploading=null;finish.TrySetResult();}
+                await switchView.WaitAsync(ct);
+                Check(window.PublishedTimelineSeconds==latest&&window.PublishedStoredLayout?.TimelineSeconds==latest&&
+                    window.PublishedActorSeconds==(float)(latest*.5)&&window.PublishedItemSeconds==Seconds(latest,0)&&
+                    scrub.Value==latest,"view switch preserves "+(supersede?"newest queued seek":"in-flight seek"));
+                await SetMode(window,false);
+                Check(Published(window,latest),"settled view switch keeps exact time after scrub");
+            }
         }
         Check(budget.UsedBytes==0,"absolute view releases mesh and frame ledger");
         var bodyClock=plan.Actor with{RoleKey=91,ActionIndex=2,ExactRow=absoluteRow with{Keys=new(91,0),

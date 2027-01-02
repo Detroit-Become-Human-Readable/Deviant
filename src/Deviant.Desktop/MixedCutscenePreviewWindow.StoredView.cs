@@ -49,7 +49,7 @@ public sealed partial class MixedCutscenePreviewWindow
         try
         {
             if(StoredView.IsChecked!=true){DisableSceneObjects();ReleaseStoredView();viewDescription.Text=SeparateDescription;}
-            await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);
+            await SeekAsync(ViewRefreshTime);
         }
         catch(OperationCanceledException){ }
         catch(Exception error){Fail(error);}

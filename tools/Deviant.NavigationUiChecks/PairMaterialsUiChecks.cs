@@ -377,6 +377,33 @@ internal static class PairMaterialsUiChecks
         await Change(materials.Toggle,true);
         Need(materials.View!=null&&service.GpuBytes>gpu,"second reopen failed "+materials.Status.Text);
         Colored(false);
+        if(window is MixedCutscenePreviewWindow mixed)
+        {
+            var slider=(Slider)typeof(MixedCutscenePreviewWindow).GetField("slider",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(mixed)!;
+            await seek(target);
+            var actor=mixed.PublishedActorSeconds;var second=mixed.PublishedSecondActorSeconds;
+            var item=mixed.PublishedItemSeconds;
+            var roles=mixed.PublishedSceneObjects.Select(p=>p.Action.Row.ActionStart).ToArray();
+            Need(time()==target&&roles.Length>0,"control target unavailable");
+            // Same dispatcher turn, with no delay for the seek to complete.
+            slider.Value=1;
+            Need(blank(),"reverse scrub already published");
+            await Change(materials.Toggle,false);
+            Console.WriteLine($"SCRUB {ordinal} material off · prior={target:R} requested=1 timeline={time():R} slider={slider.Value:R}");
+            Need(time()==1&&slider.Value==1&&mixed.PublishedStoredLayout?.TimelineSeconds==1&&
+                materials.View==null&&ColorPose()==startPose,"reverse scrub and immediate material disable lost pending seek");
+            slider.Value=target;
+            Need(blank(),"forward scrub already published");
+            await Change(materials.Toggle,true);
+            Console.WriteLine($"SCRUB {ordinal} material on · prior=1 requested={target:R} timeline={time():R} slider={slider.Value:R}");
+            Need(time()==target&&slider.Value==target&&mixed.PublishedStoredLayout?.TimelineSeconds==target&&
+                mixed.PublishedActorSeconds==actor&&mixed.PublishedSecondActorSeconds==second&&mixed.PublishedItemSeconds==item&&
+                mixed.PublishedSceneObjects.Select(p=>p.Action.Row.ActionStart).SequenceEqual(roles)&&materials.View!=null,
+                "forward scrub and immediate material enable lost pending seek");
+            Colored(false);
+            Console.WriteLine($"PASS {ordinal} rapid material switch · {target} → 1 → {target} · actor={actor}/{second} item={item} active={roles.Length}");
+        }
     }
 
     sealed record ColorWitness(TimeSpan Stamp,int Width,int Height,int Pixels,double CenterX,string MaskHash,string ColorHash);

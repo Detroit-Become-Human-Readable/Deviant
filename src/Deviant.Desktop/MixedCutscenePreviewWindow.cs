@@ -60,6 +60,10 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
     private ulong serial;
     private (double Elapsed,double Absolute)? explicitSeek;
     private double displayedTime;
+    // The provider may have consumed this request before publishing it. A view
+    // change replaces the work but must retain the latest exact absolute time.
+    private double ViewRefreshTime=>controller.FramePending&&explicitSeek is {} requested
+        ?requested.Absolute:displayedTime==plan.End?plan.Start:displayedTime;
     private int retentionAttempts,retentionSuccesses;
     private double retentionTotalMs,retentionMaxMs;
     private readonly Dictionary<string,int> retentionRefusals=new(StringComparer.Ordinal);
@@ -288,10 +292,10 @@ public sealed partial class MixedCutscenePreviewWindow : Window,IAsyncDisposable
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);var ct=linked.Token;
         // The controller serializes frames. Preserve an explicit absolute seek exactly,
         // even when subtract/add on its relative clock would round to another stored time.
-        var request=explicitSeek;
+        var request=controller.FramePending?explicitSeek:null;
         bool explicitRequest=request is {} requested&&requested.Elapsed==elapsed;
         double at=explicitRequest?request!.Value.Absolute:ToAbsolute(elapsed);
-        explicitSeek=null;ct.ThrowIfCancellationRequested();
+        ct.ThrowIfCancellationRequested();
         if(StoredView.IsChecked!=true||SceneObjectsView.IsChecked!=true)
         {
             Materials?.Available(false);

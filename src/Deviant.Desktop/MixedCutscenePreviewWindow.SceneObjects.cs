@@ -32,7 +32,7 @@ public sealed partial class MixedCutscenePreviewWindow
         Materials=new(viewportService,models,async ()=>
         {
             if(disposed||lifetime.IsCancellationRequested)return;
-            try{await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);}
+            try{await SeekAsync(ViewRefreshTime);}
             catch(OperationCanceledException){}
             catch(Exception error){Fail(error);}
         });
@@ -63,7 +63,7 @@ public sealed partial class MixedCutscenePreviewWindow
         if(sender==RestPose&&!RestPose.IsEnabled)return;
         if(sender!=RestPose)controller.Pause();
         sceneDiagnostic=null;
-        try{await SeekAsync(displayedTime==plan.End?plan.Start:displayedTime);}
+        try{await SeekAsync(ViewRefreshTime);}
         catch(OperationCanceledException){}
         catch(Exception error){Fail(error);}
     }
