@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -77,11 +79,59 @@ internal static class ProjectTextureStoreChecks
                 Reject<IOException>(() => Store.Apply(path, initial, dds, budget));
             Need(Store.Open(path, budget) == initial && budget.UsedBytes == 0, "Failed save was published.");
 
+            using var originalOverlay = new MemoryStream();
+            Reject<InvalidOperationException>(() => Store.ExportOverlay(path, initial, originalOverlay, budget));
+            Need(originalOverlay.Length == 0, "Original without replacement exported.");
             var edited = Store.Apply(path, initial, dds, budget);
             Need(edited.Texture.Revision == 1 && edited.Texture.ReplacementSha256 == Hash(dds) &&
                 edited.Texture.Mip.DecodedSha256 == Hash(bgra) && Store.Read(path, edited, budget).SequenceEqual(desired),
                 "Reopened edit changed pixels or padding.");
             Restart(path, edited);
+            // The portable overlay carries only a replacement DDS and explicit origin evidence.
+            using var overlay = new MemoryStream();
+            Store.ExportOverlay(path, edited, overlay, budget);
+            overlay.Position = 0;
+            var portable = TextureOverlayPackage.Read(overlay, budget);
+            Need(portable.Receipt.Owner == owner &&
+                portable.Receipt.OriginalEtfSha256 == initial.Texture.Stored.PayloadSha256 &&
+                portable.Receipt.EditedEtfSha256 == edited.Texture.Stored.PayloadSha256 &&
+                portable.Receipt.OriginalMipSha256 == initial.Texture.Mip.DecodedSha256 &&
+                portable.Receipt.EditedMipSha256 == edited.Texture.Mip.DecodedSha256 &&
+                portable.ReplacementDds.Span.SequenceEqual(dds), "Portable texture evidence or replacement changed.");
+            // Recompute the unkeyed envelope checksum to exercise semantic checks,
+            // not merely the transport checksum. Additive metadata must survive.
+            byte[] ModifyManifest(Action<JsonObject> mutate)
+            {
+                var json = JsonNode.Parse(portable.Manifest.Span)!.AsObject();
+                mutate(json);
+                byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(json);
+                byte[] bytes = new byte[44 + manifest.Length + dds.Length];
+                "DTXOVL01"u8.CopyTo(bytes);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8), manifest.Length);
+                SHA256.HashData(manifest).CopyTo(bytes, 12);
+                manifest.CopyTo(bytes, 44);
+                dds.CopyTo(bytes, 44 + manifest.Length);
+                return bytes;
+            }
+            var additive = ModifyManifest(json => json["futureNote"] = "preserve me");
+            var forward = TextureOverlayPackage.Read(new MemoryStream(additive), budget);
+            Need(JsonNode.Parse(forward.Manifest.Span)!["futureNote"]!.GetValue<string>() == "preserve me" &&
+                forward.Receipt == portable.Receipt, "Additive field was lost.");
+            Reject<InvalidDataException>(() => TextureOverlayPackage.Read(
+                new MemoryStream(ModifyManifest(json => json.Remove("Owner"))), budget));
+            Reject<InvalidDataException>(() => TextureOverlayPackage.Read(
+                new MemoryStream(ModifyManifest(json => json["EditedMipSha256"] = new string('0', 64))), budget));
+            Reject<InvalidDataException>(() => TextureOverlayPackage.Read(
+                new MemoryStream(ModifyManifest(json => json["Width"] = 0)), budget));
+            var corruptedOverlay = overlay.ToArray();
+            corruptedOverlay[^1] ^= 1;
+            Reject<InvalidDataException>(() => TextureOverlayPackage.Read(new MemoryStream(corruptedOverlay), budget));
+            using var refusedOverlay = new MemoryStream();
+            Reject<IOException>(() => Store.ExportOverlay(path, initial, refusedOverlay, budget));
+            Reject<IOException>(() => Store.ExportOverlay(path, edited with { JournalSha256 = new string('0', 64) }, refusedOverlay, budget));
+            Reject<OperationCanceledException>(() => Store.ExportOverlay(path, edited, refusedOverlay, budget, new(true)));
+            Need(refusedOverlay.Length == 0 && Store.Open(path, budget) == edited &&
+                budget.UsedBytes == 0, "Portable export changed the project or wrote after refusal.");
             // Export is a read of the exact reviewed checkpoint, not a color-converted display bitmap.
             using var png = new MemoryStream();
             Store.ExportPng(path, edited, png, budget);

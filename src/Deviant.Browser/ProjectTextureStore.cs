@@ -22,7 +22,7 @@ public static class ProjectTextureStore
     private const int HeaderLimit = 64 * 1024;
     private sealed record Header(int Version, string StoreIdentity, ProjectTextureVersion Initial,
         uint ContainerId, TextureFileTextV24Document Metadata);
-    private enum Operation { Inspect, Read, Preview, OriginalPreview, Apply, Undo }
+    private enum Operation { Inspect, Read, Preview, OriginalPreview, ExportOverlay, Apply, Undo }
 
     public static ProjectTextureCheckpoint Create(string directory, Guid project,
         ReadOnlySpan<MaterialSlotReceipt> bindings, NativeTextureSource source, AssetMemoryBudget budget,
@@ -127,6 +127,18 @@ public static class ProjectTextureStore
         PngTextureWriter.Write(destination, surface, cancellationToken: token);
     }
 
+    /// <summary>Export only the validated replacement DDS and detached source receipt.</summary>
+    public static void ExportOverlay(string directory, ProjectTextureCheckpoint expected, Stream destination,
+        AssetMemoryBudget budget, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(budget);
+        if (!destination.CanWrite) throw new ArgumentException("The overlay destination is not writable.", nameof(destination));
+        token.ThrowIfCancellationRequested();
+        Process(directory, expected, budget, Operation.ExportOverlay, [], token, out var bytes);
+        token.ThrowIfCancellationRequested();
+        destination.Write(bytes!);
+    }
     public static ProjectTextureCheckpoint Undo(string directory, ProjectTextureCheckpoint expected,
         AssetMemoryBudget budget, CancellationToken token = default) =>
         Process(directory, expected, budget, Operation.Undo, [], token, out _);
@@ -203,6 +215,20 @@ public static class ProjectTextureStore
         token.ThrowIfCancellationRequested();
         if (operation == Operation.Inspect) return current;
         if (operation == Operation.Read) { pixels = copy.Read(copy.Current, token); return current; }
+        if (operation == Operation.ExportOverlay)
+        {
+            var edited = current.Texture;
+            if (edited.ReplacementSha256 is not { } replacementHash)
+                throw new InvalidOperationException("Save a replacement texture before exporting an overlay.");
+            var active = history.Read(owner, token);
+            var receipt = new TextureOverlayReceipt(1, owner, edited.Revision, initial.CatalogSha256,
+                initial.FileTextSha256, initial.PayloadId, initial.Stored.PayloadSha256 ?? throw new InvalidDataException("Missing original ETF digest."),
+                edited.Stored.PayloadSha256 ?? throw new InvalidDataException("Missing edited ETF digest."),
+                initial.Mip.DecodedSha256, edited.Mip.DecodedSha256, edited.Mip.Width, edited.Mip.Height,
+                edited.IsSrgb, replacementHash, active.Length);
+            pixels = TextureOverlayPackage.Encode(receipt, active, budget, token);
+            return current;
+        }
 
         // Validate the edit in the private copy first. Commit checks the journal head
         // again under its own lock. Never publish on verification failure or cancellation.

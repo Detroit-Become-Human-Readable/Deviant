@@ -102,7 +102,7 @@ internal static class PrivateTexturePanelChecks
                         panel.FolderPath.Text.EndsWith(path, StringComparison.Ordinal), "Initial state or folder.");
                     Render("original", panel.Pick, panel.Saved, panel.FolderPath, panel.Reload, panel.CloseProject, panel.ExportSaved);
                     var original = Pixels(panel.Saved);
-                    Need(panel.ExportSaved.IsEnabled && !panel.ExportOriginal.IsEnabled, "Initial export controls.");
+                    Need(panel.ExportSaved.IsEnabled && !panel.ExportOriginal.IsEnabled && !panel.ExportOverlay.IsEnabled, "Initial export controls.");
                     string exportedPath = Path.Combine(root.FullName, "saved.png");
                     panel.ChooseExport = _ => null;
                     await Click(panel.ExportSaved);
@@ -177,6 +177,20 @@ internal static class PrivateTexturePanelChecks
                             "Saved channels or hidden RGB changed.");
                     Render("saved", panel.Original, panel.Saved, panel.FolderPath, panel.Undo, panel.ExportSaved, panel.ExportOriginal);
                     Need(panel.ExportSaved.IsEnabled && panel.ExportOriginal.IsEnabled, "Saved export controls.");
+                    Need(panel.ExportOverlay.IsEnabled, "Overlay disabled after save.");
+                    Render("overlay", panel.ExportOverlay);
+                    string overlayPath = Path.Combine(root.FullName, "replacement.dtx");
+                    panel.ChooseOverlay = () => Path.Combine(path, "forbidden.dtx");
+                    await Click(panel.ExportOverlay);
+                    Need(!File.Exists(Path.Combine(path, "forbidden.dtx")) && panel.ExportOverlay.IsEnabled,
+                        "Overlay entered project or lost saved view.");
+                    panel.ChooseOverlay = () => overlayPath;
+                    await Click(panel.ExportOverlay);
+                    using (var stream = File.OpenRead(overlayPath))
+                        Need(TextureOverlayPackage.Read(stream, budget).ReplacementDds.Span.SequenceEqual(canonical),
+                            "Overlay file differs from reviewed replacement.");
+                    await Click(panel.ExportOverlay);
+                    Need(File.Exists(overlayPath) && panel.Current?.Texture.Revision == 1, "Overlay overwrote or changed project.");
                     string editedPath = Path.Combine(root.FullName, "edited.png");
                     panel.ChooseExport = _ => editedPath;
                     await Click(panel.ExportSaved);
@@ -214,6 +228,10 @@ internal static class PrivateTexturePanelChecks
                     await Click(panel.ExportSaved);
                     Need(!File.Exists(staleExport) && panel.Current == other && Pixels(panel.Saved).SequenceEqual(draft),
                         "Stale export published or discarded the reviewed view.");
+                    string staleOverlay = Path.Combine(root.FullName, "stale.dtx");
+                    panel.ChooseOverlay = () => staleOverlay;
+                    await Click(panel.ExportOverlay);
+                    Need(!File.Exists(staleOverlay) && panel.Current == other, "Stale overlay published.");
                     Need(!Directory.GetFiles(root.FullName, ".deviant-export-*").Any(), "Stale export leaked staging.");
                     await Click(panel.Reload);
                     Need(panel.Current == externalUndo && Pixels(panel.Saved).SequenceEqual(original),
