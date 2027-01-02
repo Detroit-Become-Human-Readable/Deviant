@@ -38,6 +38,7 @@ internal static class DetachedRigidMeshRenderChecks
             "8f7a9f8a23576aba742bc69fe17b785a7d21fe55c30441e462b3ea0628a56afb"=>("column-two-segment",72,132,false),
             "26d8b038ebdf880a50eba789f9e26439cca37fcf9e3bad9cd954beac8f2c6375"=>("prism-four-package",36,60,false),
             "0002ec2c1bb44872af7928080dff9bea23a346b47b0e34a5cd6ea23ec571691b"=>("column-four-package",72,132,false),
+            "5c5d623fa772a5b56fa1a011cf1d95857e85e0b6336d13c3d326799ac1bd8426" => ("combined-batch",108,192,false),
             _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
         };
         if(snapshot.Records.Count!=2)
@@ -54,12 +55,17 @@ internal static class DetachedRigidMeshRenderChecks
             using(var native=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,1),budget,token))
             {
                 uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,"prism-two-segment" or "column-two-segment"=>227767u,"prism-four-package"=>189577u,"column-four-package"=>194742u,_=>194069u};
-                var member=native.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==nativeId);
+                bool batch=fixture.Item1=="combined-batch";
+                var nativeIds=batch?new[]{189577u,194742u}:new[]{nativeId};
+                var members=nativeIds.Select(id=>native.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==id)).ToArray();
+                var member=members[0];
                 var loader=new NativeModelSession(textures,budget);
                 using var model=await loader.LoadSnapshotAsync(native,new(snapshot.IndexContentId,0),
-                    [new NativeModelSelection(member.Identity,0)],token:token);
-                var mesh=model.Meshes.Values.Single();var geometry=mesh.Geometry.Primitives.Single();
-                if(geometry.Positions.Count!=fixture.Item2||geometry.Indices.Count!=fixture.Item3||model.Materials.Values.Count(m=>m.PreparationComplete)!=1)
+                    members.Select(m=>new NativeModelSelection(m.Identity,0)).ToArray(),token:token);
+                var geometry=model.Meshes.Values.First().Geometry.Primitives.Single();
+                var primitives=model.Meshes.Values.Select(x=>x.Geometry.Primitives.Single()).ToArray();
+                if(primitives.Length!=members.Length||primitives.Sum(x=>x.Positions.Count)!=fixture.Item2||
+                    primitives.Sum(x=>x.Indices.Count)!=fixture.Item3||model.Materials.Values.Count(m=>m.PreparationComplete)!=members.Length)
                     throw new InvalidDataException("Normal browser did not prepare the exact detached authored mesh.");
                 if(fixture.Item4&&!placementCapture)throw new InvalidDataException("Placed fixture requires explicit placement capture.");
                 using var placement=placementCapture?NativeRigidPlacementProjection.CreatePreview(model,
@@ -71,7 +77,7 @@ internal static class DetachedRigidMeshRenderChecks
                 var render=view.Viewport;render.ShowCoordinateSystem=false;render.ShowViewCube=false;
                 view.Measure(new Size(Width,Height));view.Arrange(new Rect(0,0,Width,Height));view.UpdateLayout();render.ApplyTemplate();
                 await view.LoadSnapshotAsync(placement??model,token);
-                var lo=geometry.Positions.Aggregate(Vector3.Min);var hi=geometry.Positions.Aggregate(Vector3.Max);
+                var points=primitives.SelectMany(x=>x.Positions);var lo=points.Aggregate(Vector3.Min);var hi=points.Aggregate(Vector3.Max);
                 var center=(lo+hi)*.5f;float radius=Math.Max((hi-lo).Length(),.01f);float d=radius*1.35f;
                 void Camera(Vector3 offset)
                 {
@@ -87,7 +93,7 @@ internal static class DetachedRigidMeshRenderChecks
                     using var device=host.Device!.QueryInterface<DXGI.Device>();using var adapter=device.Adapter;
                     Console.WriteLine("GPU "+adapter.Description.Description.TrimEnd('\0'));
                     var nodes=render.Items.OfType<InstancingMeshGeometryModel3D>().ToArray();
-                    if(nodes.Length!=1)throw new InvalidDataException("Expected one native draw mesh.");
+                    if(nodes.Length!=members.Length)throw new InvalidDataException("Incorrect number of native draw meshes.");
                     byte[] Capture()
                     {
                         token.ThrowIfCancellationRequested();
@@ -98,7 +104,22 @@ internal static class DetachedRigidMeshRenderChecks
                     }
                     var first=Capture();var repeat=Capture();
                     if(!first.AsSpan().SequenceEqual(repeat))throw new InvalidDataException("First camera render not stable.");
-                    nodes[0].Visibility=Visibility.Collapsed;var empty=Capture();nodes[0].Visibility=Visibility.Visible;
+                    foreach(var node in nodes)node.Visibility=Visibility.Collapsed;
+                    var empty=Capture();
+                    if(batch)
+                    {
+                        var texture=host.RenderBuffer?.ColorBuffer?.Resource as D3D.Texture2D??throw new InvalidDataException("Missing render target.");
+                        for(int i=0;i<nodes.Length;i++)
+                        {
+                            nodes[i].Visibility=Visibility.Visible;
+                            var isolated=Capture();nodes[i].Visibility=Visibility.Collapsed;
+                            int pixels=Changed(isolated,empty,isolated.Length/(Width*Height));
+                            if(pixels<1000)throw new InvalidDataException("A batch mesh rendered blank.");
+                            Save(isolated,texture.Description.Format,Path.Combine(output,$"detached-batch-mesh{i+1}.png"));
+                            Console.WriteLine($"PASS BATCH DRAW {i+1}: {pixels} pixels.");
+                        }
+                    }
+                    foreach(var node in nodes)node.Visibility=Visibility.Visible;
                     if(!Capture().AsSpan().SequenceEqual(first))throw new InvalidDataException("Visible draw was not restored.");
                     if(placementCapture)
                     {

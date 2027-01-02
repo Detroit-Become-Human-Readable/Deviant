@@ -336,3 +336,48 @@ An original-ID detached preview cannot be treated as a disposable
 in-game overlay. No invalid archive registration or removal was
 executed. The read-only verifier now reports 78 instruction anchors,
 four literal suffixes and the earlier full dependency corpus census.
+
+### Multiple mesh edits in one detached project
+
+The new NativeRigidMeshProject portable DMSHPRJ1 envelope stores
+only exact authored child .dmsh files and their checksums. Each child
+retains its original wire bytes (including optional manifest fields).
+The bounded profile permits two to sixteen distinct version-2
+mesh-only recipes for the same exact catalog, container, index and
+dependency fingerprint. Project output is capped at 64 MiB.
+Placed v3 recipes are not silently reduced to mesh-only edits.
+
+CreateVerifiedAsync validates every original receipt independently
+before composing any candidate. The detached archive builder applies
+the sorted distinct edits in memory; each rewrite checks all
+unselected native metadata and raw GPU package bytes. No intermediate
+archive is published. The batch retains catalog and dependency
+identity, so it can be opened in Deviant as a separate local
+structural preview but remains ineligible for retail registration.
+
+On the exact installed original container 111405, two previously
+independent replacements (mesh 189577, authored prism, 36 vertices
+and 20 triangles; mesh 194742, authored column, 72 vertices and 44
+triangles) now coexist in the same detached archive. The complete
+candidate is order-independent and portable-replay-identical. The
+other two GPU packages are byte-identical; all unrelated native
+payloads and headers are unchanged apart from relocated GPU offsets.
+The cold normal model loader loads both meshes and two complete
+materials with zero issues. The two-row index and 16-member native
+dependency inventory resolve on cold read. Candidate container SHA
+ac9d0e50a0238c3ef29c5ebb0c3be7bf8e2fd987b90b664f3cbe1a6ee9a232f1.
+Duplicate mesh, different original container, digest-correct stale
+receipt, truncated/tampered envelope, and cancellation all fail
+without a published candidate. The full material suite and new
+synthetic portable-project validation checks pass. This is a
+combined offline archive and portable project API, not a new
+in-game loader or a desktop project editor yet.
+
+The same cold combined archive was also rendered using the actual
+Deviant native-material GPU viewport on an RTX 4080. Two draw nodes
+gave 55,003 and 45,492 isolated foreground pixels respectively;
+the combined 512px image had 60,236 foreground pixels, 66,630
+changed pixels at the second angle, exact repeat and restored draw,
+zero retained CPU budget. The existing single-mesh and authored
+placement render tests still pass. Both meshes are shown in their
+model-local preview; this establishes rendering, not scene placement.

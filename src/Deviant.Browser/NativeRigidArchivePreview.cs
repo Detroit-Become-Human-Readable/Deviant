@@ -32,6 +32,84 @@ public static class NativeRigidArchivePreview
         NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,CancellationToken token=default)
         => await CreateCoreAsync(snapshot,recipe,budget,null,token).ConfigureAwait(false);
 
+    /// <summary>Compose distinct mesh-only recipes for one exact original catalog and
+    /// container in a single detached archive. The order of supplied recipes is immaterial.
+    /// No source files are changed and registration beside retail remains unsupported.</summary>
+    public static Task<NativeRigidArchiveBundle> CreateBatchAsync(ArchiveSnapshot snapshot,
+        IReadOnlyList<NativeRigidMeshRecipe> recipes,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(recipes);
+        ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
+        var sorted=ValidateBatch(recipes);
+        return CreateCoreAsync(snapshot,sorted[0],budget,null,token,sorted);
+    }
+
+    internal static NativeRigidMeshRecipe[] ValidateBatch(IReadOnlyList<NativeRigidMeshRecipe> recipes)
+    {
+        ArgumentNullException.ThrowIfNull(recipes);
+        if(recipes.Count is <2 or >16||recipes.Any(x=>x==null))
+            throw Bad("Choose between two and sixteen distinct mesh recipes.");
+        var sorted=recipes.OrderBy(x=>x.Receipt.NativeMeshId).ToArray();
+        var r=sorted[0].Receipt;
+        if(sorted.Select(x=>x.Receipt.NativeMeshId).Distinct().Count()!=sorted.Length||
+            sorted.Any(x=>x.Receipt.IndexContentId!=r.IndexContentId||
+                x.Receipt.CatalogOrdinal!=r.CatalogOrdinal||x.Receipt.CatalogId!=r.CatalogId||
+                x.Receipt.ContainerOrdinal!=r.ContainerOrdinal||x.Receipt.ContainerId!=r.ContainerId||
+                x.Receipt.AlternativeSize!=r.AlternativeSize||
+                x.Receipt.CatalogTableSha256!=r.CatalogTableSha256||
+                x.Receipt.DependencySha256!=r.DependencySha256||
+                x.Receipt.OriginalContainerSha256!=r.OriginalContainerSha256))
+            throw Bad("Batch recipes must select different meshes of the same exact original container.");
+        if(sorted.Any(x=>x.Receipt.Version!=2||x.Receipt.Placement!=null))
+            throw Bad("This batch profile supports variable mesh-only recipes; placed recipes remain separate.");
+        return sorted;
+    }
+
+    private static async Task<DetachedRigidContainerCandidate> ReplayBatchAsync(ArchiveSnapshot snapshot,
+        NativeRigidMeshRecipe[] recipes,AssetMemoryBudget budget,CancellationToken token)
+    {
+        var first=recipes[0].Receipt;
+        var owner=new ResourceIdentity(first.IndexContentId,first.ContainerOrdinal);
+        // Verify ALL independent receipts against the original archive before composing
+        // any changes. A stale receipt cannot become valid against another recipe's result.
+        using var scratch=budget.Reserve(checked((recipes.Length+2L)*(2L<<20)),"detached mesh batch");
+        var expected=new Dictionary<uint,DetachedSimpleRigidMeshCandidate>();
+        foreach(var recipe in recipes)
+        {
+            token.ThrowIfCancellationRequested();
+            var verified=await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false);
+            expected.Add(recipe.Receipt.NativeMeshId,verified.Mesh);
+        }
+        using var lease=await NativeContainerLease.OpenAsync(snapshot,owner,budget,token).ConfigureAwait(false);
+        var original=lease.StoredSource.Extent;
+        if(original.PayloadSha256!=first.OriginalContainerSha256)
+            throw Bad("Original batch source changed.");
+        ReadOnlyMemory<byte> current=lease.StoredSource.OriginalBytes;
+        var currentExtent=original;
+        uint alternative=first.AlternativeSize;
+        DetachedRigidContainerCandidate? result=null;
+        foreach(var recipe in recipes)
+        {
+            token.ThrowIfCancellationRequested();
+            var r=recipe.Receipt;
+            using var imported=AuthoredStaticMeshImporter.ReadGlb(recipe.AuthoredGlb,budget.Reserve,token);
+            using var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,
+                budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit,token);
+            result=DetachedRigidContainerWriter.RewriteVariable(current.Span,owner,lease.Revision,
+                currentExtent,alternative,r.NativeMeshId,r.OriginalMetadataSha256,r.OriginalGpuSha256,encoded,token);
+            var wanted=expected[r.NativeMeshId];
+            if(!result.Mesh.MetadataBytes.Span.SequenceEqual(wanted.MetadataBytes.Span)||
+                !result.Mesh.GpuPackageBytes.Span.SequenceEqual(wanted.GpuPackageBytes.Span))
+                throw Bad("Batch selected mesh differs from its independent replay.");
+            current=result.StoredBytes;alternative=(uint)result.AlternativeSize;
+            currentExtent=original with{Length=current.Length,PayloadSha256=result.StoredSha256};
+        }
+        // Every rewrite verifies all unselected metadata and GPU bytes against its
+        // predecessor. Distinct IDs and exact independent preimages prevent overwrite.
+        lease.EnsureUnchanged();
+        token.ThrowIfCancellationRequested();
+        return result??throw Bad("Empty batch.");
+    }
     /// <summary>Local structural archive proof of the combined authored mesh and selected
     /// NODE translation. Original native identities still collide and the archive cannot
     /// register live; this does not change the portable mesh recipe or source game.</summary>
@@ -40,7 +118,7 @@ public static class NativeRigidArchivePreview
         =>CreateCoreAsync(snapshot,recipe,budget,(node,localDelta),token);
 
     private static async Task<NativeRigidArchiveBundle> CreateCoreAsync(ArchiveSnapshot snapshot,
-        NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,(ResourceIdentity Node,Vector3 Delta)? placement,CancellationToken token)
+        NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,(ResourceIdentity Node,Vector3 Delta)? placement,CancellationToken token,NativeRigidMeshRecipe[]? batch=null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(recipe);
         ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
@@ -52,7 +130,7 @@ public static class NativeRigidArchivePreview
             container.Type!=29||container.Id!=r.ContainerId||container.AlternativeSize!=r.AlternativeSize||
             catalog.Flags!=1||container.Flags!=1||catalog.Offset%Alignment!=0||container.Offset%Alignment!=0)
             throw Bad("Only the complete observed one-reference PC v18 catalog profile is qualified.");
-        var rebuilt=await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false);
+        var rebuilt=batch==null?await recipe.ReplayArchiveAsync(snapshot,budget,token).ConfigureAwait(false):await ReplayBatchAsync(snapshot,batch,budget,token).ConfigureAwait(false);
         if((r.Version==1&&rebuilt.AlternativeSize!=r.AlternativeSize)||rebuilt.AlternativeSize is <1 or >1<<20||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
         if(placement is {} move)
         {

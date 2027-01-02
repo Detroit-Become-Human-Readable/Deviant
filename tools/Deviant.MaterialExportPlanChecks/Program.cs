@@ -10,6 +10,7 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--batch-rigid-archive",var batchIndex,var firstRecipe,var secondRecipe,var batchOutput]){await NativeRigidBatchChecks.RunAsync(batchIndex,firstRecipe,secondRecipe,batchOutput);return;}
 if(args is ["--check-placed-recipe",var placedRecipeSource,var unplacedRecipe])
 {
     await PlacedMeshRecipeChecks.RunAsync(placedRecipeSource,unplacedRecipe);return;
@@ -111,6 +112,7 @@ if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
 
 AuthoredMeshImportChecks.Run();
 NativeRigidMeshRecipeChecks.RunFixtures();
+NativeRigidBatchChecks.RunFixtures();
 NativeRigidArchivePreviewChecks.RunNamespaceFixtures();
 NativeReferenceRemapChecks.RunFixtures();
 DetachedNodeTranslationChecks.RunFixtures();
