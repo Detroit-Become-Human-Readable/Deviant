@@ -512,3 +512,35 @@ multiple mesh/material packages (111405) remain refused. The source
 editor panel presents candidates based on the bounded rigid geometry
 shape; full native and dependency proof occurs before a recipe is
 accepted. This is still detached local preview, not live game mod loading.
+
+### Two-segment original GPU sources
+
+The variable receipt path additionally validates the observed canonical
+two-segment nested source package. Its original decoded-size cap is now
+128 KiB, while authored output remains the existing bounded single
+segment (up to 64 KiB). The exact expected original total is derived from
+the original index and vertex counts, not a claimed package length.
+Every original compressed chunk must occur in ordinal order, start at
+the preceding compressed end rounded to 16 bytes, use the compressed
+tag, and independently decode to exactly 64 KiB except the final tail.
+All table/inter-chunk padding must be zero. No suffix or unqualified
+extra bytes are allowed. The rebuilt one-segment header is synthesized
+from canonical fields; the old two-entry table is not copied.
+
+Actual source 234130/227767: 2,920 vertices, 9,006 indices, 76,416 decoded
+bytes, stored GPU 38,549 bytes. The two chunks are 32,584 and 5,925 stored
+bytes, with decoded sizes 65,536 and 10,880 and exactly eight zero bytes
+between chunks. The original control 393539 stays unchanged. The
+authored prism and column candidates cold reopened in ordinary model
+loading with all 13 dependencies, one complete material and no loader
+issues. Native output SHA-256 respectively
+714cf6cea79550c88c4346b96a9920597e1cf360728628f469de7f07db44a65d and
+b3937e16a524fa135138a3db732dd2c23d3974afd0ffbd0b75e88c354d5a81aa.
+Actual RTX 4080 captures had 85,175 and 51,384 foreground pixels and
+92,625 / 56,794 in another orientation. Original single-segment recipes
+retain exact byte receipts; modified header, chunk descriptor, nonzero
+inter-chunk padding and unknown mesh controls are rejected despite
+recomputed digest. Multiple GPU packages in one native container remain
+unsupported. Unchanged auxiliary native objects (including any
+collision/animation data) are not converted by the geometry writer.
+The preview is not evidence of a loadable live game mod.

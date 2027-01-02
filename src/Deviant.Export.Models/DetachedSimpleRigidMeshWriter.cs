@@ -30,7 +30,7 @@ public static class DetachedSimpleRigidMeshWriter
         DetachedAuthoredGpuEncoding authored,CancellationToken token=default)
         =>RewriteCore(source,storedGpu,gpuExtent,revision,expectedMetadataSha256,authored,false,token);
 
-    /// <summary>Opt-in detached variable topology for the validated single-segment rigid source profile.
+    /// <summary>Opt-in detached variable topology for the validated one- or two-segment rigid source profile.
     /// Count fields are patched explicitly; opaque control fields remain unchanged.
     /// A changed topology is not a qualified native runtime asset.</summary>
     public static DetachedSimpleRigidMeshCandidate RewriteVariable(NativeObjectFrame source,ReadOnlySpan<byte> storedGpu,
@@ -49,7 +49,7 @@ public static class DetachedSimpleRigidMeshWriter
             source.RawPayload.Length!=348||source.PayloadExtent.Length!=348||source.WrapperFlag!=1||source.WrapperCount!=1||
             source.RawHeader.Length!=52||source.RawHeader[17]!=0||
             BinaryPrimitives.ReadUInt32LittleEndian(source.RawHeader)!=348||
-            storedGpu.Length<34||storedGpu.Length>(variable?65568:2048)||gpuExtent.Length!=storedGpu.Length||
+            storedGpu.Length<34||storedGpu.Length>(variable?131104:2048)||gpuExtent.Length!=storedGpu.Length||
             gpuExtent.PayloadSha256!=Hash(storedGpu)||expectedMetadataSha256!=Hash(source.RawPayload.Span))
             throw Invalid("Simple rigid source frame or exact digest changed.");
         byte[] originalMetadata=source.RawPayload.ToArray(), originalHeader=source.RawHeader.ToArray();
@@ -76,18 +76,33 @@ public static class DetachedSimpleRigidMeshWriter
             throw Invalid("Source is not the observed single-part rigid split metadata profile.");
         int stockVertexCount=checked((int)buffer.ElementCount),stockIndices=checked((int)stockIndexCount);
         int stockDecodedSize=Align(checked(Align(stockIndices*2)+20*stockVertexCount));
-        if(stockDecodedSize>65536||BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=stockDecodedSize)
-            throw Invalid("Original GPU extent does not match the qualified single-segment stream layout.");
+        if(stockDecodedSize>(variable?131072:65536)||BinaryPrimitives.ReadUInt32LittleEndian(originalHeader.AsSpan(18))!=stockDecodedSize)
+            throw Invalid("Original GPU extent does not match the qualified bounded stream layout.");
+        int stockSegments=(stockDecodedSize+65535)/65536;
         var segs=new SegsContainerReader();
         var parsed=segs.Parse(storedGpu,source.Identity,revision,gpuExtent,
-            limits:new(variable?65568:2048,stockDecodedSize,1),cancellationToken:token).Value??throw Invalid("Invalid stock GPU SEGS.");
-        if(parsed.Version!=1||parsed.SegmentCount!=1||parsed.DeclaredDecodedLength!=stockDecodedSize||
-            parsed.TableEndOffset!=24||parsed.DataStartOffset!=32||parsed.RawSuffix.Length!=0||
-            parsed.Chunks is not [var chunk]||chunk.EncodedOffsetTag!=1||chunk.DecodedLengthWord!=(stockDecodedSize==65536?0:stockDecodedSize)||
-            parsed.DeclaredCompressedSpan!=chunk.CompressedLength||chunk.PhysicalExtent.Offset!=gpuExtent.Offset+32||
-            chunk.PhysicalExtent.Length!=storedGpu.Length-32||storedGpu.Slice(24,8).IndexOfAnyExcept((byte)0)>=0||
-            parsed.DecodedPrefix.Length!=stockDecodedSize)
-            throw Invalid("Source GPU is not the canonical observed single compressed segment.");
+            limits:new(variable?131104:2048,stockDecodedSize,variable?2:1),cancellationToken:token).Value??throw Invalid("Invalid stock GPU SEGS.");
+        int tableEnd=16+8*stockSegments,dataStart=Align(tableEnd);
+        if(parsed.Version!=1||parsed.SegmentCount!=stockSegments||parsed.Chunks.Count!=stockSegments||
+            parsed.DeclaredDecodedLength!=stockDecodedSize||parsed.TableEndOffset!=tableEnd||parsed.DataStartOffset!=dataStart||
+            parsed.RawSuffix.Length!=0||parsed.DecodedPrefix.Length!=stockDecodedSize||
+            parsed.Gaps.Any(g=>g.Bytes.Any(b=>b!=0)))
+            throw Invalid("Source GPU is not the canonical observed compressed segment layout.");
+        int storedEnd=0,decodedEnd=0;
+        for(int i=0;i<stockSegments;i++)
+        {
+            var chunk=parsed.Chunks[i];
+            int relative=Align(storedEnd),decoded=Math.Min(65536,stockDecodedSize-decodedEnd);
+            if(chunk.Ordinal!=i||chunk.RelativeOffset!=relative||chunk.EncodedOffsetTag!=((uint)relative|1u)||
+                chunk.DecodedLength!=decoded||chunk.DecodedLengthWord!=(decoded==65536?0:decoded)||
+                chunk.DecodedExtent.Offset!=decodedEnd||chunk.CompressedLength==0||
+                chunk.PhysicalExtent.Offset!=gpuExtent.Offset+dataStart+relative||
+                chunk.PhysicalExtent.Length!=chunk.CompressedLength)
+                throw Invalid("Stock GPU chunk order, extent or alignment changed.");
+            storedEnd=checked(relative+chunk.CompressedLength);decodedEnd=checked(decodedEnd+decoded);
+        }
+        if(decodedEnd!=stockDecodedSize||parsed.DeclaredCompressedSpan!=storedEnd||storedGpu.Length!=dataStart+storedEnd)
+            throw Invalid("Stock GPU extent contains unqualified bytes.");
         // Independent read of exact source geometry ensures the source actually decodes under its
         // own metadata; no raw source is silently replaced if the observed shape is invalid.
         var decoder=new NativeMeshGeometryDecoder();
@@ -137,7 +152,13 @@ public static class DetachedSimpleRigidMeshWriter
         using(var compressed=new MemoryStream())
         {using(var zip=new ZLibStream(compressed,CompressionLevel.Optimal,true))zip.Write(desired);encoded=compressed.ToArray();}
         if(encoded.Length is <1 or >ushort.MaxValue)throw Invalid("Rebuilt GPU compressed size.");
-        var gpuBytes=new byte[32+encoded.Length];storedGpu[..32].CopyTo(gpuBytes);
+        // The independently validated source may have two table entries. Emit a new canonical
+        // single-segment header rather than keeping obsolete offsets or table contents.
+        var gpuBytes=new byte[32+encoded.Length];
+        "segs"u8.CopyTo(gpuBytes);
+        BinaryPrimitives.WriteUInt16LittleEndian(gpuBytes.AsSpan(4),1);
+        BinaryPrimitives.WriteUInt16LittleEndian(gpuBytes.AsSpan(6),1);
+        BinaryPrimitives.WriteUInt32LittleEndian(gpuBytes.AsSpan(20),1);
         BinaryPrimitives.WriteUInt32LittleEndian(gpuBytes.AsSpan(8),(uint)desired.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(gpuBytes.AsSpan(12),(uint)encoded.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(gpuBytes.AsSpan(16),(ushort)encoded.Length);

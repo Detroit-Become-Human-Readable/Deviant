@@ -35,6 +35,7 @@ internal static class VariableRigidMeshChecks
             {
                 using var gpu=await NativeGpuReader.ReadAsync(full,frame.Identity,token);
                 var doc=gpu.Decoded.Value!;
+                Console.WriteLine($"  SEGS v={doc.Version} tableEnd={doc.TableEndOffset} dataStart={doc.DataStartOffset} span={doc.DeclaredCompressedSpan} suffix={doc.RawSuffix.Length} chunks={string.Join(';',doc.Chunks.Select(c=>$"{c.Ordinal}:{c.CompressedLength}/{c.DecodedLengthWord}/{c.EncodedOffsetTag}/{c.DecodedExtent.Offset}"))} gaps={string.Join(';',doc.Gaps.Select(g=>$"{g.OrdinalBeforeChunk}:{g.Bytes.Length}/{g.Bytes.All(b=>b==0)}"))}");
                 Console.WriteLine($"  MESH {frame.NativeId} metadata={Hash(frame.RawPayload.Span)} GPU={gpu.PhysicalExtent.PayloadSha256} stored={gpu.PhysicalExtent.Length} decoded={doc.DecodedPrefix.Length} segments={doc.SegmentCount} counts={U32(frame.RawPayload.Span,24)}/{U32(frame.RawPayload.Span,33)}/{U32(frame.RawPayload.Span,67)}/{U32(frame.RawPayload.Span,79)} control={U32(frame.RawPayload.Span,103)}");
             }
             var catalog=snapshot.FindRecord(ordinal-1);
@@ -68,7 +69,8 @@ internal static class VariableRigidMeshChecks
         foreach(var (ordinal,nativeId,vertices,indices,control,metaHash,gpuHash) in new (long,uint,uint,uint,uint,string,string)[]
         {
             (28215,194092,220,720,393539,"3409cb1ebede853a5bb0b08e30b8cbc0a1e95211ebe62dbe854d39f5bdf75421","fdd5697d48569c593fd7f49c1863966ce0785a3da9ae333c0790802678011ae3"),
-            (39255,194093,560,2970,393537,"4247bd0d3ced73764c44b3e79cc7a0cf6594012c2163c88c6e3b1fd71718c4e4","a7465c6c21dde582285b24bf51287618300928a32d36a5b99343bd512bd9f330")
+            (39255,194093,560,2970,393537,"4247bd0d3ced73764c44b3e79cc7a0cf6594012c2163c88c6e3b1fd71718c4e4","a7465c6c21dde582285b24bf51287618300928a32d36a5b99343bd512bd9f330"),
+            (234130,227767,2920,9006,393539,"ffdf118428a1fba232e61c97d82dd8698406be7589b42085bec5f6dc4af67fec","139d6d4dd10d2845445cbb7fad92f097080d4556d6d9b92a6edb73ddcb984f8a")
         })
         {
             var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
@@ -88,12 +90,29 @@ internal static class VariableRigidMeshChecks
                 using var imported=AuthoredStaticMeshImporter.ReadGlb(glb,budget.Reserve,token);
                 using var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit,token);
                 int sourceGpuSize=(int)U32(frame.RawHeader,36);
-                var sourceGpu=full.Segments!.Value!.RawSuffix.AsSpan(0,sourceGpuSize);
-                var gpuExtent=full.Segments.Value.RawSuffixExtent! with{Length=sourceGpuSize,PayloadSha256=gpuHash};
+                var gpuExtent=full.Segments!.Value!.RawSuffixExtent! with{Length=sourceGpuSize,PayloadSha256=gpuHash};
                 var badMeta=frame.RawPayload.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(badMeta.AsSpan(103),393538);
                 // Correct digest alone must not authorize an unqualified byte layout.
                 Reject(()=>DetachedSimpleRigidMeshWriter.RewriteVariable(frame with{RawPayload=badMeta},
-                    full.Segments.Value.RawSuffix.AsSpan(0,sourceGpuSize),gpuExtent,full.Revision,Hash(badMeta),encoded,token));
+                    full.Segments!.Value!.RawSuffix.AsSpan(0,sourceGpuSize),gpuExtent,full.Revision,Hash(badMeta),encoded,token));
+                if(ordinal==234130)
+                {
+                    using var sourcePackage=await NativeGpuReader.ReadAsync(full,frame.Identity,token);
+                    var doc=sourcePackage.Decoded.Value!;
+                    Need(doc.SegmentCount==2&&doc.Chunks[0].DecodedLength==65536&&doc.Chunks[1].DecodedLength==10880&&
+                        doc.Gaps is [{Bytes.Length:8}]&&doc.Gaps[0].Bytes.All(b=>b==0),"Pinned multi-segment source changed.");
+                    byte[] corrupt=full.Segments!.Value!.RawSuffix.AsSpan(0,sourceGpuSize).ToArray();
+                    int gapAt=checked((int)(doc.Gaps[0].PhysicalExtent.Offset-sourcePackage.PhysicalExtent.Offset));
+                    // Header and chunk descriptors remain untrusted even if a new digest is provided.
+                    foreach(var (at,value) in new (int,uint)[]{(8,76400),(12,38516),(28,32594)})
+                    {
+                        byte[] changed=corrupt.ToArray();
+                        BinaryPrimitives.WriteUInt32LittleEndian(changed.AsSpan(at),value);
+                        Reject(()=>DetachedSimpleRigidMeshWriter.RewriteVariable(frame,changed,gpuExtent with{PayloadSha256=Hash(changed)},full.Revision,metaHash,encoded,token));
+                    }
+                    corrupt[gapAt]=1;
+                    Reject(()=>DetachedSimpleRigidMeshWriter.RewriteVariable(frame,corrupt,gpuExtent with{PayloadSha256=Hash(corrupt)},full.Revision,metaHash,encoded,token));
+                }
                 var replacement=DetachedRigidContainerWriter.RewriteVariable(stored.OriginalBytes.Span,id,full.Revision,stored.Extent,row.AlternativeSize,nativeId,metaHash,gpuHash,encoded,token);
                 var actual=replacement.Mesh.Geometry.Primitives.Single();var expected=encoded.Reconstructed.Primitives.Single();
                 Need(actual.Positions.SequenceEqual(expected.Positions)&&actual.Indices.SequenceEqual(expected.Indices)&&actual.Normals!.SequenceEqual(expected.Normals!)&&actual.TextureCoordinates![0].SequenceEqual(expected.TextureCoordinates![0])&&U32(replacement.Mesh.MetadataBytes.Span,103)==control,"Authored geometry or control differs.");
@@ -117,7 +136,7 @@ internal static class VariableRigidMeshChecks
             }
             full.EnsureUnchanged();
         }
-        foreach(var (ordinal,nativeId) in new (long,uint)[]{(234130,227767),(111405,194742)})
+        foreach(var (ordinal,nativeId) in new (long,uint)[]{(111405,194742)})
         {
             using var full=await NativeContainerLease.OpenAsync(snapshot,new(snapshot.IndexContentId,ordinal),budget,token);
             using var imported=AuthoredStaticMeshImporter.ReadGlb(File.ReadAllBytes(Path.Combine(directory,"original-prism.glb")),budget.Reserve,token);

@@ -71,7 +71,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         Grid.SetColumn(ResetPlacement,1);placementActions.Children.Add(ApplyPlacement);placementActions.Children.Add(ResetPlacement);stack.Children.Add(placementActions);
         stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
         stack.Children.Add(Status);stack.Children.Add(Details);
-        stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not include original game assets, modify the game or install a mod.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
+        stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not modify the game or install a mod. Original collision, animation and other native objects remain unchanged; in-game compatibility is unverified.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
         Content=new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
         AutomationProperties.SetLiveSetting(Status,AutomationLiveSetting.Polite);
@@ -109,7 +109,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
             part.Skin!=null||part.Topology!=PrimitiveTopology.Triangles||part.Positions.Count is <3 or >3276||part.Indices.Count is <3 or >32760||
             part.Indices.Count%3!=0||part.Normals?.Count!=part.Positions.Count||
             part.TextureCoordinates is not [var uv]||uv.Count!=part.Positions.Count||
-            ((((part.Indices.Count*2+15)&~15)+20*part.Positions.Count+15)&~15)>65536||
+            ((((part.Indices.Count*2+15)&~15)+20*part.Positions.Count+15)&~15)>131072||
             selected.Identity.MemberPath==null||source.FindRecord(owner.Ordinal) is not {Type:3,Validity:ResourceValidity.Valid}||
             source.FindRecord(selected.Identity.Ordinal) is not {Type:29,Validity:ResourceValidity.Valid,StoredSize:>=32 and <=1048576})
             return false;

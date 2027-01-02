@@ -34,6 +34,8 @@ internal static class DetachedRigidMeshRenderChecks
             "a7c23d8b784840dbd80ddccaecd287cb92967a5d18d163206195a96643db6526"=>("column",72,132,true),
             "7854588aa78016e566658f5c0b32d1cb30bcb6391bfe38db2de58717747842d7"=>("prism-broad",36,60,false),
             "e8fbf0c74862e3b76dff74b4ff86601daa8d80310d2db5f415475de3ed6dd97d"=>("column-broad",72,132,false),
+            "9dab6cb6f3048b238ca350de14596a16f5c81b46ddcaf7eae1981181f50a8c76"=>("prism-two-segment",36,60,false),
+            "8f7a9f8a23576aba742bc69fe17b785a7d21fe55c30441e462b3ea0628a56afb"=>("column-two-segment",72,132,false),
             _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
         };
         if(snapshot.Records.Count!=2)
@@ -49,7 +51,7 @@ internal static class DetachedRigidMeshRenderChecks
             await using(var textures=new NativeTextureSession(catalogs))
             using(var native=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,1),budget,token))
             {
-                uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,_=>194069u};
+                uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,"prism-two-segment" or "column-two-segment"=>227767u,_=>194069u};
                 var member=native.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==nativeId);
                 var loader=new NativeModelSession(textures,budget);
                 using var model=await loader.LoadSnapshotAsync(native,new(snapshot.IndexContentId,0),
