@@ -222,3 +222,78 @@ before activation, missing handle, wrong type, native error, global cap
 and unload. It is not in the detached first-stage candidate and has not
 been run in Detroit. Actual live gate remains the stable stock menu and
 successful camera/lifecycle baseline first.
+
+### Exact native DEP reader and one consuming path
+
+The pinned retail executable's version-18 archive startup path
+0x140528D90 opens the dependency stream (call at 0x140528E4B) and
+invokes the dependency parser 0x14052AA30 at 0x140528E6D. The parser
+reads an outer type-group count, then type and group count, and loops
+over that group's IDs. Its entry constructor at 0x14052ADE0 reads the
+reference count, then five 32-bit words per reference at
+0x14052AE6B/AE7C/AE8D/AE9E/AEAF. It copies all 20 bytes into its
+array (16-byte copy at 0x14052AEFA/AEFF plus final word at
+0x14052AF03/AF07). This establishes native grouping and record
+width, not new ID allocation. On the exact installed PC v18 source,
+all 373,748 groups contain just one ID and the three leading owner
+words match the index rows; the existing one-owner-per-row parser is
+qualified for that observed shape only.
+
+The lookup at 0x14052B120 copies 20 bytes per reference into a
+caller-owned array. The archive lookup at 0x14053CD30 first searches
+the selected archive's type/ID, then can search other archives in
+reverse list order. One consumer at 0x140588A70 obtains that list
+(call 0x140588B27) and iterates 20-byte records. Its loop explicitly
+loads only words 0 and 1 (0x140588B80/B83), calls 0x140588120 and
+0x14053FC80 with that pair, and advances by 20 (0x140588BB9).
+No access to words 2 through 4 occurs in that specific loop. This
+does **not** prove the words unused by every other path, nor prove
+asset lookup precedence or a safe allocation/registration ABI.
+
+The local read-only verifier
+tools/Deviant.DetroitSdkProbe/verify_dependency_contract.py checks
+the exact EXE/IDX/DEP source digests and 28 independent decoded
+instruction anchors using local capstone/pefile. It also independently
+walks all 1,002,543 references. There are 117,586 nonempty owner
+lists; 82,069 are strictly ascending by opaque word 2, but not all.
+There are no duplicated typed pairs or word-2 values within an owner
+list. Globally, 741,652 distinct word-2 values map to one
+(type, ID, word 4) tuple each; 741,571 distinct typed keys have
+112 references with a different word-2/word-4 variant than their
+first observed tuple. All word-3 values are zero. This excludes
+simple index ordinal, file offset and list-position interpretations;
+it does not establish what opaque word 2 or 4 means or how to assign
+a new value. Do not invent either. The verifier does not execute
+game code or modify files.
+
+### Actual menu and larger-container reference coverage
+
+The native remap audit now reuses the independently qualified
+ENTCATLG v2, LIGHTABC, IBLLIGHT v13 and SCN_GLBL v17 field readers
+in addition to the previously supported NODE, ENTITY, MESHDATA,
+MESH and FX_EVNT families. It validates every exact field extent
+against its raw preimage; a qualified unbound texture sentinel stays
+unbound. In the actual 39-frame menu section 137178, all six earlier
+opaque local pair matches now have exact typed source fields:
+ENTCATLG catalog 3/3095, projection-light texture 2137/238345,
+three IBL textures and SCN_GLBL camera 2007/338. The audit reports
+70 typed sites, 69 unique local and one external COM_CONT 29/6742
+(not resolved by the local directory). Zero remaining raw local-key
+matches is not a claim that all native fields are understood.
+
+A bounded 20-owner dependency-backed sample independently checked
+14 PHYBATCH v10 records (type 2140, one class, 33 bytes, observed
+initial byte 0) and seven DECALPRO v4 records (type 2219, exact
+ENTITY superclass and 17-byte subclass body). The former has two
+exact pair windows at payload offsets 17 and 25, types 2201 and
+2018; the latter has a pair at the subclass body start, type 2232.
+Their other bytes remain opaque. Wrong class version or target
+type is refused. Actual 234130 and 111405 now each have 23 typed
+unique-local sites and no remaining raw local-pair matches.
+28215 and 39255 each have 13 typed unique-local sites and no raw
+matches. The older 137158 source still has four opaque matches
+in auxiliary shader/action records. Synthetic qualified versus
+wrong-version scene-global and physics records distinguish typed
+sites from opaque matches. All audits retain CanRemap=false:
+no fresh IDs, global runtime objects, stock asset writes or
+in-game creation have been qualified by the research.

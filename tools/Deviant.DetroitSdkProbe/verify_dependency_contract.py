@@ -1,0 +1,180 @@
+"""Read-only exact-build DEP parser/consumer evidence and PC-v18 corpus census.
+Requires local pefile and capstone; never executes game code or modifies files.
+"""
+import argparse
+import collections
+import hashlib
+import pathlib
+import struct
+
+import capstone
+import pefile
+
+EXE_SHA = "ecf52321921387e683904e089082d76b973326fc093af14e524056715519c1cf"
+IDX_SHA = "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"
+DEP_SHA = "c47f0fde7bd550ac88fca73ce67c97500460b788af5add98d18e756892ffee9e"
+MAGIC = b"QUANTICDREAMTABINDEX"
+
+
+def need(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def read_exact(root, name, digest, length):
+    path = root / name
+    need(path.is_file() and path.stat().st_size == length, f"{name}: wrong source extent")
+    data = path.read_bytes()
+    need(hashlib.sha256(data).hexdigest() == digest, f"{name}: unrecognized source")
+    return data
+
+
+def verify_instructions(exe):
+    pe = pefile.PE(data=exe, fast_load=True)
+    base = pe.OPTIONAL_HEADER.ImageBase
+    need(base == 0x140000000, "Wrong image base")
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    # Independently disassemble exact executable bytes at qualified function boundaries.
+    spans = [
+        (0x140528d90, 0x140528ecc),
+        (0x14052aa30, 0x14052ad52),
+        (0x14052ade0, 0x14052af2d),
+        (0x14052b120, 0x14052b1ec),
+        (0x14053cd30, 0x14053ce2c),
+        (0x140588a70, 0x140588c7e),
+    ]
+    instructions = {}
+    for start, end in spans:
+        decoded = list(md.disasm(pe.get_data(start - base, end - start), start))
+        need(decoded and decoded[-1].address + decoded[-1].size == end,
+             f"Unexpected instruction boundary at {start:x}")
+        instructions.update((ins.address, (ins.mnemonic, ins.op_str)) for ins in decoded)
+
+    anchors = {
+        # Version-18 archive startup invokes the DEP reader after the index reader.
+        0x140528e4b: ("call", "0x140528d10"),
+        0x140528e6d: ("call", "0x14052aa30"),
+        # Each outer type group has a count; each ID supplies its own reference list.
+        0x14052ab1b: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052ab2b: ("call", "qword ptr [r8 + 0xe8]"),
+        0x14052ab7f: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052ac70: ("call", "0x14052b030"),
+        0x14052ad13: ("cmp", "r13d, dword ptr [rbp - 0x49]"),
+        # Five separate 32-bit reads, followed by complete 20-byte record storage.
+        0x14052ae6b: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052ae7c: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052ae8d: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052ae9e: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052aeaf: ("call", "qword ptr [rax + 0xe8]"),
+        0x14052aefa: ("movups", "xmm0, xmmword ptr [rsp + 0x28]"),
+        0x14052aeff: ("movups", "xmmword ptr [r8], xmm0"),
+        0x14052af03: ("mov", "eax, dword ptr [rsp + 0x38]"),
+        0x14052af07: ("mov", "dword ptr [r8 + 0x10], eax"),
+        # Dependency list copied in 20-byte records.
+        0x14052b1ae: ("lea", "r8, [rbp*4]"),
+        0x14052b1be: ("add", "r8, rbp"),
+        0x14052b1c1: ("shl", "r8, 2"),
+        0x14052b1c9: ("call", "0x140d60376"),
+        0x14053cd98: ("call", "0x14052b120"),
+        0x14053ce14: ("call", "0x14052b120"),
+        # One actual caller consumes only the typed pair, not words 2/3/4.
+        0x140588b27: ("call", "0x14053cd30"),
+        0x140588b80: ("mov", "r14d, dword ptr [rbx]"),
+        0x140588b83: ("mov", "r15d, dword ptr [rbx + 4]"),
+        0x140588b90: ("call", "0x140588120"),
+        0x140588bb4: ("call", "0x14053fc80"),
+        0x140588bb9: ("add", "rbx, 0x14"),
+    }
+    for address, expected in anchors.items():
+        need(instructions.get(address) == expected,
+             f"Static instruction evidence differs at {address:x}")
+    # Check the entire loop's only direct accesses to the dependency record.
+    loop = [(addr, ins) for addr, ins in instructions.items() if 0x140588b80 <= addr < 0x140588bc3]
+    record_accesses = [ins for _, ins in loop if "[rbx" in ins[1]]
+    need(record_accesses == [
+        ("mov", "r14d, dword ptr [rbx]"),
+        ("mov", "r15d, dword ptr [rbx + 4]"),
+    ], "Dependency consumer reads another record field")
+    print(f"PASS {len(anchors)} static instructions: grouped DEP reader, exact 20-byte storage/copy; one typed-pair-only consumer")
+    print("No claim about other consumers, runtime allocation, or callable loader ABI.")
+
+
+def inspect_table(idx, dep):
+    need(idx[:20] == dep[:20] == MAGIC, "Unexpected header magic")
+    need(struct.unpack_from(">I", idx, 20)[0] == struct.unpack_from(">I", dep, 20)[0] == 18,
+         "Unsupported version")
+    declared = struct.unpack_from(">I", idx, 101)[0]
+    need(declared == struct.unpack_from(">I", dep, 24)[0] == 373748
+         and len(idx) == 105 + 28 * declared, "Owner count/extent mismatch")
+    # Unique matching outer rows are a separate observation, not a nested-ID lookup.
+    top = {}
+    for ordinal, row in enumerate(struct.iter_unpack(">7I", memoryview(idx)[105:])):
+        key = row[0], row[2]
+        top[key] = (ordinal, row[3], row[4], row[5], row[6]) if key not in top else None
+    by_word2 = {}
+    by_key = {}
+    stats = collections.Counter()
+    groups = collections.Counter()
+    at = 28
+    for ordinal, row in enumerate(struct.iter_unpack(">7I", memoryview(idx)[105:])):
+        need(at + 16 <= len(dep), "Truncated group")
+        typ, group_count, ident, count = struct.unpack_from(">4I", dep, at)
+        at += 16
+        need((typ, group_count, ident) == row[:3] and group_count == 1,
+             f"Owner key/group shape mismatch {ordinal}")
+        need(at + count * 20 <= len(dep), "Truncated references")
+        groups[group_count] += 1
+        keys = set()
+        word2s = set()
+        previous = -1
+        ascending = True
+        for ref in struct.iter_unpack(">5I", memoryview(dep)[at:at + 20 * count]):
+            t, i, w2, w3, w4 = ref
+            key = (t, i)
+            need(key not in keys and w2 not in word2s, "Duplicate within an owner")
+            keys.add(key)
+            word2s.add(w2)
+            ascending &= w2 > previous
+            previous = w2
+            match = top.get(key)
+            if match is not None:
+                ordinal_match, stored_offset, stored_size, alternate_size, package = match
+                stats["unique_top_refs"] += 1
+                need(w2 not in (ordinal_match, ordinal_match + 1, stored_offset,
+                                stored_offset // 2048, stored_size, alternate_size, package, i),
+                     "Word2 unexpectedly matches a simple outer-row field")
+            prior = by_key.setdefault(key, (w2, w4))
+            stats["typed_variant_refs"] += prior[0] != w2
+            stats["word4_variant_refs"] += prior[1] != w4
+            need(by_word2.setdefault(w2, (t, i, w4)) == (t, i, w4),
+                 "Word2 is not associated with one typed key/word4 in this exact source")
+            need(w3 == 0 and w4 != 0, "Opaque word distribution changed")
+            stats["refs"] += 1
+        at += count * 20
+        if count:
+            stats["nonempty"] += 1
+            stats["ascending_word2"] += ascending
+    need(at == len(dep), "Unexpected table suffix")
+    need(stats == {"refs": 1002543, "nonempty": 117586,
+                   "ascending_word2": 82069, "typed_variant_refs": 112,
+                   "word4_variant_refs": 112, "unique_top_refs": 547368}, "Corpus counts changed")
+    need(len(by_key) == 741571 and len(by_word2) == 741652 and max(by_word2) == 34266994,
+         "Corpus opaque identity distribution changed")
+    print(f"PASS exact PC-v18 table: {declared} one-member owner groups; {stats['refs']} references; {stats['nonempty']} nonempty owners")
+    print(f"Word2 keys {len(by_word2)}, typed keys {len(by_key)}, 112 variant references; 82069 ascending lists, not all.")
+    print("Word2/word4 meanings and fresh allocation remain unqualified.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game_root", type=pathlib.Path)
+    root = parser.parse_args().game_root
+    exe = read_exact(root, "DetroitBecomeHuman.exe", EXE_SHA, 57986328)
+    idx = read_exact(root, "BigFile_PC.idx", IDX_SHA, 10465049)
+    dep = read_exact(root, "BigFile_PC.dep", DEP_SHA, 26030856)
+    verify_instructions(exe)
+    inspect_table(idx, dep)
+
+
+if __name__ == "__main__":
+    main()

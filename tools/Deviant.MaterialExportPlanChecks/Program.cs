@@ -22,6 +22,7 @@ if(args is ["--detached-node-translation",var translationOnlyIndex])
 {
     await DetachedNodeTranslationChecks.RunAsync(translationOnlyIndex);return;
 }
+if(args is ["--native-physics-pair-audit",var physicsPairIndex]){await NativeReferenceRemapChecks.AuditPhysicsPairsAsync(physicsPairIndex);return;}
 if(args is ["--native-reference-audit",var auditIndex])
 {
     await NativeReferenceRemapChecks.RunAsync(auditIndex);return;

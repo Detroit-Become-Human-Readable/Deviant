@@ -26,8 +26,15 @@ internal static class NativeReferenceRemapChecks
         Word(shaderBytes,12,6);"LOADCONT"u8.CopyTo(shaderBytes.AsSpan(20));Word(shaderBytes,28,2);
         "SHADCUST"u8.CopyTo(shaderBytes.AsSpan(32));Word(shaderBytes,40,91);Word(shaderBytes,79,1);
         Word(shaderBytes,87,2137);Word(shaderBytes,91,17);
+        byte[] environment=new byte[167];Word(environment,0,1);"SCN_GLBL"u8.CopyTo(environment.AsSpan(4));Word(environment,12,17);
+        Word(environment,151,2002);Word(environment,155,2); // exact qualified local target; other slot null
+        byte[] badEnvironment=environment.ToArray();Word(badEnvironment,12,18);
+        byte[] physicsBatch=new byte[33];Word(physicsBatch,0,1);"PHYBATCH"u8.CopyTo(physicsBatch.AsSpan(4));Word(physicsBatch,12,10);
+        Word(physicsBatch,17,2201);Word(physicsBatch,21,40);Word(physicsBatch,25,2018);Word(physicsBatch,29,41);
+        byte[] badPhysics=physicsBatch.ToArray();Word(badPhysics,12,11);
         var payloads=new (uint Type,uint Id,byte[] Bytes)[]{(2002,1,Node()),(2002,2,new byte[16]),(2002,2,new byte[16]),(9999,2,unknown),
-            (2133,10,shaderBytes),(2137,17,new byte[16])};
+            (2133,10,shaderBytes),(2137,17,new byte[16]),(2202,30,environment),(2202,31,badEnvironment),
+            (2140,42,physicsBatch),(2140,43,badPhysics),(2201,40,new byte[16]),(2018,41,new byte[16])};
         var prefix=new byte[24+payloads.Length*8+16];
         "DC_INFO "u8.CopyTo(prefix);Word(prefix,8,3);Word(prefix,12,(uint)(8+payloads.Length*8));
         Word(prefix,20,(uint)payloads.Length);
@@ -48,6 +55,13 @@ internal static class NativeReferenceRemapChecks
             opaque.ReferenceSites.Count==0&&opaque.UntypedLocalPairCandidates.Count==1&&
             audit.Frames[4].ReferenceSites is [{Field:"SHADCUST.Slot0",LocalResolution:ReferenceStatus.Unique,Type:2137,Id:17}]&&
             audit.Frames[4].UntypedLocalPairCandidates.Count==0&&
+            audit.Frames[6].ReferenceSites is [{Field:"SCN_GLBL.Reference0",LocalResolution:ReferenceStatus.Ambiguous,Type:2002,Id:2}]&&
+            audit.Frames[6].UntypedLocalPairCandidates.Count==0&&audit.Frames[7].ReferenceSites.Count==0&&
+            audit.Frames[7].UntypedLocalPairCandidates.Count==1&&
+            audit.Frames[8].ReferenceSites is [{Field:"PHYBATCH.Reference0",LocalResolution:ReferenceStatus.Unique,Type:2201,Id:40},
+                {Field:"PHYBATCH.Reference1",LocalResolution:ReferenceStatus.Unique,Type:2018,Id:41}]&&
+            audit.Frames[8].UntypedLocalPairCandidates.Count==0&&audit.Frames[9].ReferenceSites.Count==0&&
+            audit.Frames[9].UntypedLocalPairCandidates.Count==2&&
             !audit.CanRemap&&audit.AllocationStatus=="Unqualified","Synthetic local identity audit mismatched.");
         try{NativeReferenceRemapAudit.Inspect(doc with{Objects=doc.Objects.Take(3).ToArray()},[physical]);throw new Exception("Omitted directory member accepted.");}
         catch(InvalidDataException){}
@@ -55,13 +69,56 @@ internal static class NativeReferenceRemapChecks
         static void Word(byte[] bytes,int at,uint value)=>BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(at),value);
     }
 
+    internal static async Task AuditPhysicsPairsAsync(string index)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=deadline.Token;
+        var budget=new AssetMemoryBudget(256L<<20);
+        var source=await new ArchiveReader().OpenAsync(index,cancellationToken:token);
+        Need(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Unexpected pinned archive.");
+        var path=Path.ChangeExtension(source.IndexPath,".dep");var stamp=new FileRevisionProvider().Capture(path);
+        Need(stamp.Reliable&&stamp.Length is >0 and <=64L<<20,"Unqualified dependency source.");
+        byte[] dep=await File.ReadAllBytesAsync(path,token);
+        var page=new Deviant.Formats.Scenes.SceneDependencyReader().FindOwners(dep,source,Path.GetFileName(path),new HashSet<uint>{2140,2219},maximumOwners:256,token:token);
+        var ordinals=page.Owners.Where(x=>x.OwnerType==29).Select(x=>x.Owner.Ordinal)
+            .Where(i=>source.RequireRecord(i).StoredSize<=1<<20).Take(18).Concat(new long[]{111405,234130}).Distinct().ToArray();
+        int physicsBatches=0,decals=0;
+        foreach(long ordinal in ordinals)
+        {
+            using var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,ordinal),budget,token);
+            foreach(var f in lease.Directory.Objects.Where(x=>x.NativeType is 2140 or 2219).Take(8))
+            {
+                var raw=f.RawPayload.Span;int at=4;
+                if(f.NativeType==2219&&new Deviant.Formats.Scenes.SceneEntityReader().TryRead(f,out var entity,out _,token)&&entity!=null)
+                    at=entity.NextClassOffset;
+                if(at>raw.Length-12)continue;
+                string tag=System.Text.Encoding.ASCII.GetString(raw.Slice(at,8));
+                uint version=BinaryPrimitives.ReadUInt32LittleEndian(raw[(at+8)..]);
+                var body=raw[(at+12)..];
+                if(f.NativeType==2140)physicsBatches++;else decals++;
+                Need(Deviant.Formats.Scenes.NativeAuxiliaryReferenceReader.TryRead(f,out var fields,token)&&
+                    fields.Count==(f.NativeType==2140?2:1)&&fields.All(x=>x.Extent.Length==8),"Observed auxiliary reference profile differs.");
+                var altered=f.RawPayload.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(altered.AsSpan(at+8),version+1);
+                Need(!Deviant.Formats.Scenes.NativeAuxiliaryReferenceReader.TryRead(f with{RawPayload=altered},out _,token),
+                    "Unsupported auxiliary class version accepted.");
+                var wrongPair=f.RawPayload.ToArray();int pairAt=checked((int)(fields[0].Extent.Offset-f.PayloadExtent.Offset));
+                BinaryPrimitives.WriteUInt32LittleEndian(wrongPair.AsSpan(pairAt),9999);
+                Need(!Deviant.Formats.Scenes.NativeAuxiliaryReferenceReader.TryRead(f with{RawPayload=wrongPair},out _,token),
+                    "Unqualified auxiliary reference type accepted.");
+                Console.WriteLine($"PHYSICS {ordinal}/{f.NativeId} type={f.NativeType} classes={f.ClassCount} tag={tag} ver={version} bodyLen={body.Length} prefix={Convert.ToHexString(body[..Math.Min(41,body.Length)])}");
+            }
+            lease.EnsureUnchanged();
+        }
+        Need(new FileRevisionProvider().Capture(path)==stamp&&budget.UsedBytes==0,"Physics source changed or budget leaked.");
+        Need(physicsBatches==14&&decals==7,"Pinned auxiliary profile scope changed.");
+        Console.WriteLine($"SCOPE {ordinals.Length} bounded owners, {physicsBatches} batch and {decals} decal wrappers; {page.TableRows} DEP groups; reference windows only.");
+    }
     internal static async Task RunAsync(string index)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=deadline.Token;
         var budget=new AssetMemoryBudget(256L<<20);
         var source=await new ArchiveReader().OpenAsync(index,cancellationToken:token);
         Need(source.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","Unexpected pinned archive.");
-        foreach(long ordinal in new long[]{39059,1619,137158})
+        foreach(long ordinal in new long[]{39059,1619,137158,28215,39255,234130,111405,137178})
         {
             using var lease=await NativeContainerLease.OpenAsync(source,new(source.IndexContentId,ordinal),budget,token);
             var directory=lease.Directory;SourceExtent[] physical=[lease.StoredSource.Extent];
@@ -82,6 +139,21 @@ internal static class NativeReferenceRemapChecks
                     string tag=sourceFrame.RawPayload.Length>=16?System.Text.Encoding.ASCII.GetString(sourceFrame.RawPayload.Span.Slice(4,8)):"<short>";
                     Console.WriteLine($"OPAQUE {f.NativeType}/{f.NativeId} {tag} at {candidate.Extent.Offset-sourceFrame.PayloadExtent.Offset}: {candidate.Type}/{candidate.Id}");
                 }
+            if(ordinal==234130)
+                Need(sites.Length==23&&local==23&&raw.Length==0&&sites.Any(x=>x.Field=="DECALPRO.Reference0"&&x.Type==2232&&x.Id==808),
+                    "Pinned decal projector reference differs.");
+            if(ordinal==111405)
+                Need(sites.Length==23&&local==23&&raw.Length==0&&sites.Count(x=>x.Field.StartsWith("PHYBATCH.Reference",StringComparison.Ordinal))==2,
+                    "Pinned physics batch reference differs.");
+            if(ordinal==137178)
+            {
+                Need(sites.Length==70&&local==69&&raw.Length==0&&sites.Count(x=>x.LocalResolution==ReferenceStatus.Missing)==1&&
+                    sites.Any(x=>x.Field=="ENTCATLG.Catalog"&&x.Type==3&&x.Id==3095&&x.LocalResolution==ReferenceStatus.Unique)&&
+                    sites.Any(x=>x.Field=="SCN_GLBL.Reference0"&&x.Type==2007&&x.Id==338&&x.LocalResolution==ReferenceStatus.Unique)&&
+                    sites.Count(x=>x.Field.StartsWith("IBLLIGHT.Texture",StringComparison.Ordinal))==3&&
+                    sites.Any(x=>x.Field=="LIGHTABC.StoredReference"&&x.Id==238345)&&!audit.CanRemap,
+                    "Pinned menu component reference coverage changed.");
+            }
             if(ordinal==39059)
             {
                 Need(local==8&&raw.Length==0&&sites.All(s=>s.LocalResolution==ReferenceStatus.Unique),"Menu source eight known local pairs not accounted for.");

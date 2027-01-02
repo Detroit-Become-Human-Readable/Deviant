@@ -92,6 +92,23 @@ public static class NativeReferenceRemapAudit
                 }
                 else unqualified.Add("NODE unsupported payload");
             }
+            else if(frame.NativeType==SceneEnvironmentReader.NativeType)
+            {
+                if(new SceneEnvironmentReader().TryRead(frame,out var environment,out _,token)&&environment!=null)
+                {
+                    int count=0;
+                    for(int i=0;i<2;i++)
+                    {
+                        int at=151+i*8;
+                        uint type=Read(frame.RawPayload.Span,at),id=Read(frame.RawPayload.Span,at+4);
+                        var reference=type==0&&id==0?null:environment.References[count++];
+                        Field("SCN_GLBL.Reference"+i,new(owner,frame.PayloadExtent.Offset+at,8),reference);
+                    }
+                    if(count!=environment.References.Count)throw Bad("Environment reference slot mismatch.");
+                }
+                else unqualified.Add("SCN_GLBL unsupported payload");
+                unqualified.Add("SCN_GLBL opaque environment fields");
+            }
             else if(frame.NativeType==2130)
             {
                 if(new NativeMeshDataReader().TryRead(frame,out var mesh,out _,token,captureReferenceFields:true)&&mesh!=null)
@@ -162,10 +179,44 @@ public static class NativeReferenceRemapAudit
                     }
                     else unqualified.Add("MESH unsupported subclass");
                 }
+                else if(frame.NativeType==SceneCatalogInstanceReader.NativeType)
+                {
+                    if(new SceneCatalogInstanceReader().TryRead(frame,entity,out var instance,out _,token)&&instance!=null)
+                        Field("ENTCATLG.Catalog",instance.FieldExtents["Catalog"],instance.Catalog);
+                    else unqualified.Add("ENTCATLG unsupported payload");
+                    unqualified.Add("ENTCATLG authored name and catalog context");
+                }
+                else if(SceneLightReader.IsLightType(frame.NativeType))
+                {
+                    try
+                    {
+                        var light=SceneLightReader.Read(frame,revision,token);
+                        if(SceneLightReader.HasConditionalTextureValues(light.Reference.Type,light.Reference.Id))
+                            Add("LIGHTABC.StoredReference",light.Reference.Extent,light.Reference.Type,light.Reference.Id);
+                    }
+                    catch(InvalidDataException){unqualified.Add("LIGHTABC unsupported payload");}
+                    unqualified.Add("LIGHTABC opaque subclass and scalar fields");
+                }
+                else if(frame.NativeType==2211&&entity.ClassCount==4&&entity.NextClassOffset<frame.RawPayload.Length)
+                {
+                    var context=new TextureContextReader().ParseIblLightV13(frame.RawPayload.Span,entity.NextClassOffset,
+                        frame.RawPayload.Length,frame.Identity,revision,frame.PayloadExtent,physical,token).Value;
+                    var ibl=context==null?null:IblLightStoredFieldsProjection.Project(context,token).Value;
+                    if(ibl!=null)
+                    {
+                        TextureField("IBLLIGHT.StoredReference",ibl.StoredReference);
+                        for(int i=0;i<ibl.TextureReferences.Count;i++)
+                            TextureField("IBLLIGHT.Texture"+i,ibl.TextureReferences[i]);
+                    }
+                    else unqualified.Add("IBLLIGHT unsupported payload");
+                    unqualified.Add("IBLLIGHT opaque lighting and context fields");
+                }
                 else unqualified.Add("ENTITY subclass payload");
                 unqualified.Add("ENTITY opaque flags/word");
             }
             else unqualified.Add("No complete typed payload reader");
+            if(NativeAuxiliaryReferenceReader.TryRead(frame,out var auxiliary,token))
+                foreach(var field in auxiliary)Field(field.Field,field.Extent,field.Reference);
             // Scan only for exact typed keys already present in this directory. A raw match
             // at any untyped offset is a candidate, not a reference or a proof of completeness.
             var bytes=frame.RawPayload.Span;
@@ -189,6 +240,16 @@ public static class NativeReferenceRemapAudit
                     extent.Offset-frame.PayloadExtent.Offset>frame.RawPayload.Length-8)
                     throw Bad("Typed reference extent outside native payload.");
                 return checked((int)(extent.Offset-frame.PayloadExtent.Offset));
+            }
+            void TextureField(string name,TextureContextReference reference)
+            {
+                if(reference.IsBound) { Add(name,reference.Extent,reference.Type,reference.Id);return; }
+                // A reader-qualified unbound sentinel need not be 0/0. Preserve it but
+                // do not promote it to a reference or a raw candidate.
+                int at=Offset(reference.Extent);
+                if(!typedOffsets.Add(at)||Read(frame.RawPayload.Span,at)!=reference.Type||
+                    Read(frame.RawPayload.Span,at+4)!=reference.Id)
+                    throw Bad("Unbound texture sentinel differs from its source bytes.");
             }
             void Field(string name,DecodedExtent extent,ResourceReference? reference)
             {
