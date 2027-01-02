@@ -2,6 +2,7 @@
 Requires local pefile and capstone; never executes game code or modifies files.
 """
 import argparse
+import bisect
 import collections
 import hashlib
 import pathlib
@@ -276,6 +277,55 @@ def verify_resource_lookup(exe):
     print(f"PASS {len(anchors)} native typed lookup anchors: loaded object before archive fallback; exact positive signed ID; reverse archive selection.")
     print("No claim that duplicate IDs are safe or that all callers share one override policy.")
 
+def verify_direct_dependency_callers(exe):
+    """Bounded exact executable references to the known DEP parse/copy chain.
+    Absence of these reference encodings does not prove absence of indirect calls."""
+    pe = pefile.PE(data=exe, fast_load=True)
+    base = pe.OPTIONAL_HEADER.ImageBase
+    pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXCEPTION"]])
+    ranges = sorted((base+x.struct.BeginAddress,base+x.struct.EndAddress)
+                    for x in pe.DIRECTORY_ENTRY_EXCEPTION)
+    starts=[lo for lo,_ in ranges]
+    targets={0x14052aa30,0x14052ade0,0x14052b030,0x14052b120,0x14053cd30}
+    expected={(0x140528e6d,0x14052aa30),(0x14052ac70,0x14052b030),
+              (0x14052b08a,0x14052ade0),(0x14053cd98,0x14052b120),
+              (0x14053ce14,0x14052b120),(0x140588b27,0x14053cd30)}
+    found=set()
+    md=capstone.Cs(capstone.CS_ARCH_X86,capstone.CS_MODE_64)
+    for section in pe.sections:
+        data=section.get_data(); at_base=base+section.VirtualAddress
+        for target in targets:
+            # Direct full absolute pointer encoding does not occur in disk sections.
+            need(struct.pack("<Q",target) not in data, f"Absolute DEP routine pointer {target:x}")
+        if not section.Characteristics & 0x20000000:
+            continue
+        for opcode in (bytes((0xe8,)),bytes((0xe9,)),bytes((0x8d,)),bytes((0x8b,))):
+            pos=0
+            while True:
+                pos=data.find(opcode,pos)
+                if pos<0:
+                    break
+                addr=at_base+pos
+                target=None
+                if opcode in (bytes((0xe8,)),bytes((0xe9,))) and pos+5<=len(data):
+                    target=addr+5+struct.unpack_from("<i",data,pos+1)[0]
+                elif pos+6<=len(data) and data[pos+1]&0xc7==5:
+                    target=addr+6+struct.unpack_from("<i",data,pos+2)[0]
+                if target in targets:
+                    # All matching E8 encodings must be decoded calls, within
+                    # an exact unwind span. Unexpected reference bytes fail closed.
+                    need(opcode==bytes((0xe8,)), f"Other DEP reference encoding at {addr:x}")
+                    index=bisect.bisect_right(starts,addr)-1
+                    lo,hi=ranges[index]
+                    need(lo<=addr<hi and any(i.address==addr and i.mnemonic=="call" and
+                        i.op_str==hex(target) for i in md.disasm(pe.get_data(lo-base,hi-lo),lo)),
+                        f"Unqualified DEP call reference at {addr:x}")
+                    found.add((addr,target))
+                pos+=1
+    need(found==expected,"Direct DEP routine caller set changed")
+    print("PASS six decoded direct CALLs to five DEP chain routines across executable sections; no matching E9, common RIP LEA/MOV or full absolute pointer encodings.")
+    print("This supports the observed typed-pair-only consumer but does not prove absence of indirect/computed references.")
+
 def inspect_table(idx, dep):
     need(idx[:20] == dep[:20] == MAGIC, "Unexpected header magic")
     need(struct.unpack_from(">I", idx, 20)[0] == struct.unpack_from(">I", dep, 20)[0] == 18,
@@ -292,6 +342,7 @@ def inspect_table(idx, dep):
         max_typed_id = max(max_typed_id, row[2])
         top[key] = (ordinal, row[3], row[4], row[5], row[6]) if key not in top else None
     by_word2 = {}
+    word2_frequency = collections.Counter()
     by_key = {}
     stats = collections.Counter()
     groups = collections.Counter()
@@ -325,6 +376,7 @@ def inspect_table(idx, dep):
                 need(w2 not in (ordinal_match, ordinal_match + 1, stored_offset,
                                 stored_offset // 2048, stored_size, alternate_size, package, i),
                      "Word2 unexpectedly matches a simple outer-row field")
+            word2_frequency[w2] += 1
             prior = by_key.setdefault(key, (w2, w4))
             stats["typed_variant_refs"] += prior[0] != w2
             stats["word4_variant_refs"] += prior[1] != w4
@@ -346,6 +398,12 @@ def inspect_table(idx, dep):
          "Corpus opaque identity distribution changed")
     print(f"PASS exact PC-v18 table: {declared} one-member owner groups; {stats['refs']} references; {stats['nonempty']} nonempty owners")
     print(f"Word2 keys {len(by_word2)}, typed keys {len(by_key)}, 112 variant references; 82069 ascending lists, not all.")
+    distribution=collections.Counter()
+    for word2,count in word2_frequency.items():
+        word4=by_word2[word2][2]
+        distribution["equal" if count==word4 else "fewer" if count<word4 else "more"]+=1
+    need(distribution=={"equal":235616,"fewer":459581,"more":46455},"Opaque Word4 frequency pattern changed")
+    print("Word4 is not simply the number of reference occurrences: 235616 equal, 459581 lower frequency, 46455 higher frequency.")
     print("Word2/word4 meanings and fresh allocation remain unqualified.")
 
 
@@ -359,6 +417,7 @@ def main():
     verify_instructions(exe)
     verify_archive_lifecycle(exe)
     verify_resource_lookup(exe)
+    verify_direct_dependency_callers(exe)
     inspect_table(idx, dep)
 
 

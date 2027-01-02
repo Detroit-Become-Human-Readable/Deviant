@@ -537,3 +537,36 @@ preservation, including correct coordinate mode. Pure mesh
 project UI and previous exact GPU hashes still pass. Full
 default material/export suite passes, no build warnings.
 Neither preview is a live in-game scene or installed mod.
+
+### Bulk native identity coverage and DEP consumer census
+
+The exact executable verifier now finds all matching direct E8
+encodings to the known five DEP reader/copy/consumer functions
+across executable sections. All six calls decode at exact unwind
+boundaries: parser startup, entry insertion, record construction,
+two dependency-list copy calls and one consuming lookup. No
+matching E9, common RIP-relative LEA/MOV or 64-bit absolute
+pointer encodings occur in the pinned binary. This strengthens
+the observed typed-pair-only consumer finding; absence of these
+encodings does not establish that no other code accesses the
+dependency storage or uses computed/indirect references.
+
+Word4 is not just the occurrence count of Word2 in the full
+retail dependency table: of 741,652 Word2 values, 235,616 match
+their observed count, 459,581 occur fewer times, and 46,455 occur
+more times. These opaque words remain unqualified for allocation.
+
+The native identity coverage checker bulk-opened every eligible
+type-29 metadata container at or below 16 MiB and an additional
+larger-only bounded cohort. The first cohort covered all 3,057
+eligible rows (355,108 native entries); the second attempted
+180 rows, parsed 168 (105,509 entries), and correctly reported
+12 NativeMetadataLimit refusals. Across all 3,225 successfully
+read containers, every native type/ID multiset exactly matched
+its independent DEP inventory, zero extra directory/DEP pairs
+or duplicates. Together this accounts for 98.77 percent of
+the 3,265 indexed type-29 rows and 460,617 matched native
+entries. The 12 refusals plus 28 rows outside the normal
+128 MiB stored/256 MiB decoded bounds remain unqualified.
+This is strong native namespace coverage, not a fresh
+global ID allocation or runtime ownership certificate.
