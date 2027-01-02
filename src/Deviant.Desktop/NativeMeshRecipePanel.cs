@@ -7,6 +7,7 @@ using Microsoft.Win32;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Core;
+using Deviant.Export.Models;
 
 namespace Deviant.Desktop;
 
@@ -14,7 +15,7 @@ namespace Deviant.Desktop;
 /// It never modifies a source mesh, game archive, or its source viewport.</summary>
 internal sealed class NativeMeshRecipePanel:UserControl
 {
-    internal readonly Button Choose=new(){Content="Choose GLB…",Margin=new Thickness(0,4,0,4)};
+    internal readonly Button Choose=new(){Content="Choose GLB or FBX…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Preview=new(){Content="Preview validated mesh",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Save=new(){Content="Save mesh recipe…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Cancel=new(){Content="Cancel",Margin=new Thickness(0,4,0,4)};
@@ -22,6 +23,8 @@ internal sealed class NativeMeshRecipePanel:UserControl
     internal readonly TextBlock Details=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,0)};
     internal Func<string?> ChooseInput{get;set;}
     internal Func<string?> ChooseOutput{get;set;}
+    internal Func<string?> ChooseBlender{get;set;}
+    private string? blenderExecutable;
     internal Func<ArchiveSnapshot,ResourceIdentity,ResourceIdentity,ReadOnlyMemory<byte>,AssetMemoryBudget,CancellationToken,Task<byte[]>> Build{get;set;}
         =NativeRigidMeshRecipe.CreateForSelectionAsync;
     internal Func<RenderAssetSnapshot,CancellationToken,Task> PresentPreview{get;set;}
@@ -45,7 +48,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
         var stack=new StackPanel{Margin=new Thickness(10)};
         stack.Children.Add(new TextBlock{Text="Static mesh replacement",FontWeight=FontWeights.SemiBold,
             FontSize=16,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,5)});
-        stack.Children.Add(new TextBlock{Text="Import an authored GLB, including FBX converted to GLB. Currently supports compatible single-part rigid 24-vertex meshes.",TextWrapping=TextWrapping.Wrap});
+        stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Currently supports compatible single-part rigid 24-vertex meshes.",TextWrapping=TextWrapping.Wrap});
         stack.Children.Add(Choose);stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
         stack.Children.Add(Status);stack.Children.Add(Details);
         stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not include original game assets, modify the game or install a mod.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
@@ -54,10 +57,15 @@ internal sealed class NativeMeshRecipePanel:UserControl
         AutomationProperties.SetLiveSetting(Status,AutomationLiveSetting.Polite);
         ChooseInput=()=>
         {
-            var dialog=new OpenFileDialog{Title="Choose authored static GLB",Filter="GLB mesh|*.glb",CheckFileExists=true};
+            var dialog=new OpenFileDialog{Title="Choose authored static mesh",Filter="Static mesh|*.glb;*.fbx|GLB mesh|*.glb|FBX mesh|*.fbx",CheckFileExists=true};
             return dialog.ShowDialog(Window.GetWindow(this))==true?dialog.FileName:null;
         };
-        ChooseOutput=()=>
+        ChooseBlender=()=>
+        {
+            var dialog=new OpenFileDialog{Title="Choose your trusted local Blender executable",
+                Filter="Blender executable|blender.exe",CheckFileExists=true};
+            return dialog.ShowDialog(Window.GetWindow(this))==true?dialog.FileName:null;
+        };        ChooseOutput=()=>
         {
             var dialog=new SaveFileDialog{Title="Save detached mesh recipe",Filter="Deviant mesh recipe|*.dmsh",DefaultExt=".dmsh",
                 AddExtension=true,FileName="replacement.dmsh",CheckPathExists=true,OverwritePrompt=false};
@@ -81,7 +89,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
             source.FindRecord(selected.Identity.Ordinal) is not {Type:29,Validity:ResourceValidity.Valid,StoredSize:>=32 and <=1048576})
             return false;
         sourceModelLease=model.AcquireLease();sourceModel=model;archive=source;catalog=owner;mesh=selected.Identity;budget=model.MemoryBudget;
-        Status.Text="Select a GLB file. The complete native resource will be independently checked before export.";
+        Status.Text="Select a GLB or FBX file. The complete native resource will be independently checked before export.";
         Details.Text="Selected source: one rigid mesh, 24 vertices, 12 triangles.";
         Refresh();return true;
     }
@@ -89,17 +97,28 @@ internal sealed class NativeMeshRecipePanel:UserControl
     internal async Task PrepareAsync(string path)
     {
         if(busy||archive is not {} src||catalog is not {} owner||mesh is not {} member||budget is not {} memory)return;
+        bool fbx=Path.GetExtension(path).Equals(".fbx",StringComparison.OrdinalIgnoreCase);
+        if(!fbx&&!Path.GetExtension(path).Equals(".glb",StringComparison.OrdinalIgnoreCase))
+        {Status.Text="Choose a GLB or FBX static mesh file.";return;}
+        if(fbx&&(blenderExecutable==null||!File.Exists(blenderExecutable)))
+        {
+            blenderExecutable=ChooseBlender();
+            if(blenderExecutable==null){Status.Text="FBX import cancelled. Choose a local Blender executable to continue.";return;}
+        }
+        string? converter=blenderExecutable;
         var current=++generation;using var operation=new CancellationTokenSource();pending=operation;busy=true;
-        Status.Text="Validating authored GLB and original native resource…";Refresh();
+        Status.Text=fbx?"Converting FBX with local Blender and validating native resource…":"Validating authored GLB and original native resource…";Refresh();
         try
         {
             byte[] result=await Task.Run(async()=>
             {
                 var length=new FileInfo(path).Length;
-                if(length is <28 or >16L<<20)throw new InvalidDataException("GLB file exceeds the supported size.");
+                if(length is <28 or >16L<<20)throw new InvalidDataException("Authored mesh file exceeds the supported size.");
                 using var input=memory.Reserve(length,"mesh recipe file import");
                 byte[] file=await File.ReadAllBytesAsync(path,operation.Token).ConfigureAwait(false);
-                if(file.LongLength!=length)throw new InvalidDataException("GLB changed while reading.");
+                if(file.LongLength!=length)throw new InvalidDataException("Authored mesh changed while reading.");
+                if(fbx)file=await AuthoredFbxConverter.ConvertAsync(converter!,file,memory.Reserve,operation.Token).ConfigureAwait(false);
+                using var converted=fbx?memory.Reserve(file.LongLength,"converted authored GLB"):null;
                 return await Build(src,owner,member,file,memory,operation.Token).ConfigureAwait(false);
             },operation.Token);
             operation.Token.ThrowIfCancellationRequested();

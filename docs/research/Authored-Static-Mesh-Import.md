@@ -324,3 +324,25 @@ picker cancellation, invalid import preservation, existing-file and game
 folder refusal, and unloading. The broader navigation regression passed.
 This narrow first editor workflow does not yet accept arbitrary topology,
 new native identity allocation, direct FBX decoding or live insertion.
+
+### Direct FBX authoring adapter
+
+The Mesh tab now accepts FBX as well as GLB. FBX uses an explicitly chosen,
+trusted locally installed Blender executable, not an embedded executable,
+network service or direct proprietary-format guess. Conversion runs in a
+separate bounded background process with factory startup, automatic scripts
+disabled, image search disabled, a private temporary directory and isolated
+configuration. It exports selected static mesh/parent-empty geometry into
+sealed GLB, without authored material/image export; the native recipe
+retains the exact stock material. The same independent GLB and native
+resource checks apply. No existing game or Blender session is disturbed.
+
+Actual Blender 5.3.1 conversion of both original-authored FBX fixtures
+reproduced their original GLBs byte-for-byte: 11,836 -> 1,756 bytes for
+24-vertex/12-triangle cube, 12,668 -> 1,620 bytes for the 18-vertex/8-triangle
+asymmetric parented wedge. Source FBX digests remained unchanged. Malformed
+FBX and cancellation failed safely. Both dark/light UI paths directly chose
+the original FBX, then saved the exact same 2,594-byte menu-cube recipe as
+GLB import. The wedge remains outside the currently qualified native
+replacement shape, not silently coerced into a cube. Direct FBX does not
+imply arbitrary-topology native serialization or runtime registration.

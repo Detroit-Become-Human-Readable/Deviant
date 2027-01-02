@@ -13,7 +13,7 @@ using Deviant.Desktop;
 
 internal static class NativeMeshRecipePanelChecks
 {
-    internal static void Run(string indexPath,string authoredPath,string output)
+    internal static void Run(string indexPath,string authoredPath,string output,string? blenderExe=null)
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
@@ -21,14 +21,14 @@ internal static class NativeMeshRecipePanelChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
-            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output);
+            var pump=new DispatcherFrame();var work=ExerciseAsync(app,indexPath,authoredPath,output,blenderExe);
             _=work.ContinueWith(_=>dispatcher.BeginInvoke(new Action(()=>pump.Continue=false)),TaskScheduler.Default);
             Dispatcher.PushFrame(pump);work.GetAwaiter().GetResult();
             Need(app.Windows.Count==0,"Unexpected visible UI.");
         }
         finally{SynchronizationContext.SetSynchronizationContext(previous);ThemePalette.Dispose();}
     }
-    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output)
+    private static async Task ExerciseAsync(Application app,string indexPath,string authoredPath,string output,string? blenderExe)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));var token=deadline.Token;
         var budget=new AssetMemoryBudget(768L<<20);
@@ -62,6 +62,14 @@ internal static class NativeMeshRecipePanelChecks
                 }
                 panel.ChooseInput=()=>null;await Click(panel.Choose);Need(!panel.HasRecipe,"Picker cancel prepared a recipe.");
                 panel.ChooseInput=()=>authoredPath;await Click(panel.Choose);
+                if(blenderExe!=null)
+                {
+                    panel.ChooseBlender=()=>blenderExe;
+                    var fbxPath=Path.ChangeExtension(authoredPath,".fbx");
+                    panel.ChooseInput=()=>fbxPath;await Click(panel.Choose);
+                    Need(panel.HasRecipe&&panel.Save.IsEnabled&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Direct FBX import failed: "+panel.Status.Text);
+                    Console.WriteLine("PASS direct FBX import through selected local Blender.");
+                }
                 Need(panel.HasRecipe&&panel.Save.IsEnabled&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual source/import failed: "+panel.Status.Text);
                 bool shown=false;
                 panel.PresentPreview=(preview,ct)=>
