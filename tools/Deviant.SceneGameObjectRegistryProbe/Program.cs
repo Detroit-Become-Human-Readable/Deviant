@@ -9,7 +9,9 @@ using Deviant.Formats.Narrative;
 using Deviant.Formats.Scenes;
 
 if(args.Length>=3&&args[0]=="--find-declarations"){await MenuDeclarationSearch.RunAsync(args[1],args[2..]);return;}if(args.Length==2&&args[1]=="--cross-group"){await CrossGroupActualChecks.RunAsync(args[0]);return;}
+if(args.Length==3&&args[0]=="--script-templates"){await SceneScriptTemplateChecks.RunActualAsync(args[1],long.Parse(args[2],System.Globalization.CultureInfo.InvariantCulture));return;}
 int passed=0;
+SceneScriptTemplateChecks.RunFixtures();
 void Check(bool test,string name){if(!test)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
 byte[] Number(uint hash,ulong value,int width=8)

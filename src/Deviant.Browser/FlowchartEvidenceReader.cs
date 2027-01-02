@@ -143,6 +143,7 @@ public static class FlowchartEvidenceReader
         DecodedExtent OwnerExtent, DecodedExtent TypeExtent, DecodedExtent IdExtent, uint Type, uint Id,
         ulong? ChunkKey, DecodedExtent? ChunkKeyExtent, FlowchartUpdateReference? Update = null)
     {
+        public uint? ScriptRole { get; init; }
         public FlowchartTypedLink Bind(ResourceRecord row) =>
             row.Type == Type && row.Id == Id
                 ? new(Group, Owner, OwnerExtent, TypeExtent, IdExtent, new(Group.IndexContentId, row.Ordinal))
@@ -346,7 +347,7 @@ public static class FlowchartEvidenceReader
     internal static void ReadLinks(Input input, SourceRevision revision, bool includeScripts,
         Dictionary<FlowchartVariableOwner, Input> owners,
         List<GroupReference> links, CancellationToken token, Action<string>? reportEmptySlot = null,
-        FlowchartVariableOwner? requiredUpdate = null)
+        FlowchartVariableOwner? requiredUpdate = null, bool scriptOnly = false)
     {
         const uint objects = 0x590BAE3, guid = 0x4EBF4, context = 0xA65ACB4, components = 0x76023F3,
             attributes = 0x8FD4173, properties = 0x6CCD6A3, marker = 0x4F8E898,
@@ -385,6 +386,7 @@ public static class FlowchartEvidenceReader
                 switch (Number(Field(component, marker)))
                 {
                     case 0x03C9B9F4: // GC_GUI_2D menu
+                        if (scriptOnly) break;
                         foreach (var attr in Members(Field(component, attributes)))
                             if (Number(Field(attr, marker)) == 0x0CEE8A15 && Number(Field(attr, typeHash)) == 0x106C5)
                                 Link(attr, 18002);
@@ -428,14 +430,14 @@ public static class FlowchartEvidenceReader
                             var chunk = Field(chunkField, 0x005C83B5);
                             if (chunk.Kind != Kind.SignedInteger || chunk.RawValueBytes.Length != 8 ||
                                 chunk.NumericBits is not > 0) throw Invalid("Invalid script chunk key");
-                            Link(resource, 63, chunk.NumericBits.Value, chunk.ValueExtent, update);
+                            Link(resource, 63, chunk.NumericBits.Value, chunk.ValueExtent, update, role);
                         }
                         break;
                 }
             }
 
             void Link(Node attr, uint expected, ulong? chunkKey = null, DecodedExtent? chunkKeyExtent = null,
-                FlowchartUpdateReference? update = null)
+                FlowchartUpdateReference? update = null, uint? role = null)
             {
                 var t = Field(attr, type);
                 var i = Field(attr, id);
@@ -443,7 +445,7 @@ public static class FlowchartEvidenceReader
                 uint nativeId = Number(i);
                 if (links.Count >= 4096) throw Invalid("Reference limit");
                 links.Add(new(source.Identity, owner, key.ValueExtent!, t.ValueExtent!, i.ValueExtent!,
-                    expected, nativeId, chunkKey, chunkKeyExtent, update));
+                    expected, nativeId, chunkKey, chunkKeyExtent, update){ScriptRole=role});
             }
         }
 

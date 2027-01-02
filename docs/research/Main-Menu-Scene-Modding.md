@@ -158,3 +158,67 @@ can be decoded.
 
 No runtime call, object creation, game modification or native model load was
 performed by this investigation.
+
+### Exact authored template pair discovery (generalized)
+
+The existing complete QD property reader and typed GC_SCRIPT_CONTEXT
+role/reference parser now feed SceneScriptTemplateReader. This reads exact
+group and script-collection sources from a pinned archive, and follows the
+stored role 0x0150D6D2 or 0x0BBC95D2, resource type 63 and native ID plus
+64-bit chunk key. Each qualified pair matches the full authored owner GUID
+and context in both chunk source tags. The creation-side Lua prototype
+must contain the observed generated factory prefix with the native object
+and context passed in the correct order; the retirement-side chunk must
+independently clear the same UUID. Duplicate, missing, foreign, unmatched
+and unsupported role evidence is never promoted to a pair. The retirement
+chunk's Lua table cleanup is **not** native DestroyObject.
+
+Actual main-menu group 300 (native ID 5112), collection resource 368582
+(type 63, native ID 232) yielded 34 paired script templates with no
+diagnostics and ten unassigned script slots. Main root and Chloe:
+
+| Authored owner | Factory key | Retirement key | Script template UUID |
+|---|---|---|---|
+| MENU 43B016967F223E11 | 7BD9AB93C6B02840 | D7EBAE7E7F6CD70A | b063fad2-b33d-40c4-8d91-ac04c5a6f0c1 |
+| Chloe 46891D9DF42F14A7 | F36A822A4D623992 | D7CAF6E1EA6E57F2 | 9996405b-7dba-406c-afb5-74db28236178 |
+
+Native GC_SCRIPT_CONTEXT component full GUIDs are 8220730027270691848
+(MENU) and 17161245766522732088 (Chloe). The factory and retirement
+chunks are exact authored references, not fuzzy label matches. Other
+chapters contain other Chloe-named script tags, and are not substituted.
+The stored owner context is empty; this is not a current runtime object
+context or an assertion that either is active.
+
+The same implementation was verified on six positive groups and one
+negative group: MENU (34), Game (1), The Painter/Carl House (11),
+Fun Fair Gameplay (1), Fun Fair chapter (10), Fun Fair intro (14), and
+Fun Fair Cyclo declaration group 516 (zero paired, two unassigned).
+Across these seven groups **71 pairs**, no parse diagnostics, no
+associations invented for unassigned slots, all observed leases drain.
+Command: Deviant.SceneGameObjectRegistryProbe --script-templates
+<local BigFile_PC.idx> <groupOrdinal>. The synthetic matcher covers foreign
+owner, malformed argument, duplicate factory, non-nil retirement,
+harmless extra instructions and cancellation; the existing 116 registry
+checks and 434 flowchart evidence checks also pass.
+
+This enables a real authored script-instance catalog suitable for a future
+read-only menu baseline and generalized object inspector. The handoff from
+a native creation result to a newly owned live instance is still unproven.
+
+The pinned stored script collections also supply the read-only native
+holder call contract: 2 exact IsObjectRegistered strings (2 collections),
+15 IsObjectActivated (6); the MENU holder name appears 157 times (13),
+Chloe holder four times (only collection 368582). The script at collection
+329361, chunk 0x25, nested prototype (0,45), calls the service with a
+known holder and consumes the returned registration status; collection
+81503 chunk 0x218E, nested (0,30), confirms activation in the same
+receiver/argument shape. The actual MENU chunk at offset 0x25 contains
+the Chloe holder with the exact authored GUID and uses GetCI; this
+diagnostic does not copy the subsequent shipped mutating call.
+
+A separate optional menu_objects.lua diagnostic has passed actual Lua
+5.1 host tests for both holders, stable generation/rate, registration
+before activation, missing handle, wrong type, native error, global cap
+and unload. It is not in the detached first-stage candidate and has not
+been run in Detroit. Actual live gate remains the stable stock menu and
+successful camera/lifecycle baseline first.
