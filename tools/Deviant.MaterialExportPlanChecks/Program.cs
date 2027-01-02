@@ -73,6 +73,7 @@ if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
 
 AuthoredMeshImportChecks.Run();
 NativeRigidMeshRecipeChecks.RunFixtures();
+NativeRigidArchivePreviewChecks.RunNamespaceFixtures();
 
 static void Require(bool ok, string message)
 {

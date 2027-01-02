@@ -8,7 +8,34 @@ using Deviant.Formats.Scenes;
 
 internal static class NativeRigidArchivePreviewChecks
 {
-    internal static async Task CreateFileFixtureAsync(string sourceIndex,string recipePath,string outputDirectory)
+    internal static void RunNamespaceFixtures()
+    {
+        var rows=new ResourceRecord[]{
+            new(0,3,1,7,0,0,20,0,"fixture.dat"),
+            new(1,29,1,11,0,32,20,0,"fixture.dat")};
+        var snapshot=new ArchiveSnapshot("fixture.idx",new string('a',64),18,0,new byte[73],2,rows,[],
+            new(false,"",0,0,0,false),new string('b',64),[]);
+        byte[] dep=new byte[28+36+56];
+        IndexLayout.Magic.CopyTo(dep);
+        void Word(int at,uint value)=>System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(dep.AsSpan(at),value);
+        Word(20,18);Word(24,2);
+        Word(28,3);Word(32,1);Word(36,7);Word(40,1);
+        Word(44,29);Word(48,11);Word(52,202);Word(56,0);Word(60,1);
+        Word(64,29);Word(68,1);Word(72,11);Word(76,2);
+        Word(80,2002);Word(84,uint.MaxValue);Word(88,203);Word(92,0);Word(96,2);
+        Word(100,2002);Word(104,19);Word(108,204);Word(112,6);Word(116,3);
+        var reader=new SceneDependencyReader();var evidence=reader.InspectIdentityNamespaces(dep,snapshot,[3,29,2002,999]);
+        if(evidence.TableRows!=2||evidence.TableReferences!=3||evidence.MaximumOpaqueWord2!=204||
+            evidence.NonzeroOpaqueWord3!=1||evidence.Namespaces[0] is not {IndexRows:1,DependencyReferences:0,MaximumObservedId:7,NextUnobservedId:8}||
+            evidence.Namespaces[1] is not {IndexRows:1,DependencyReferences:1,MaximumObservedId:11,NextUnobservedId:12}||
+            evidence.Namespaces[2] is not {IndexRows:0,DependencyReferences:2,MaximumObservedId:uint.MaxValue,NextUnobservedId:null}||
+            evidence.Namespaces[3].MaximumObservedId!=null||evidence.NativeAllocation!="Unqualified")
+            throw new InvalidDataException("Typed namespace fixture differs.");
+        try{reader.InspectIdentityNamespaces(dep,snapshot,[3,3]);throw new Exception("Duplicate type accepted.");}catch(ArgumentException){}
+        try{reader.InspectIdentityNamespaces(dep,snapshot,[3],new(true));throw new Exception("Canceled census accepted.");}catch(OperationCanceledException){}
+        Word(68,0);try{reader.InspectIdentityNamespaces(dep,snapshot,[3]);throw new Exception("Broken owner accepted.");}catch(ArchiveException){}
+        Console.WriteLine("PASS typed identity census: exact outer and nested maxima, absent/overflow types, duplicate/cancel/malformed owner refusal.");
+    }    internal static async Task CreateFileFixtureAsync(string sourceIndex,string recipePath,string outputDirectory)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
         var budget=new AssetMemoryBudget(384L<<20);
@@ -49,6 +76,21 @@ internal static class NativeRigidArchivePreviewChecks
         using(var recipe=NativeRigidMeshRecipe.Read(await ReadRecipe(recipePath,token),budget,token))
         {
             var expected=await NativeRigidArchivePreview.CreateAsync(source,recipe,budget,token);
+            string sourceDepPath=Path.ChangeExtension(source.IndexPath,".dep");
+            var stamp=new FileRevisionProvider().Capture(sourceDepPath);
+            if(!stamp.Reliable||stamp.Length>64L<<20)throw new InvalidDataException("Source DEP census exceeds bound.");
+            byte[] originalDep=await File.ReadAllBytesAsync(sourceDepPath,token);
+            var sourceReader=new SceneDependencyReader();
+            var census=sourceReader.InspectIdentityNamespaces(originalDep,source,[3,29,2002,2009,2064,2130,2133,2193],token);
+            if(census.DependencySha256!=recipe.Receipt.DependencySha256||census.NativeAllocation!="Unqualified"||
+                census.Namespaces.Any(x=>x.NextUnobservedId==null)||new FileRevisionProvider().Capture(sourceDepPath)!=stamp)
+                throw new InvalidDataException("Native namespace census differs.");
+            var next=census.Namespaces.Select(x=>(x.Type,x.NextUnobservedId!.Value)).ToArray();
+            var absent=sourceReader.FindExactOwners(originalDep,source,next,token);
+            if(absent.Matches.Any(x=>x.Count!=0)||source.Records.Any(x=>next.Contains((x.Type,x.Id))))
+                throw new InvalidDataException("Proposed offline candidate intersects the observed namespace.");
+            Console.WriteLine($"COMPLETE ID NAMESPACES: {census.TableRows} index rows, {census.TableReferences} DEP refs, max opaque word2={census.MaximumOpaqueWord2}, nonzero word3={census.NonzeroOpaqueWord3}; no native allocation claim.");
+            foreach(var ns in census.Namespaces)Console.WriteLine($"TYPE {ns.Type}: top={ns.IndexRows}, refs={ns.DependencyReferences}, max={ns.MaximumObservedId}, unobserved candidate={ns.NextUnobservedId}");
             var preview=await new ArchiveReader().OpenAsync(previewIndex,cancellationToken:token);
             if(preview.Version!=18||preview.Records.Count!=2||preview.IndexContentId!=expected.IndexSha256||
                 preview.Records[0]!=expected.CatalogRow||preview.Records[1]!=expected.ContainerRow||

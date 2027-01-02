@@ -7,6 +7,16 @@ using Deviant.Core;
 
 namespace Deviant.Formats.Scenes;
 
+public sealed record DependencyIdentityNamespaceEvidence(uint Type,int IndexRows,int DependencyReferences,uint? MaximumObservedId)
+{
+    // An ID above this observed set is an offline candidate, not a native registration contract.
+    public uint? NextUnobservedId=>MaximumObservedId.HasValue&&MaximumObservedId.Value<uint.MaxValue?MaximumObservedId.Value+1:null;
+}
+public sealed record DependencyIdentityNamespaceCensus(string DependencySha256,uint TableRows,long TableReferences,
+    IReadOnlyList<DependencyIdentityNamespaceEvidence> Namespaces,uint MaximumOpaqueWord2,long NonzeroOpaqueWord3)
+{
+    public string NativeAllocation=>"Unqualified";
+}
 /// <summary>Inspects dependency framing and archive-key candidates; it does not decode scene entities.</summary>
 public sealed class SceneDependencyReader
 {
@@ -144,6 +154,45 @@ public sealed class SceneDependencyReader
             walk.TableReferences, owners.AsReadOnly(), hasMore, nextOrdinal);
     }
 
+    /// <summary>Complete bounded index and DEP namespace maxima for requested native/outer
+    /// types. Unknown reference words are never assigned or converted into native handles.</summary>
+    public DependencyIdentityNamespaceCensus InspectIdentityNamespaces(ReadOnlySpan<byte> bytes,ArchiveSnapshot archive,
+        IReadOnlyList<uint> types,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(types);
+        if(types.Count is <1 or >32||types.Distinct().Count()!=types.Count)
+            throw new ArgumentException("Supply 1 to 32 distinct identity types.",nameof(types));
+        token.ThrowIfCancellationRequested();
+        var limits=new SceneDependencyLimits();
+        if(bytes.Length>limits.MaximumBytes)throw new ArchiveException("DependencyByteLimit",DiagnosticMessage("DependencyByteLimit"));
+        string digest=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var evidence=types.ToDictionary(t=>t,_=>(Rows:0,Refs:0,Max:(uint?)null));
+        foreach(var row in archive.Records)
+        {
+            token.ThrowIfCancellationRequested();
+            if(evidence.TryGetValue(row.Type,out var current))
+                evidence[row.Type]=(checked(current.Rows+1),current.Refs,Math.Max(current.Max??0,row.Id));
+        }
+        uint maxWord2=0;long nonzeroWord3=0;
+        var walk=WalkOwners(bytes,archive,limits,token,(source,row)=>
+        {
+            for(int i=0;i<row.ReferenceCount;i++)
+            {
+                if((i&1023)==0)token.ThrowIfCancellationRequested();
+                var words=ReadWords(source,checked(row.ReferenceOffset+i*20));
+                maxWord2=Math.Max(maxWord2,words.Word2);if(words.Word3!=0)nonzeroWord3++;
+                if(evidence.TryGetValue(words.Word0,out var current))
+                    evidence[words.Word0]=(current.Rows,checked(current.Refs+1),Math.Max(current.Max??0,words.Word1));
+            }
+        });
+        if(walk.ErrorCode is { } error)throw new ArchiveException(error,DiagnosticMessage(error));
+        if(digest!=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant())
+            throw new ArchiveException("SourceChanged","Dependency bytes changed during namespace inspection.");
+        return new(digest,walk.TableRows,walk.TableReferences,types.Select(t=>
+        {
+            var e=evidence[t];return new DependencyIdentityNamespaceEvidence(t,e.Rows,e.Refs,e.Max);
+        }).ToArray(),maxWord2,nonzeroWord3);
+    }
     /// <summary>Counts only requested exact typed pairs in a completely validated DEP table.</summary>
     public SceneDependencyExactOwnerEvidence FindExactOwners(ReadOnlySpan<byte> bytes, ArchiveSnapshot archive,
         IReadOnlyList<(uint Type, uint Id)> keys, CancellationToken token = default)

@@ -267,3 +267,36 @@ for separate archive registration, not a qualified callable ABI, success
 receipt, thread/ownership contract or general asset binding API. The
 same-ID fixture must not be installed or registered without further
 qualification of duplicate-key behavior and lifecycle.
+
+## Namespace allocation evidence, not allocation
+
+The PC v18 DEP walker now reports complete typed index/DEP maxima without
+allocating native IDs. On the actual archive all 373,748 index rows and
+1,002,543 references qualified. First values above observed maxima:
+
+| Type | Top-level rows | DEP refs | Max observed ID | Unobserved candidate |
+|---:|---:|---:|---:|---:|
+| 3 | 2,649 | 8,091 | 3,585 | 3,586 |
+| 29 | 3,265 | 3,265 | 7,637 | 7,638 |
+| 2002 | 0 | 135,752 | 528,436 | 528,437 |
+| 2009 | 0 | 61,002 | 327,611 | 327,612 |
+| 2064 | 0 | 8,971 | 17,075 | 17,076 |
+| 2130 | 0 | 23,548 | 229,785 | 229,786 |
+| 2133 | 0 | 32,916 | 93,070 | 93,071 |
+| 2193 | 0 | 2,624 | 3,537 | 3,538 |
+
+Each candidate was independently checked absent in the exact index and
+DEP. This does not establish engine limits, namespace allocation, free IDs
+in another build, or safe registration. An independent raw DEP audit found
+741,571 distinct type/ID keys, 741,652 distinct opaque word2 values, zero
+word2 values shared by different typed keys, 112 repeated key occurrences
+with differing word2 values, and all word3 values zero. Word2 max was
+34,266,994. This makes reusing opaque word2 across newly assigned keys
+unqualified; the engine semantics must be recovered, not guessed.
+
+The menu-linked cube source contains two NODEs, TRANSFOR, MESH v29,
+MESHDATA v41, SHADCUST, and an FX_EVNT v3 named ACC_EMPTYPROP. A raw
+contiguous typed-pair census identifies eight links among the seven
+objects, including node parent/child, entity references and mesh/material
+links. These are only observed pairs; embedded Lua and shader data remain
+opaque. No ID-remapped archive is emitted yet.
