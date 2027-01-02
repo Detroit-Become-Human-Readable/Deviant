@@ -10,6 +10,12 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--reopen-private-fixture", var fixtureDirectory, var fingerprint])
+{
+    ProjectTextureStoreChecks.Reopen(fixtureDirectory, fingerprint);
+    return;
+}
+
 static void Require(bool ok, string message)
 {
     if (!ok) throw new InvalidOperationException(message);

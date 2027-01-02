@@ -67,6 +67,40 @@ public sealed class MaterialOverrideManifest
     // Cleared and superseded assets are still reachable through undo.
     internal IEnumerable<string> HistoryHashes => replacements;
 
+    // Only the private texture store has this closed schema. Check the exact
+    // canonical journal at each publish boundary, including the empty origin.
+    internal void CheckPrivateHistory(MaterialSlotReceipt owner, Action<int,string> verify, CancellationToken token)
+    {
+        RequireSupported();
+        using var json = JsonDocument.Parse(document);
+        var buffer = new ArrayBufferWriter<byte>();
+        using var writer = new Utf8JsonWriter(buffer);
+        writer.WriteStartObject();
+        writer.WriteNumber("version", 1);
+        writer.WriteStartArray("changes");
+        int revision = 0;
+        CheckPrefix();
+        foreach (var element in json.RootElement.GetProperty("changes").EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            var change = element.Deserialize<Change>(Json);
+            if (change == null || change.Source != owner || (change.AfterSha256 != null) != (revision % 2 == 0))
+                throw new InvalidDataException("Unexpected owner or edit order in private texture history.");
+            JsonSerializer.Serialize(writer, change, Json);
+            revision++;
+            CheckPrefix();
+        }
+
+        void CheckPrefix()
+        {
+            writer.Flush();
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            digest.AppendData(buffer.WrittenSpan);
+            digest.AppendData("]}"u8);
+            verify(revision, Convert.ToHexStringLower(digest.GetHashAndReset()));
+        }
+    }
+
     public static MaterialOverrideManifest Empty { get; } = Parse("{\"version\":1,\"changes\":[]}"u8);
     public int ChangeCount { get; }
     public bool IsReadOnly { get; }

@@ -18,6 +18,7 @@ public sealed class MaterialOverrideProject
     private const string Signature = "deviant-materials-v1";
     private readonly string path;
     private readonly string identity;
+    internal string StoreIdentity => identity;
     private readonly string digest;
     public Manifest Journal { get; }
     public int Revision { get; }
@@ -63,11 +64,14 @@ public sealed class MaterialOverrideProject
     public static MaterialOverrideProject Open(string directory, CancellationToken token = default) =>
         Load(Location(directory), null, token);
 
+    internal static MaterialOverrideProject OpenPrivateHistory(string directory, MaterialSlotReceipt slot, CancellationToken token) =>
+        Load(Location(directory), null, token, slot);
+
     /// <summary>Read a specific preserved snapshot without rolling back or changing the project.</summary>
     public static MaterialOverrideProject Recover(string directory, int revision, CancellationToken token = default) =>
         Load(Location(directory), revision, token);
 
-    private static MaterialOverrideProject Load(string path, int? recovery, CancellationToken token)
+    private static MaterialOverrideProject Load(string path, int? recovery, CancellationToken token, MaterialSlotReceipt? slot = null)
     {
         token.ThrowIfCancellationRequested();
         using var owner = Lock(path);
@@ -77,6 +81,17 @@ public sealed class MaterialOverrideProject
             throw new InvalidDataException("Missing project revision.");
         var journal = Manifest.Parse(ReadChecked(Path.Combine(path, Name(revision, digest)), digest,
             Manifest.MaximumBytes, token));
+        if (slot != null)
+        {
+            if (journal.IsReadOnly || revision != journal.ChangeCount)
+                throw new InvalidDataException("Unexpected private texture history.");
+            journal.CheckPrivateHistory(slot, (index, expected) =>
+            {
+                if (files.Revisions.GetValueOrDefault(index) != expected)
+                    throw new InvalidDataException("Private texture revision chain mismatch.");
+                if (index != revision) Verify(Path.Combine(path, Name(index, expected)), expected, Manifest.MaximumBytes, token);
+            }, token);
+        }
         if (!journal.IsReadOnly) VerifyHistory(path, journal, token);
         return new(path, files, revision, digest, journal, recovery.HasValue);
     }
@@ -153,7 +168,7 @@ public sealed class MaterialOverrideProject
         File.Move(pending, destination, overwrite: false);
     }
 
-    private static void WriteNew(string file, ReadOnlySpan<byte> bytes, CancellationToken token)
+    internal static void WriteNew(string file, ReadOnlySpan<byte> bytes, CancellationToken token)
     {
         using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         while (!bytes.IsEmpty)
@@ -252,7 +267,7 @@ public sealed class MaterialOverrideProject
         return files;
     }
 
-    private static string Location(string directory)
+    internal static string Location(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         if (!Path.IsPathFullyQualified(directory)) throw new ArgumentException("Select an absolute project directory.");
@@ -264,7 +279,7 @@ public sealed class MaterialOverrideProject
         return path;
     }
 
-    private static void CheckDirectory(string path)
+    internal static void CheckDirectory(string path)
     {
         for (var dir = new DirectoryInfo(path); dir != null; dir = dir.Parent)
             if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -277,7 +292,7 @@ public sealed class MaterialOverrideProject
         return OpenFile(Path.Combine(path, Marker), 128, FileShare.None);
     }
 
-    private static FileStream OpenFile(string file, int limit, FileShare sharing)
+    internal static FileStream OpenFile(string file, int limit, FileShare sharing)
     {
         if ((File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new InvalidDataException("Expected an ordinary project file.");

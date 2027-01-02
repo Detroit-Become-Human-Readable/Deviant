@@ -194,6 +194,7 @@ internal static class MaterialDetachedEligibilityChecks
         var budget = new AssetMemoryBudget(32L << 20);
         var payload = source.Payloads.Single();
         var stored = payload.OriginalBytes.ToArray();
+        ProjectTextureStoreChecks.Run(owner, source, dds, expected);
         static string Sha(ReadOnlySpan<byte> b) => Convert.ToHexStringLower(SHA256.HashData(b));
         static void RejectEdit<T>(Action op) where T : Exception
         {
