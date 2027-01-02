@@ -1,0 +1,50 @@
+--- a/src/DBHook/include/dbh/plugin_api.h
++++ b/src/DBHook/include/dbh/plugin_api.h
+@@ -386,6 +386,9 @@
+  * the host returns null when the ABI is incompatible. Check the returned
+  * table's `struct_size` before reading fields beyond your own definition. The
+  * pointer refers to static host storage and stays valid for the process. */
++#if defined(_MSC_VER) && defined(DBHook_EXPORTS)
++__declspec(dllexport)
++#endif
+ const DBH_Api* DBHook_GetApi(uint32_t abi_version, uint32_t caller_struct_size);
+ 
+ /* Size of the provider-extended table. A consumer built against this header
+--- a/src/DBHook/src/nav/nav_query.h
++++ b/src/DBHook/src/nav/nav_query.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <cstddef>
+ #include <cstdint>
+ 
+ // Navmesh route query: the engine's own path query, run on a mod's request.
+--- a/src/DBHook/src/core/config.cpp
++++ b/src/DBHook/src/core/config.cpp
+@@ -45,11 +45,14 @@
+   return out;
+ }
+ 
+-// <folder of the running executable>\DBHook.ini. DBHook.dll is injected into the
+-// game, so the main module is the game executable: this is the game root.
++// Private Deviant candidate: <folder of this module>\DBHook.ini.
++// Keep configuration beside the detached DLL, never beside the retail executable.
+ bool IniPath(std::wstring& out) {
+   wchar_t path[MAX_PATH * 2];
+-  const DWORD n = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
++  HMODULE module = nullptr;
++  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                          reinterpret_cast<LPCWSTR>(&g_cfg), &module)) return false;
++  const DWORD n = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+   if (n == 0 || n >= std::size(path)) return false;
+   std::wstring p(path, n);
+   const std::size_t slash = p.find_last_of(L'\\');
+@@ -163,7 +166,7 @@
+   if (g_cfg_found) {
+     LogInfo("cfg: loaded %d setting(s) from %s", g_cfg_count, Narrow(g_cfg_path).c_str());
+   } else {
+-    LogInfo("cfg: no DBHook.ini next to the game executable; defaults in effect");
++    LogInfo("cfg: no DBHook.ini next to the loader module; defaults in effect");
+   }
+ }
+ 

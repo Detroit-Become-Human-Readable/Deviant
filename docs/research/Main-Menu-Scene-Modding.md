@@ -82,3 +82,13 @@ lifetime. Demonstrate baseline, visible prop, and removal/unload across a
 return to menu with recorded actual viewport evidence. Do not write the
 retail archive, alter Chloe or hide cleanup failure. A subsequent custom mesh
 test must independently prove the conversion and asset-load route.
+
+### Detached SDK and script-call census
+
+The pinned SDK offline anchor verifier passed 108 anchors (102 unique signatures, zero failures). The installed native broom fallback (catalog ordinal 33236, model 33237, clip 33627) independently resolves to five nodes, three mesh primitives and 5,468 vertices; the stored 334-frame clip changes three world geometry hashes and returns finite transforms. This is stored mesh evidence, not a runtime spawn.
+
+The SDK's method-table scanner found 3,427 methods in 394 registrars; 329 registrars have a mapped class. The two unattributed `CreateObjectInstance`/`CreateObjectInstanceEx` registrars also register object activation, destruction, mapping and registration methods. The separate `AddToSceneGraph`/`RemoveFromSceneGraph` registrar contains only those two methods. Static native inspection confirms separate creation handlers and a paired scene-graph operation, but not a supported scripting receiver, full parameter marshalling, ownership or cleanup contract.
+
+A bounded read-only scan of all 855 type-63 script bundles (185,052,925 bytes) found zero exact NUL-terminated occurrences of the four creation/scene-graph names. Positive controls found 13 `GetCameraDirector` and 472 `SceneStart` occurrences. All scanned outer tags were SBCHK. This is a negative result only for the checked script bundles, not proof that the engine cannot instantiate models or that no other script format calls them.
+
+The opt-in diagnostic in `tools/Deviant.DetroitSdkProbe` uses the documented menu label and the SDK's identity gate; it is not loaded automatically. The detached SDK candidate built with MSVC and passed its full 872 offline test checks after the three documented portability changes. A first Steam process exited with an access violation before any SDK log appeared, despite the launcher returning a module handle; therefore runtime bootstrap was not established. The unmodified control subsequently exited normally. The game window could not be inspected due to an approval timeout. Both test processes were closed and executable, DXGI helper and index hashes remained identical; no stock files were modified. The next live test requires a visibly stable menu before attaching the bounded diagnostic.
