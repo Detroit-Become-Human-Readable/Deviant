@@ -33,6 +33,18 @@ internal static class AuthoredMeshImportChecks
                 Console.WriteLine($"PASS DETACHED GPU {gpu.GpuBytes.Length} bytes, {gpu.Layouts.Sum(p=>p.VertexCount)} vertices, exact positions/indices; normal err={gpu.MaximumNormalComponentError:g6}, UV err={gpu.MaximumUvComponentError:g6}; not a native asset.");
             }
             if(Path.GetFileName(path)=="original-cube.glb")
+            {
+                using var split=DetachedAuthoredGpuEncoder.Encode(geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit);
+                var layout=split.Layouts.Single();
+                Need(layout.DescriptorWords.SequenceEqual(new uint[]{0x00020001,0x010D0002,0x04050000}) &&
+                    layout.StreamStrides.SequenceEqual(new int[]{4,12,4,0})&&layout.StreamOffsets.SequenceEqual(new int[]{80,176,464,560})&&
+                    split.Reconstructed.Primitives.Single().Positions.SequenceEqual(geometry.Primitives.Single().Positions),
+                    "Original cube did not match independently observed stock rigid split descriptor shape.");
+                Console.WriteLine($"PASS STOCK-SHAPED GPU {split.GpuBytes.Length} bytes, descriptors={string.Join(',',layout.DescriptorWords.Select(x=>x.ToString("X8")))}; separate UV/position/normal streams, no native load claim.");
+            }
+            if(Path.GetFileName(path)=="original-wedge.glb")
+                Reject<InvalidDataException>(()=>{using var unsupported=DetachedAuthoredGpuEncoder.Encode(geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit);});
+            if(Path.GetFileName(path)=="original-cube.glb")
                 Need(geometry.Primitives.Sum(p=>p.Indices.Count)==36 && geometry.Primitives.Any(p=>p.Bounds is {Minimum:var min,Maximum:var max} && Vector3.Distance(min,new(-.5f))<1e-5f && Vector3.Distance(max,new(.5f))<1e-5f),"Original cube topology or bounds changed.");
             if(Path.GetFileName(path)=="original-wedge.glb")
                 Need(geometry.Primitives.Sum(p=>p.Indices.Count)==24 && geometry.Nodes.Count>=1,"Original wedge topology changed.");
@@ -108,6 +120,17 @@ internal static class AuthoredMeshImportChecks
                 Need(BinaryPrimitives.ReadUInt16LittleEndian(stored[4..])==2 &&
                     BinaryPrimitives.ReadSingleLittleEndian(stored[16..])==-1,"Independent native GPU index/position layout differs.");
             }
+            var splitSource=authored with{Colors=null};
+            using(var split=DetachedAuthoredGpuEncoder.Encode(g with{Primitives=[splitSource]},input.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit))
+            {
+                var l=split.Layouts.Single();
+                Need(l.DescriptorWords.SequenceEqual(new uint[]{0x00020001,0x010D0002,0x0A0D0402,0x04050000})&&
+                    l.StreamStrides.SequenceEqual(new int[]{4,12,8,0})&&l.StreamOffsets.SequenceEqual(new int[]{16,28,64,88})&&
+                    BinaryPrimitives.ReadSingleLittleEndian(split.GpuBytes.Span[28..])==-1 &&
+                    split.Reconstructed.Primitives.Single().Tangents![1].W==-1,"Stock split stream offsets/descriptors differ.");
+            }
+            Reject<InvalidDataException>(()=>{using var bad=DetachedAuthoredGpuEncoder.Encode(g with{Primitives=[authored]},input.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit);});
+            Reject<InvalidDataException>(()=>{using var bad=DetachedAuthoredGpuEncoder.Encode(g,input.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit);});
             var other=authored with{Key="second",TextureCoordinates=[authored.TextureCoordinates![0],
                 [new(.125f,.25f),new(.5f,.75f),new(1,1)],
                 [new(2,3),new(4,5),new(6,7)],

@@ -3,10 +3,144 @@ using System.Numerics;
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Core;
+using Deviant.Export.Models;
 using Deviant.Formats.Models;
+using Deviant.Formats.Scenes;
+using System.Security.Cryptography;
 
 internal static class NativeMeshLayoutEvidenceChecks
 {
+    internal static async Task TestReplacementAsync(string indexPath,string authoredPath)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token=deadline.Token;
+        var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
+        if(snapshot.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||
+            !snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps)throw new InvalidDataException("Unexpected pinned native archive.");
+        var budget=new AssetMemoryBudget(384L<<20);
+        if(new FileInfo(authoredPath).Length>16<<20)throw new InvalidDataException("Authored input cap.");
+        byte[] originalAuthored=File.ReadAllBytes(authoredPath);
+        using(var imported=AuthoredStaticMeshImporter.ReadGlb(originalAuthored,budget.Reserve,token))
+        using(var encoded=DetachedAuthoredGpuEncoder.Encode(imported.Geometry,imported.SourceSha256,budget.Reserve,AuthoredGpuStreamProfile.ObservedRigidSplit,token))
+        {
+            if(imported.SourceSha256!="4681b4ad0a7d10ff83defa1c573d21c9ab72270a8110394f479d7de194cbd5bd")
+                throw new InvalidDataException("Expected exact original authored cube.");
+            foreach(var (ordinal,nativeId,metaHash,gpuHash) in new (long,uint,string,string)[]
+            {
+                (1619,194150,"e32991f44bf6f7db38c4aceed274b7052759269026e552ae7e503e7289fa5efe","893034a737417dc945676b70cbc93b84ee4b13cbb56e34ac89d63345b7c40571"),
+                (137158,194079,"12f3eea69c91cc967dd12cac6790fd50bcc4d75b019779db065c0182f68b6c20","a02d61c1419bb0400018193732bfe2813a288d2389aa01cd940829c38bca1313")
+            })
+            {
+                var id=new ResourceIdentity(snapshot.IndexContentId,ordinal);
+                using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,id,budget,token);
+                var frame=lease.Directory.Objects.Single(f=>f.NativeId==nativeId&&f.NativeType==2130);
+                using var gpu=await NativeGpuReader.ReadAsync(lease,frame.Identity,token);
+                if(gpu.PhysicalExtent.PayloadSha256!=gpuHash)throw new InvalidDataException("Pinned GPU package digest changed.");
+                var row=snapshot.RequireRecord(ordinal);
+                byte[] stored=await new ArchiveResourceResolver(snapshot).ReadAsync(id,gpu.PhysicalExtent.Offset-row.Offset,
+                    checked((int)gpu.PhysicalExtent.Length),token);
+                if(!new NativeMeshDataReader().TryRead(frame,out var source,out var error,token)||source==null)
+                    throw new InvalidDataException(error);
+                var material=source.Groups.Single().Parts.Single().Material;
+                if(material.ResourceType!=2133||!uint.TryParse(material.Id,out uint matId)||
+                    lease.Directory.Objects.Count(f=>f.NativeType==2133&&f.NativeId==matId)!=1)
+                    throw new InvalidDataException("Actual material isn't unique.");
+                var result=DetachedSimpleRigidMeshWriter.Rewrite(frame,stored,gpu.PhysicalExtent,lease.Revision,metaHash,encoded,token);
+                var bounds=imported.Geometry.Primitives.Single().Bounds!;
+                if(result.NativeWrite!="Unsupported"||result.MetadataBytes.Length!=frame.RawPayload.Length||
+                    result.OriginalMaterial!=material||result.Geometry.Primitives.Single().Bounds!=bounds||
+                    !result.Geometry.Primitives.Single().Positions.SequenceEqual(imported.Geometry.Primitives.Single().Positions)||
+                    !result.Geometry.Primitives.Single().Indices.SequenceEqual(imported.Geometry.Primitives.Single().Indices)||
+                    Convert.ToHexStringLower(SHA256.HashData(frame.RawPayload.Span))!=metaHash||
+                    Convert.ToHexStringLower(SHA256.HashData(stored))!=gpuHash)
+                    throw new InvalidDataException("Detached actual replacement did not preserve exact geometry/stock source.");
+                var patched=frame with{RawPayload=result.MetadataBytes,RawHeader=result.ProposedFrameHeader.ToArray()};
+                if(!new NativeMeshDataReader().TryRead(patched,out var rebuilt,out _,token)||rebuilt==null)
+                    throw new InvalidDataException("Rebuilt metadata did not reopen.");
+                var bytes=frame.RawPayload.ToArray();
+                foreach(var extent in new[]{source.Groups.Single().Bounds.Extent,source.Groups.Single().Parts.Single().Bounds.Extent})
+                {
+                    int at=checked((int)(extent.Offset-frame.PayloadExtent.Offset));
+                    result.MetadataBytes.Span.Slice(at,(int)extent.Length).CopyTo(bytes.AsSpan(at));
+                }
+                if(!bytes.AsSpan().SequenceEqual(result.MetadataBytes.Span)||
+                    rebuilt.Groups.Single().Parts.Single().Material!=material)
+                    throw new InvalidDataException("Unknown source metadata changed.");
+                try{DetachedSimpleRigidMeshWriter.Rewrite(frame,stored,gpu.PhysicalExtent,lease.Revision,new string('0',64),encoded,token);throw new Exception("Stale metadata accepted.");}
+                catch(InvalidDataException){}
+                try{DetachedSimpleRigidMeshWriter.Rewrite(frame,stored,gpu.PhysicalExtent with{PayloadSha256=new string('0',64)},lease.Revision,metaHash,encoded,token);throw new Exception("Stale GPU accepted.");}
+                catch(InvalidDataException){}
+                lease.EnsureUnchanged();
+                Console.WriteLine($"PASS ACTUAL RIGID REPLACEMENT {ordinal}/{nativeId}, complete metadata {result.MetadataBytes.Length} bytes, GPU {stored.Length}->{result.GpuPackageBytes.Length}, local material {material.Id}, meta={result.MetadataSha256}, gpu={result.GpuPackageSha256}; no native archive write.");
+            }
+        }
+        if(budget.UsedBytes!=0)throw new InvalidDataException("Detached rigid replacement leaked memory.");
+    }
+    private sealed class ReadCapException:Exception{}
+    internal static async Task DiscoverSimpleAsync(string indexPath)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var token=deadline.Token;
+        var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
+        if(snapshot.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||
+            !snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps)throw new InvalidDataException("Unexpected native layout archive.");
+        var budget=new AssetMemoryBudget(256L<<20);long charged=0;
+        using var admission=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((stage,n)=>
+        {
+            token.ThrowIfCancellationRequested();
+            if(n<=0 || Interlocked.Add(ref charged,n)>192L<<20)throw new ReadCapException();
+        });
+        var rows=snapshot.Records.Where(r=>r.Type==29&&r.Validity==ResourceValidity.Valid&&r.StoredSize is >0 and <=512*1024)
+            .OrderBy(r=>r.StoredSize).ThenBy(r=>r.Ordinal).ToArray();
+        int checkedRows=0,omitted=0,meshes=0,candidates=0,qualified=0;
+        bool capped=false;
+        var vectors=new Dictionary<uint,int>();
+        await using var pin=ArchiveSourceSession.Acquire(snapshot,budget.Reserve);
+        foreach(var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if(checkedRows+omitted>=768||qualified>=12){capped=true;break;}
+            try
+            {
+                using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,row.Ordinal),budget,token);
+                foreach(var frame in lease.Directory.Objects.Where(f=>f.NativeType==2130))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!new NativeMeshDataReader().TryRead(frame,out var meta,out _,token)||meta==null)continue;
+                    meshes++;
+                    foreach(var part in meta.Groups.SelectMany(g=>g.Parts))
+                        vectors[part.VectorCount]=vectors.GetValueOrDefault(part.VectorCount)+1;
+                    if(meta.ClusterFlag!=0||meta.BlendShapeMetadata?.Groups.Any(g=>g.EntryCount!=0)!=false||
+                        meta.Groups is not [var group]||group.Parts.Count is <1 or >4||
+                        group.Parts.Any(p=>p.VectorCount!=0||p.TopologySelector!=0||p.Palette.Count!=0||p.VertexCount==0||p.IndexCount==0)||
+                        meta.VertexBuffers.Any(v=>v.Flag!=0))continue;
+                    candidates++;
+                    if(candidates<=24)Console.WriteLine($"HINT {row.Ordinal}/{frame.Identity.MemberPath}, size={row.StoredSize}, parts={group.Parts.Count}, mat={string.Join(',',group.Parts.Select(x=>x.Material.ResourceType+"/"+x.Material.Id))}, desc={string.Join(';',meta.VertexBuffers.Select(b=>string.Join(',',b.Descriptors.Select(d=>d.Word.ToString("X8")))))}");
+                    try
+                    {
+                        using var gpu=await NativeGpuReader.ReadAsync(lease,frame.Identity,token);
+                        var data=gpu.Decoded.Value??throw new InvalidDataException("Missing GPU");
+                        if(data.ActualDecodedLength>4<<20)continue;
+                        using var scratch=budget.Reserve(checked(data.ActualDecodedLength*8L+(1L<<20)),"simple rigid geometry proof");
+                        var decoded=new NativeMeshGeometryDecoder().Decode(meta,data.DecodedPrefix,0,token,new(frame.Identity,0,data.ActualDecodedLength));
+                        qualified++;
+                        Console.WriteLine($"QUALIFIED {row.Ordinal}/{row.Id} {frame.Identity.MemberPath}, verts={decoded.Primitives.Sum(p=>p.Positions.Count)}, tris={decoded.Primitives.Sum(p=>p.Indices.Count)/3}, material refs={string.Join(',',group.Parts.Select(x=>x.Material.ResourceType+"/"+x.Material.Id))}, gpu={data.ActualDecodedLength}, metadata={frame.RawPayload.Length}, storedWord={meta.StoredWord}, tail={meta.TailWord}/{meta.TailFlag1}/{meta.TailFlag2}/{meta.TailWord2}");
+                    }
+                    catch(InvalidDataException e){Console.WriteLine("UNQUALIFIED "+e.Message);}
+                    catch(Deviant.Core.ArchiveException e) when(e.Code!="SourceChanged"){Console.WriteLine("UNQUALIFIED "+e.Code);}
+                }
+                lease.EnsureUnchanged();checkedRows++;
+            }
+            catch(ReadCapException){capped=true;break;}
+            catch(Deviant.Core.ArchiveException e) when(e.Code!="SourceChanged"){omitted++;}
+            catch(InvalidDataException){omitted++;}
+        }
+        await pin.DisposeAsync();
+        if(budget.UsedBytes!=0)throw new InvalidDataException("Discovery leaked memory.");
+        Console.WriteLine($"SCOPE checked={checkedRows}/{rows.Length} omitted={omitted} capped={capped} meshes={meshes} candidates={candidates} verified={qualified} charged={charged} peak={budget.PeakBytes}");
+        foreach(var v in vectors.OrderBy(x=>x.Key).Take(30))Console.WriteLine($"VECTOR COUNT {v.Key} parts={v.Value}");
+    }
     internal static async Task RunAsync(string indexPath)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -16,12 +150,13 @@ internal static class NativeMeshLayoutEvidenceChecks
             !snapshot.IndexStamp.Reliable||!snapshot.ReliableVolumeStamps)throw new InvalidDataException("Unexpected native layout archive.");
         var budget=new AssetMemoryBudget(256L<<20);
         int documents=0,groups=0,parts=0;
-        foreach(long ordinal in new long[]{33237,129545})
+        foreach(long ordinal in new long[]{1619,137158,28215,33237,129545})
         {
             using var lease=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,ordinal),budget,token);
             foreach(var frame in lease.Directory.Objects.Where(f=>f.NativeType==2130))
             {
                 token.ThrowIfCancellationRequested();
+                if(ordinal==1619&&frame.NativeId!=194150||ordinal==137158&&frame.NativeId!=194079||ordinal==28215&&frame.NativeId!=194092)continue;
                 if(!new NativeMeshDataReader().TryRead(frame,out var meta,out var error,token)||meta==null)
                     throw new InvalidDataException(error);
                 using var gpu=await NativeGpuReader.ReadAsync(lease,frame.Identity,token);
@@ -30,6 +165,16 @@ internal static class NativeMeshLayoutEvidenceChecks
                     throw new InvalidDataException("Pinned native layout cap exceeded.");
                 using var scratch=budget.Reserve(checked(8L*raw.ActualDecodedLength+(1L<<20)),"stock mesh layout evidence");
                 Console.WriteLine($"MESH {ordinal}/{frame.Identity.MemberPath} bytes={frame.RawPayload.Length} GPU={raw.ActualDecodedLength} groupCount={meta.Groups.Count} clusterFlag={meta.ClusterFlag} clusterCount={meta.ClusterMetadata?.EntryCount} blend={string.Join(',',meta.BlendShapeMetadata!.Groups.Select(x=>x.EntryCount))} header={meta.ReferenceControl}/{meta.StoredWord} tail={meta.TailWord}/{meta.TailFlag1}/{meta.TailFlag2}/{meta.TailWord2}");
+                if(ordinal is 1619 or 137158 or 28215)
+                {
+                    Console.WriteLine($" SIMPLE sourceSHA={Convert.ToHexStringLower(SHA256.HashData(frame.RawPayload.Span))} gpuSHA={Convert.ToHexStringLower(SHA256.HashData(raw.DecodedPrefix))} name='{meta.Name}' tailref={meta.TailReference?.Id} refCount={meta.References.Count} indexCounts={string.Join(',',meta.IndexCounts)} rawHeader={frame.RawHeader.Length} material={string.Join(',',meta.Groups.SelectMany(g=>g.Parts).Select(p=>p.Material.Id))}");
+                    Console.WriteLine($" SIMPLE GPU extent={gpu.PhysicalExtent.Offset}/{gpu.PhysicalExtent.Length} sha={gpu.PhysicalExtent.PayloadSha256}, table={raw.TableEndOffset}/{raw.DataStartOffset} suffix={raw.RawSuffix.Length} segs={string.Join(',',raw.Chunks.Select(c=>$"{c.CompressedLength}/{c.DecodedLengthWord}/{c.EncodedOffsetTag}"))}");
+                    foreach(var material in meta.Groups.SelectMany(g=>g.Parts).Select(p=>p.Material))
+                    {
+                        if(!uint.TryParse(material.Id,out var native)||lease.Directory.Objects.Count(f=>f.NativeId==native&&f.NativeType==2133)!=1)
+                            throw new InvalidDataException("Pinned simple mesh material isn't uniquely local.");
+                    }
+                }
                 foreach(var buffer in meta.VertexBuffers)
                     Console.WriteLine($" VB {buffer.ElementCount} streams={string.Join(',',buffer.Streams.Select(s=>s.Stride))} desc={string.Join(',',buffer.Descriptors.Select(d=>d.Word.ToString("X8")))}");
                 documents++;

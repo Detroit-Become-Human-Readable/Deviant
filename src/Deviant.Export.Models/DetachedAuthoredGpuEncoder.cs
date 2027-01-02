@@ -6,8 +6,11 @@ using Deviant.Formats.Models;
 
 namespace Deviant.Export.Models;
 
+public enum AuthoredGpuStreamProfile { DecoderInterleaved, ObservedRigidSplit }
+
 public sealed record AuthoredGpuPrimitiveLayout(string AuthoredKey,int VertexCount,int IndexCount,
-    int IndexOffset,int VertexOffset,int VertexStride,IReadOnlyList<uint> DescriptorWords,NativeMeshBounds Bounds);
+    int IndexOffset,int VertexOffset,int VertexStride,IReadOnlyList<uint> DescriptorWords,NativeMeshBounds Bounds,
+    IReadOnlyList<int> StreamStrides,IReadOnlyList<int> StreamOffsets);
 
 /// <summary>Only the proven index/vertex stream bytes and an independently decoded view.
 /// No serialized MESHDATA, mesh catalog, cluster/OBB, collision or runtime ownership is implied.</summary>
@@ -15,9 +18,9 @@ public sealed class DetachedAuthoredGpuEncoding : IDisposable
 {
     private IDisposable? reservation;
     internal DetachedAuthoredGpuEncoding(byte[] bytes,IReadOnlyList<AuthoredGpuPrimitiveLayout> layouts,
-        GeometryAsset reconstructed,CoordinateProfile authoredCoordinates,NativeMeshBounds groupBounds,float normalError,float uvError,IDisposable reservation)
+        GeometryAsset reconstructed,CoordinateProfile authoredCoordinates,NativeMeshBounds groupBounds,AuthoredGpuStreamProfile profile,float normalError,float uvError,IDisposable reservation)
     {
-        GpuBytes=bytes;Layouts=layouts;Reconstructed=reconstructed;AuthoredCoordinates=authoredCoordinates;GroupBounds=groupBounds;MaximumNormalComponentError=normalError;
+        GpuBytes=bytes;Layouts=layouts;Reconstructed=reconstructed;AuthoredCoordinates=authoredCoordinates;GroupBounds=groupBounds;Profile=profile;MaximumNormalComponentError=normalError;
         MaximumUvComponentError=uvError;this.reservation=reservation;
         GpuSha256=Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
@@ -27,6 +30,7 @@ public sealed class DetachedAuthoredGpuEncoding : IDisposable
     public GeometryAsset Reconstructed {get;}
     public CoordinateProfile AuthoredCoordinates {get;}
     public NativeMeshBounds GroupBounds {get;}
+    public AuthoredGpuStreamProfile Profile {get;}
     public float MaximumNormalComponentError {get;}
     public float MaximumUvComponentError {get;}
     public string NativeWrite=>"Unsupported";
@@ -39,16 +43,20 @@ public sealed class DetachedAuthoredGpuEncoding : IDisposable
 public static class DetachedAuthoredGpuEncoder
 {
     private const int MaximumGpuBytes=32<<20,MaximumPrimitives=256;
-    private sealed record Field(byte Semantic,byte Format,int Offset,int Length);
+    private sealed record Field(byte Semantic,byte Format,int Stream,int Offset,int Length);
     public static DetachedAuthoredGpuEncoding Encode(GeometryAsset geometry,string sourceSha256,
         FbxExportMemoryReservation reserve,CancellationToken token=default)
+        =>Encode(geometry,sourceSha256,reserve,AuthoredGpuStreamProfile.DecoderInterleaved,token);
+
+    public static DetachedAuthoredGpuEncoding Encode(GeometryAsset geometry,string sourceSha256,
+        FbxExportMemoryReservation reserve,AuthoredGpuStreamProfile profile,CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(geometry);ArgumentNullException.ThrowIfNull(reserve);
         token.ThrowIfCancellationRequested();
         if(sourceSha256 is not {Length:64} || !sourceSha256.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
-            geometry.Primitives.Count is <1 or >MaximumPrimitives || !geometry.Coordinates.HasVerifiedBasis)
+            geometry.Primitives.Count is <1 or >MaximumPrimitives || !geometry.Coordinates.HasVerifiedBasis || !Enum.IsDefined(profile))
             throw Invalid("Unqualified authored GPU source.");
-        var plans=new List<(MeshPrimitive Mesh,Field[] Fields,int Stride,int IndexOffset,int VertexOffset)>();
+        var plans=new List<(MeshPrimitive Mesh,Field[] Fields,int[] Strides,int IndexOffset,int VertexOffset)>();
         long cursor=0,vertices=0,indices=0;
         var primitiveKeys=new HashSet<string>(StringComparer.Ordinal);
         foreach(var mesh in geometry.Primitives)
@@ -62,23 +70,29 @@ public static class DetachedAuthoredGpuEncoder
                 mesh.Tangents is {} tangent && tangent.Count!=n || mesh.Colors is {} color && color.Count!=n ||
                 mesh.TextureCoordinates is {} uvs && uvs.Any(u=>u.Count!=n))
                 throw Invalid("Unsupported authored GPU topology, skin, part or attribute extent.");
-            var fields=new List<Field>();int stride=0;
-            void Add(byte semantic,byte format,int size){fields.Add(new(semantic,format,stride,size));stride+=size;}
-            Add(0,2,12);
-            if(mesh.Normals!=null)Add(1,13,4);
-            if(mesh.Tangents!=null)Add(10,13,4);
-            if(mesh.Colors!=null)Add(2,4,4);
+            var fields=new List<Field>();var strides=new int[4];
+            bool split=profile==AuthoredGpuStreamProfile.ObservedRigidSplit;
             int uvCount=mesh.TextureCoordinates?.Count??0;
-            if(uvCount>0)Add(4,uvCount>=2?(byte)6:(byte)5,uvCount>=2?8:4);
-            if(uvCount>2)Add(5,uvCount==4?(byte)6:(byte)5,uvCount==4?8:4);
-            plans.Add((mesh,fields.ToArray(),stride,checked((int)cursor),0));
+            // These are exact observed rigid descriptor families, not a general assumption
+            // that every material/shader accepts arbitrary streams or invented attributes.
+            if(split&&(mesh.Normals==null||uvCount is <1 or >2||mesh.Colors!=null))
+                throw Invalid("Observed rigid split profile requires authored normals, one/two UV sets and no vertex colors.");
+            void Add(byte semantic,byte format,int size,int stream)
+            {fields.Add(new(semantic,format,stream,strides[stream],size));strides[stream]+=size;}
+            Add(0,2,12,split?1:0);
+            if(mesh.Normals!=null)Add(1,13,4,split?2:0);
+            if(mesh.Tangents!=null)Add(10,13,4,split?2:0);
+            if(mesh.Colors!=null)Add(2,4,4,0);
+            if(uvCount>0)Add(4,uvCount>=2?(byte)6:(byte)5,uvCount>=2?8:4,0);
+            if(uvCount>2)Add(5,uvCount==4?(byte)6:(byte)5,uvCount==4?8:4,0);
+            plans.Add((mesh,fields.ToArray(),strides,checked((int)cursor),0));
             cursor=Align(cursor+m*2L);
             if(cursor>MaximumGpuBytes)throw Invalid("Authored index allocation cap.");
         }
         for(int i=0;i<plans.Count;i++)
         {
-            var p=plans[i];plans[i]=(p.Mesh,p.Fields,p.Stride,p.IndexOffset,checked((int)cursor));
-            cursor=Align(cursor+(long)p.Mesh.Positions.Count*p.Stride);
+            var p=plans[i];plans[i]=(p.Mesh,p.Fields,p.Strides,p.IndexOffset,checked((int)cursor));
+            cursor=Align(cursor+(long)p.Mesh.Positions.Count*p.Strides.Sum());
             if(cursor>MaximumGpuBytes)throw Invalid("Authored GPU allocation cap.");
         }
         var reservation=reserve(checked((16L<<20)+6*cursor),"detached authored GPU reconstruction");
@@ -95,11 +109,13 @@ public static class DetachedAuthoredGpuEncoder
             for(int i=0;i<plans.Count;i++)
             {
                 token.ThrowIfCancellationRequested();var p=plans[i];var mesh=p.Mesh;
-                var words=p.Fields.Select(f=>(uint)(f.Offset<<8)|(uint)(f.Format<<16)|(uint)(f.Semantic<<24)).ToArray();
+                var words=p.Fields.Select(f=>(uint)f.Stream|(uint)(f.Offset<<8)|(uint)(f.Format<<16)|(uint)(f.Semantic<<24)).ToArray();
                 int n=mesh.Positions.Count,m=mesh.Indices.Count;
+                var streamOffsets=new int[4];streamOffsets[0]=p.VertexOffset;
+                for(int stream=1;stream<4;stream++)streamOffsets[stream]=checked(streamOffsets[stream-1]+p.Strides[stream-1]*n);
                 counts.Add((uint)m);
                 buffers.Add(new((uint)n,0,words.Select(w=>new NativeVertexDescriptor(w,syntheticExtent)).ToArray(),
-                    [new((uint)p.Stride,null),new(0,null),new(0,null),new(0,null)]));
+                    p.Strides.Select(stride=>new NativeVertexStream((uint)stride,null)).ToArray()));
                 var material=mesh.Submeshes[0].Materials.SingleOrDefault()??new(IdentifierNamespace.Native,"unbound-authored-material",identity);
                 var partBounds=AuthoredNativeMeshBounds.Create(mesh.Positions,false,syntheticExtent,token);
                 parts.Add(new(0,0,0,(uint)i,0,(uint)n,(uint)i,0,(uint)m,0,[],material,0,syntheticExtent,0,partBounds,syntheticExtent));
@@ -114,7 +130,7 @@ public static class DetachedAuthoredGpuEncoder
                     if((v&1023)==0)token.ThrowIfCancellationRequested();
                     foreach(var field in p.Fields)
                     {
-                        var destination=bytes.AsSpan(p.VertexOffset+v*p.Stride+field.Offset,field.Length);
+                        var destination=bytes.AsSpan(streamOffsets[field.Stream]+v*p.Strides[field.Stream]+field.Offset,field.Length);
                         switch(field.Semantic)
                         {
                             case 0:
@@ -144,7 +160,7 @@ public static class DetachedAuthoredGpuEncoder
                         }
                     }
                 }
-                layouts.Add(new(mesh.Key,n,m,p.IndexOffset,p.VertexOffset,p.Stride,Array.AsReadOnly(words),partBounds));
+                layouts.Add(new(mesh.Key,n,m,p.IndexOffset,p.VertexOffset,p.Strides.Sum(),Array.AsReadOnly(words),partBounds,Array.AsReadOnly(p.Strides),Array.AsReadOnly(streamOffsets)));
             }
             var descriptor=new NativeMeshDataDocument(identity,0,syntheticExtent,buffers.AsReadOnly(),counts.AsReadOnly(),
                 [new(0,0,parts.AsReadOnly(),0,0,groupBounds)],0,[],null,0,"Detached authored descriptor only",0,null,0,0,0,syntheticExtent,0,[]);
@@ -190,7 +206,7 @@ public static class DetachedAuthoredGpuEncoder
                 }
             }
             token.ThrowIfCancellationRequested();
-            return new(bytes,layouts.AsReadOnly(),actual,geometry.Coordinates,groupBounds,normalError,uvError,reservation);
+            return new(bytes,layouts.AsReadOnly(),actual,geometry.Coordinates,groupBounds,profile,normalError,uvError,reservation);
         }
         catch{reservation.Dispose();throw;}
     }

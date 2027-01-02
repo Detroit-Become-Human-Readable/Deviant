@@ -108,3 +108,27 @@ other lanes stay identical. Their semantics, native StoredWord and
 material-binding/metadata serialization remain unqualified; no dummy
 zero substitution is used. Reproduce the bounded real source check with
 Deviant.MaterialExportPlanChecks --pinned-mesh-layout <local BigFile_PC.idx>.
+
+## Observed split-stream rigid replacement (2027-01-02)
+
+A bounded type-29 census inspected 482 of 1,538 small candidate containers,
+found 148 mesh documents and twelve qualifying one-group/one-part rigid
+meshes with no vectors, clusters or blend shapes. Eight have exactly 24
+vertices and 36 indices. All twelve use descriptors 00020001, 010D0002,
+04050000. The optional observed split encoder matches UV/position/normal
+stream strides 4/12/4 and native cube offsets 80/176/464/560; the default
+interleaved encoder remains unchanged.
+
+Two independent real source fixtures (catalog 1619 and 137158) accept the
+original Blender-authored cube in a detached complete 348-byte MESHDATA41
+payload and rebuilt GPU SEGS package. Only the two verified 76-byte bounds
+fields change in metadata. Original material references, unknown words and
+original source hashes remain intact. The source GPU packages shrink from
+200 and 204 bytes respectively to 193 bytes. The independent native reader
+reconstructs authored positions, indices, normals and UVs, and both new
+bounds verify. The proposed frame header updates the stored GPU length,
+not its offset; outer container relocation, dependency records, and live
+rendering are not yet qualified. No retail file or live object is changed.
+
+Reproduce with --find-simple-mesh <local BigFile_PC.idx> and
+--pinned-rigid-replacement <local BigFile_PC.idx> <authored cube.glb>.

@@ -10,6 +10,16 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if (args is ["--pinned-rigid-replacement", var rigidSourceIndex, var authoredCube])
+{
+    await NativeMeshLayoutEvidenceChecks.TestReplacementAsync(rigidSourceIndex,authoredCube);
+    return;
+}
+if (args is ["--find-simple-mesh", var simpleMeshIndex])
+{
+    await NativeMeshLayoutEvidenceChecks.DiscoverSimpleAsync(simpleMeshIndex);
+    return;
+}
 if (args is ["--pinned-mesh-layout", var meshLayoutIndex])
 {
     await NativeMeshLayoutEvidenceChecks.RunAsync(meshLayoutIndex);
