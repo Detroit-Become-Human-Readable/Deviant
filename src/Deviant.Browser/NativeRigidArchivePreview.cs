@@ -56,6 +56,7 @@ public static class NativeRigidArchivePreview
         if((r.Version==1&&rebuilt.AlternativeSize!=r.AlternativeSize)||rebuilt.AlternativeSize is <1 or >1<<20||rebuilt.StoredBytes.Length>1<<20)throw Bad("Native resource exceeds the detached profile.");
         if(placement is {} move)
         {
+            if(r.Placement!=null)throw Bad("A placed recipe cannot receive a second placement override.");
             var identity=new ResourceIdentity(snapshot.IndexContentId,container.Ordinal);
             if(move.Node.IndexContentId!=identity.IndexContentId||move.Node.Ordinal!=identity.Ordinal||move.Node.MemberPath==null)
                 throw Bad("Selected placement NODE is from another native container.");

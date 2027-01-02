@@ -437,3 +437,43 @@ same seven native identities. The rebuilt original-ID container digest is
 8ffb38b4027bd69c5c8266cc0b1d7ca9fd8094bb4f145b76092a04b180374f94.
 This is still a local detached archive proof; no collision-free registration,
 retail file change or actual game load has occurred.
+
+
+### Portable mesh placement editor (v3)
+
+The selected mesh's exact MESH entity LOD reference and unique NODE are
+resolved in its small native catalog. The complete NODE hierarchy supplies
+a finite composed catalog-local transform and conservative transformed
+bounds. This is intentionally distinguished from live scene visibility or
+placement. The normal model loader can project the prepared material and
+geometry to the decoded NODE transform without pretending to have a live
+scene instance.
+
+The Mesh editor now accepts local X/Y/Z offset values and has explicit
+Apply/Reset actions. A successful change creates DMSHRCP3 (version 3),
+retaining the original underlying mesh recipe version, exact native
+entity-linked NODE fingerprint and absolute local offset. Replay
+independently reconstructs the original authored geometry and applies the
+qualified local translation. Zero resets exactly to prior v1/v2 bytes;
+editing the offset is absolute, not cumulative. Existing unfamiliar
+top-level and nested placement fields survive an edit. Invalid input,
+foreign/stale NODE receipt, duplicate override or cancellation does not
+overwrite a prior valid draft. No stock data is added to the portable
+recipe. Existing v1/v2 byte-exact receipts and fixed-preview behavior
+remain unchanged.
+
+Actual tests used the original cube, prism and tapered column. The
+respective v3 recipes are 2,814, 3,322 and 4,642 bytes; reset restored each
+original wire byte-for-byte. Both resized meshes were rebuilt into
+separate, locally stored native archive fixtures with the source mesh's
+actual NODE 15005 translated by (0.4, 0.3, 0.2), then cold reopened by the
+normal archive/dependency/model readers. Native bytes and index/DEP
+receipts remained consistent, with all seven native references and
+original GPU geometry preserved. Actual fixed-camera RTX 4080 viewport
+foreground centroids shifted from (257.075, 258.357) to (307.812, 224.760)
+for the prism, and (255.325, 299.286) to (297.498, 274.928) for the column.
+Repeat frames and collapsed/restore controls were exact; no blank or
+off-screen result. The normal UI test independently validates the
+imported geometry, new NODE placement, exported recipe, invalid-input
+retention, reset and unload at 280/540px in both themes. These are
+detached editor tests, not in-game loading.

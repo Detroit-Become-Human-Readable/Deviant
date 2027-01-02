@@ -62,6 +62,7 @@ internal static class Program
     }
     static async Task Run(string[] args)
     {
+        if(args is ["--detached-placement-render",var placedIndex,var placementOutput]){await DetachedRigidMeshRenderChecks.RunAsync(placedIndex,placementOutput,true);return;}
         if(args is ["--detached-rigid-render",var detachedIndex,var renderOutput]){await DetachedRigidMeshRenderChecks.RunAsync(detachedIndex,renderOutput);return;}
         if (args is ["--project-png"]) { ProjectPngChecks.Run(); return; }
         if (args is ["--project-layout"]) { await ProjectPanelChecks.CheckLayoutAsync(); return; }

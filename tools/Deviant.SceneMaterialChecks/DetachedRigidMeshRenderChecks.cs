@@ -17,7 +17,7 @@ using DXGI=SharpDX.DXGI;
 internal static class DetachedRigidMeshRenderChecks
 {
     private const int Width=512,Height=512;
-    internal static async Task RunAsync(string indexPath,string outputDirectory)
+    internal static async Task RunAsync(string indexPath,string outputDirectory,bool placementCapture=false)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -27,9 +27,11 @@ internal static class DetachedRigidMeshRenderChecks
         var snapshot=await new ArchiveReader().OpenAsync(indexPath,cancellationToken:token);
         var fixture=snapshot.IndexContentId switch
         {
-            "33bd9e829a2f5fe328914c51d9244f5fc57a4ec85e08e7830bb325f17eaf7569"=>("cube",24,36),
-            "401f8b7ee902cfb9585f916ad4deeb65436b876c9e54cf85eb931d1d619dd0c5"=>("prism",36,60),
-            "6261c691445b16fe0ff947bb496cd33e0656eafe25f25847dc3b9f4525236a4d"=>("column",72,132),
+            "33bd9e829a2f5fe328914c51d9244f5fc57a4ec85e08e7830bb325f17eaf7569"=>("cube",24,36,false),
+            "401f8b7ee902cfb9585f916ad4deeb65436b876c9e54cf85eb931d1d619dd0c5"=>("prism",36,60,false),
+            "6261c691445b16fe0ff947bb496cd33e0656eafe25f25847dc3b9f4525236a4d"=>("column",72,132,false),
+            "63dd3ed902a62a3771489ade9ac1e431a49a5e8edec1999636b42f8ca21bc11b"=>("prism",36,60,true),
+            "a7c23d8b784840dbd80ddccaecd287cb92967a5d18d163206195a96643db6526"=>("column",72,132,true),
             _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
         };
         if(snapshot.Records.Count!=2)
@@ -52,11 +54,16 @@ internal static class DetachedRigidMeshRenderChecks
                 var mesh=model.Meshes.Values.Single();var geometry=mesh.Geometry.Primitives.Single();
                 if(geometry.Positions.Count!=fixture.Item2||geometry.Indices.Count!=fixture.Item3||model.Materials.Values.Count(m=>m.PreparationComplete)!=1)
                     throw new InvalidDataException("Normal browser did not prepare the exact detached authored mesh.");
+                if(fixture.Item4&&!placementCapture)throw new InvalidDataException("Placed fixture requires explicit placement capture.");
+                using var placement=placementCapture?NativeRigidPlacementProjection.CreatePreview(model,
+                    NativeRigidPlacementProjection.Inspect(native.Directory,member.Identity,0,geometry.Bounds!,native.SourceExtents,token)):null;
+                if(placement!=null&&placement.Occurrences.Single().World.Translation!=(fixture.Item4?new Vector3(.4f,.3f,.2f):Vector3.Zero))
+                    throw new InvalidDataException("Native NODE placement differs from pinned fixture.");
                 using var service=new AssetViewportService();service.SetGpuMaximum(128L<<20);
                 await using var view=new AssetViewport{Width=Width,Height=Height};view.SetService(service);
                 var render=view.Viewport;render.ShowCoordinateSystem=false;render.ShowViewCube=false;
                 view.Measure(new Size(Width,Height));view.Arrange(new Rect(0,0,Width,Height));view.UpdateLayout();render.ApplyTemplate();
-                await view.LoadSnapshotAsync(model,token);
+                await view.LoadSnapshotAsync(placement??model,token);
                 var lo=geometry.Positions.Aggregate(Vector3.Min);var hi=geometry.Positions.Aggregate(Vector3.Max);
                 var center=(lo+hi)*.5f;float radius=Math.Max((hi-lo).Length(),.01f);float d=radius*1.35f;
                 void Camera(Vector3 offset)
@@ -86,6 +93,24 @@ internal static class DetachedRigidMeshRenderChecks
                     if(!first.AsSpan().SequenceEqual(repeat))throw new InvalidDataException("First camera render not stable.");
                     nodes[0].Visibility=Visibility.Collapsed;var empty=Capture();nodes[0].Visibility=Visibility.Visible;
                     if(!Capture().AsSpan().SequenceEqual(first))throw new InvalidDataException("Visible draw was not restored.");
+                    if(placementCapture)
+                    {
+                        int pixelStride=first.Length/(Width*Height);int pixels=0;long sx=0,sy=0;
+                        for(int i=0;i<Width*Height;i++)
+                        {
+                            int offset=i*pixelStride;
+                            if(first.AsSpan(offset,pixelStride*3/4).SequenceEqual(empty.AsSpan(offset,pixelStride*3/4)))continue;
+                            pixels++;sx+=i%Width;sy+=i/Width;
+                        }
+                        if(pixels<1000)throw new InvalidDataException("Placed native object is blank.");
+                        var backBuffer=host.RenderBuffer?.ColorBuffer?.Resource as D3D.Texture2D??throw new InvalidDataException("Render target unavailable.");
+                        string stage=fixture.Item4?"after":"before";
+                        Save(first,backBuffer.Description.Format,Path.Combine(output,$"detached-{fixture.Item1}-placement-{stage}.png"));
+                        Save(empty,backBuffer.Description.Format,Path.Combine(output,$"detached-{fixture.Item1}-placement-{stage}-empty.png"));
+                        Console.WriteLine($"PASS NATIVE NODE PLACEMENT {fixture.Item1} {stage}: pixels={pixels}, center={sx/(double)pixels:F3},{sy/(double)pixels:F3}, world={placement!.Occurrences.Single().World.Translation}, camera fixed, hash={Hash(first)}; no live game proof.");
+                    }
+                    else
+                    {
                     Camera(new(-d,d*.6f,d*.4f));var second=Capture();
                     int bpp=first.Length/(Width*Height),foreground=Changed(first,empty,bpp),changed=Changed(first,second,bpp);
                     if(foreground<1000||changed<1000)throw new InvalidDataException($"Detached mesh frame is blank or static: foreground={foreground}, angles={changed}.");
@@ -94,6 +119,7 @@ internal static class DetachedRigidMeshRenderChecks
                     Save(first,format,Path.Combine(output,$"detached-{fixture.Item1}-angle1.png"));
                     Save(second,format,Path.Combine(output,$"detached-{fixture.Item1}-angle2.png"));
                     Console.WriteLine($"PASS DETACHED AUTHORED NATIVE RENDER, {foreground} foreground pixels, {changed} cross-angle pixels, raw hash={Hash(first)} and {Hash(second)}, format={format}. No game render proof.");
+                    }
                 }
                 finally{host.EndD3D();}
                 await view.UnloadAsync();

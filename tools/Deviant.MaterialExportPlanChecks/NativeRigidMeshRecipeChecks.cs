@@ -40,6 +40,13 @@ internal static class NativeRigidMeshRecipeChecks
         using(var parsed2=NativeRigidMeshRecipe.Read(version2Wire,budget))
             if(parsed2.Receipt!=v2||!parsed2.AuthoredGlb.Span.SequenceEqual(authored))
                 throw new InvalidDataException("Version2 recipe wire differs.");
+        var v3=r with{Version=3,Placement=new(1,15005,"dc-object/2/2002/15005",h,.4f,.3f,.2f)};
+        byte[] version3Wire=Wire(JsonSerializer.Serialize(v3),authored);version3Wire[7]=(byte)'3';
+        using(var parsed3=NativeRigidMeshRecipe.Read(version3Wire,budget))
+            if(parsed3.Receipt!=v3)throw new InvalidDataException("Version3 receipt differs.");
+        byte[] missingPlacement=Wire(JsonSerializer.Serialize(v3 with{Placement=null}),authored);missingPlacement[7]=(byte)'3';Reject(missingPlacement);
+        byte[] wrongNode=Wire(JsonSerializer.Serialize(v3 with{Placement=v3.Placement! with{NodeId=99}}),authored);wrongNode[7]=(byte)'3';Reject(wrongNode);
+        byte[] zero=Wire(JsonSerializer.Serialize(v3 with{Placement=v3.Placement! with{DeltaX=0,DeltaY=0,DeltaZ=0}}),authored);zero[7]=(byte)'3';Reject(zero);
         var mismatched=good.ToArray();mismatched[7]=(byte)'2';Reject(mismatched);
         mismatched=version2Wire.ToArray();mismatched[7]=(byte)'3';Reject(mismatched);
         var changed=good.ToArray();changed[^1]^=1;Reject(changed);

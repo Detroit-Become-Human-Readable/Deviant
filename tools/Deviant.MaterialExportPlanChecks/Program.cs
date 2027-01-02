@@ -10,6 +10,10 @@ using Deviant.Core;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Textures;
 
+if(args is ["--check-placed-recipe",var placedRecipeSource,var unplacedRecipe])
+{
+    await PlacedMeshRecipeChecks.RunAsync(placedRecipeSource,unplacedRecipe);return;
+}
 if(args is ["--detached-node-translation",var translationIndex,var translatedRecipe])
 {
     await DetachedNodeTranslationChecks.RunAsync(translationIndex,translatedRecipe);return;
@@ -29,6 +33,14 @@ if(args is ["--variable-rigid",var rigidIndex,var variableFixtures])
 if(args is ["--check-fbx-adapter",var blenderExe,var authoredFixtures])
 {
     await AuthoredFbxAdapterChecks.RunAsync(blenderExe,authoredFixtures);return;
+}
+if(args is ["--preview-placed-rigid-archive",var placedSource,var placedRecipe,var placedDirectory])
+{
+    await NativeRigidArchivePreviewChecks.CreateFileFixtureAsync(placedSource,placedRecipe,placedDirectory,true);return;
+}
+if(args is ["--check-placed-rigid-archive",var placedOriginal,var placedReplay,var placedIndex])
+{
+    await NativeRigidArchivePreviewChecks.ColdVerifyAsync(placedOriginal,placedReplay,placedIndex,true);return;
 }
 if(args is ["--preview-rigid-archive",var sourceArchive,var authoredRecipe,var previewDirectory])
 {

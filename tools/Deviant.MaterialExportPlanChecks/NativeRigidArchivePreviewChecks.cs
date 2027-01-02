@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Numerics;
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
@@ -35,14 +36,14 @@ internal static class NativeRigidArchivePreviewChecks
         try{reader.InspectIdentityNamespaces(dep,snapshot,[3],new(true));throw new Exception("Canceled census accepted.");}catch(OperationCanceledException){}
         Word(68,0);try{reader.InspectIdentityNamespaces(dep,snapshot,[3]);throw new Exception("Broken owner accepted.");}catch(ArchiveException){}
         Console.WriteLine("PASS typed identity census: exact outer and nested maxima, absent/overflow types, duplicate/cancel/malformed owner refusal.");
-    }    internal static async Task CreateFileFixtureAsync(string sourceIndex,string recipePath,string outputDirectory)
+    }    internal static async Task CreateFileFixtureAsync(string sourceIndex,string recipePath,string outputDirectory,bool placed=false)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
         var budget=new AssetMemoryBudget(384L<<20);
         var source=await new ArchiveReader().OpenAsync(sourceIndex,cancellationToken:token);
         using(var recipe=NativeRigidMeshRecipe.Read(await ReadRecipe(recipePath,token),budget,token))
         {
-            var bundle=await NativeRigidArchivePreview.CreateAsync(source,recipe,budget,token);
+            var bundle=placed?await CreatePlacedFixtureAsync(source,recipe,budget,token):await NativeRigidArchivePreview.CreateAsync(source,recipe,budget,token);
             if(bundle.NativeWrite!="Unsupported"||bundle.CanRegisterLive||!bundle.RetailIdCollision||
                 bundle.NativeCompatibility!="Unverified"||bundle.Index.Length!=161||
                 bundle.ContainerRow.Offset!=2048||bundle.CatalogRow.Offset!=0)
@@ -68,14 +69,14 @@ internal static class NativeRigidArchivePreviewChecks
         if(budget.UsedBytes!=0)throw new InvalidDataException("Detached archive preview budget leaked.");
     }
 
-    internal static async Task ColdVerifyAsync(string sourceIndex,string recipePath,string previewIndex)
+    internal static async Task ColdVerifyAsync(string sourceIndex,string recipePath,string previewIndex,bool placed=false)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
         var budget=new AssetMemoryBudget(384L<<20);
         var source=await new ArchiveReader().OpenAsync(sourceIndex,cancellationToken:token);
         using(var recipe=NativeRigidMeshRecipe.Read(await ReadRecipe(recipePath,token),budget,token))
         {
-            var expected=await NativeRigidArchivePreview.CreateAsync(source,recipe,budget,token);
+            var expected=placed?await CreatePlacedFixtureAsync(source,recipe,budget,token):await NativeRigidArchivePreview.CreateAsync(source,recipe,budget,token);
             string sourceDepPath=Path.ChangeExtension(source.IndexPath,".dep");
             var stamp=new FileRevisionProvider().Capture(sourceDepPath);
             if(!stamp.Reliable||stamp.Length>64L<<20)throw new InvalidDataException("Source DEP census exceeds bound.");
@@ -136,6 +137,15 @@ internal static class NativeRigidArchivePreviewChecks
                 if(!actual.Positions.SequenceEqual(wanted.Positions)||!actual.Indices.SequenceEqual(wanted.Indices)||
                     !actual.Normals!.SequenceEqual(wanted.Normals!)||!actual.TextureCoordinates![0].SequenceEqual(wanted.TextureCoordinates![0]))
                     throw new InvalidDataException("Cold preview geometry differs from original authored recipe.");
+                if(placed)
+                {
+                    var placement=NativeRigidPlacementProjection.Inspect(lease.Directory,frame.Identity,0,
+                        actual.Bounds??throw new InvalidDataException("Geometry bounds missing."),[lease.StoredSource.Extent],token);
+                    if(placement.CatalogWorld.Translation!=new Vector3(.4f,.3f,.2f)||placement.NodePath.Count!=2||
+                        !placement.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal))
+                        throw new InvalidDataException("Cold native mesh entity placement differs.");
+                    Console.WriteLine($"COLD EXACT MODEL NODE: {placement.Node.MemberPath}; catalog-world {placement.CatalogWorld.Translation}; bounds {placement.WorldBounds}.");
+                }
                 lease.EnsureUnchanged();
                 Console.WriteLine($"COLD DETACHED ARCHIVE: {preview.Records.Count} rows, {proof.Matches.Count} native dependencies, {actual.Positions.Count} vertices, {actual.Indices.Count/3} triangles, exact native bytes={expected.ContainerSha256}; no game-load proof.");
             }
@@ -168,6 +178,24 @@ internal static class NativeRigidArchivePreviewChecks
             }
         }
         if(budget.UsedBytes!=0)throw new InvalidDataException("Cold preview budget leaked.");
+    }
+    private static async Task<NativeRigidArchiveBundle> CreatePlacedFixtureAsync(ArchiveSnapshot source,
+        NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,CancellationToken token)
+    {
+        if(recipe.Receipt.ContainerOrdinal!=39059||recipe.Receipt.NativeMeshId!=194069)
+            throw new InvalidDataException("Expected pinned menu prop fixture.");
+        var owner=new ResourceIdentity(source.IndexContentId,recipe.Receipt.ContainerOrdinal);
+        using var lease=await NativeContainerLease.OpenAsync(source,owner,budget,token);
+        var mesh=lease.Directory.Objects.Single(f=>f.NativeType==2130&&f.NativeId==recipe.Receipt.NativeMeshId);
+        if(!new NativeMeshDataReader().TryRead(mesh,out var metadata,out _,token)||metadata==null)
+            throw new InvalidDataException("Original mesh metadata missing.");
+        using var gpu=await NativeGpuReader.ReadAsync(lease,mesh.Identity,token);
+        var primitive=new NativeMeshGeometryDecoder().Decode(metadata,gpu.Decoded.Value!.DecodedPrefix,0,token).Primitives.Single();
+        var placement=NativeRigidPlacementProjection.Inspect(lease.Directory,mesh.Identity,0,primitive.Bounds!,[lease.StoredSource.Extent],token);
+        if(placement.CatalogWorld!=Matrix4x4.Identity||!placement.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal))
+            throw new InvalidDataException("Pinned original placement differs.");
+        lease.EnsureUnchanged();
+        return await NativeRigidArchivePreview.CreatePlacedAsync(source,recipe,placement.Node,new(.4f,.3f,.2f),budget,token);
     }
     private static async Task<byte[]> ReadRecipe(string path,CancellationToken token)
     {

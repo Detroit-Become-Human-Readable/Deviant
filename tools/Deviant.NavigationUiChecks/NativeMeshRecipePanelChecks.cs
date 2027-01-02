@@ -1,4 +1,5 @@
 using System.IO;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
@@ -92,10 +93,37 @@ internal static class NativeMeshRecipePanelChecks
                     return Task.CompletedTask;
                 };
                 await Click(panel.Preview);
-                Need(shown&&panel.HasRecipe&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual prepared preview failed: "+panel.Status.Text);                foreach(int width in new[]{280,540})
+                Need(shown&&panel.HasRecipe&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual prepared preview failed: "+panel.Status.Text);
+                panel.OffsetX.Text=".4";panel.OffsetY.Text=".3";panel.OffsetZ.Text=".2";
+                await Click(panel.ApplyPlacement);
+                Need(panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal)&&panel.Details.Text.Contains("Local offset: 0.4, 0.3, 0.2",StringComparison.Ordinal),
+                    "Placed recipe failed: "+panel.Status.Text);
+                shown=false;
+                panel.PresentPreview=(preview,ct)=>
+                {
+                    ct.ThrowIfCancellationRequested();shown=true;var occurrence=preview.Occurrences.Single();
+                    Need(occurrence.World.Translation==new Vector3(.4f,.3f,.2f)&&
+                        occurrence.Node.MemberPath!.EndsWith("/2002/15005",StringComparison.Ordinal)&&
+                        occurrence.Entity.MemberPath!.EndsWith("/2009/10151",StringComparison.Ordinal)&&
+                        preview.IncompletePreviewReason?.Contains("Detached catalog-local",StringComparison.Ordinal)==true&&
+                        preview.Meshes.Values.Single().Geometry.Primitives.Single().Positions.Count==expectedVertices,
+                        "Placed UI preview did not project exact native NODE.");
+                    return Task.CompletedTask;
+                };
+                await Click(panel.Preview);Need(shown&&panel.Status.Text.StartsWith("Validated",StringComparison.Ordinal),"Actual placed preview failed: "+panel.Status.Text);
+                string placedTarget=Path.Combine(output,light?"light-placed.dmsh":"dark-placed.dmsh");
+                panel.ChooseOutput=()=>placedTarget;await Click(panel.Save);
+                byte[] placedBytes=File.ReadAllBytes(placedTarget);
+                using(var placed=NativeRigidMeshRecipe.Read(placedBytes,budget,token))
+                {
+                    Need(placed.Receipt.Version==3&&placed.Receipt.Placement?.Delta==new Vector3(.4f,.3f,.2f),"Placed UI save differs.");
+                    var replay=await placed.ReplayArchiveAsync(source,budget,token);
+                    Need(NativeRigidPlacementProjection.InspectCandidate(replay,token).CatalogWorld.Translation==new Vector3(.4f,.3f,.2f),"Placed UI recipe did not replay.");
+                }
+                foreach(int width in new[]{280,540})
                 {
                     var size=new Size(width,580);panel.Measure(size);panel.Arrange(new Rect(size));panel.UpdateLayout();
-                    foreach(var control in new[]{panel.Choose,panel.Preview,panel.Save,panel.Cancel})
+                    foreach(var control in new Control[]{panel.Choose,panel.ApplyPlacement,panel.ResetPlacement,panel.OffsetX,panel.OffsetY,panel.OffsetZ,panel.Preview,panel.Save,panel.Cancel})
                     {
                         var bounds=control.TransformToAncestor(panel).TransformBounds(new Rect(control.RenderSize));
                         Need(bounds.Width>0&&bounds.Height>0&&new Rect(size).Contains(bounds),"Clipped mesh recipe control.");
@@ -105,6 +133,15 @@ internal static class NativeMeshRecipePanelChecks
                     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(raster));
                     using var file=new FileStream(Path.Combine(output,$"mesh-recipe-{(light?"light":"dark")}-{width}.png"),FileMode.CreateNew,FileAccess.Write);png.Save(file);
                 }
+                panel.OffsetX.Text="NaN";await Click(panel.ApplyPlacement);
+                Need(panel.Status.Text.Contains("previous recipe is unchanged",StringComparison.Ordinal)&&panel.Save.IsEnabled,
+                    "Invalid position discarded validated draft.");
+                string retainedTarget=Path.Combine(output,light?"light-retained.dmsh":"dark-retained.dmsh");
+                panel.ChooseOutput=()=>retainedTarget;await Click(panel.Save);
+                Need(File.ReadAllBytes(retainedTarget).SequenceEqual(placedBytes),"Invalid position altered previous recipe.");
+                await Click(panel.ResetPlacement);
+                Need(panel.Status.Text.Contains("offset cleared",StringComparison.Ordinal),"Reset placement failed: "+panel.Status.Text);
+                Console.WriteLine("PASS applied actual native local offset, previewed, saved, invalid input retained previous and zero reset.");
                 var originalBuild=panel.Build;
                 panel.Build=async(_,_,_,_,_,ct)=>
                 {await Task.Delay(Timeout.InfiniteTimeSpan,ct);throw new InvalidOperationException("Cancellation never delivered.");};

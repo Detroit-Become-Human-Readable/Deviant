@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Numerics;
 using System.Windows;
 using System.Windows.Automation;
@@ -17,6 +18,11 @@ internal sealed class NativeMeshRecipePanel:UserControl
 {
     internal readonly Button Choose=new(){Content="Choose GLB or FBX…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Preview=new(){Content="Preview validated mesh",Margin=new Thickness(0,4,0,4)};
+    internal readonly Button ApplyPlacement=new(){Content="Apply offset",Margin=new Thickness(0,4,4,4)};
+    internal readonly Button ResetPlacement=new(){Content="Reset",Margin=new Thickness(0,4,0,4)};
+    internal readonly TextBox OffsetX=new(){Text="0",Margin=new Thickness(0,0,4,0)};
+    internal readonly TextBox OffsetY=new(){Text="0",Margin=new Thickness(0,0,4,0)};
+    internal readonly TextBox OffsetZ=new(){Text="0"};
     internal readonly Button Save=new(){Content="Save mesh recipe…",Margin=new Thickness(0,4,0,4)};
     internal readonly Button Cancel=new(){Content="Cancel",Margin=new Thickness(0,4,0,4)};
     internal readonly TextBlock Status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0)};
@@ -38,6 +44,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
     private IDisposable? retained;
     private byte[]? recipe;
     private bool busy;
+    private int preparedVertices,preparedTriangles;
     private long generation;
     internal bool HasRecipe=>recipe!=null;
 
@@ -49,7 +56,20 @@ internal sealed class NativeMeshRecipePanel:UserControl
         stack.Children.Add(new TextBlock{Text="Static mesh replacement",FontWeight=FontWeights.SemiBold,
             FontSize=16,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,5)});
         stack.Children.Add(new TextBlock{Text="Import an authored GLB or FBX. FBX uses your trusted local Blender installation. Select a supported original rigid mesh, then import a single-part static replacement with normals and UVs.",TextWrapping=TextWrapping.Wrap});
-        stack.Children.Add(Choose);stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
+        stack.Children.Add(Choose);
+        stack.Children.Add(new TextBlock{Text="Placement offset (local X, Y, Z)",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,2)});
+        var fields=new Grid();
+        foreach(var box in new[]{OffsetX,OffsetY,OffsetZ})
+        {
+            fields.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(box,fields.Children.Count);fields.Children.Add(box);
+        }
+        AutomationProperties.SetName(OffsetX,"Local offset X");AutomationProperties.SetName(OffsetY,"Local offset Y");
+        AutomationProperties.SetName(OffsetZ,"Local offset Z");
+        stack.Children.Add(fields);var placementActions=new Grid();
+        placementActions.ColumnDefinitions.Add(new ColumnDefinition());placementActions.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(70)});
+        Grid.SetColumn(ResetPlacement,1);placementActions.Children.Add(ApplyPlacement);placementActions.Children.Add(ResetPlacement);stack.Children.Add(placementActions);
+        stack.Children.Add(Preview);stack.Children.Add(Save);stack.Children.Add(Cancel);
         stack.Children.Add(Status);stack.Children.Add(Details);
         stack.Children.Add(new TextBlock{Text="The recipe contains your authored mesh and source fingerprints. It does not include original game assets, modify the game or install a mod.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});
         Content=new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -73,6 +93,8 @@ internal sealed class NativeMeshRecipePanel:UserControl
         };
         PresentPreview=ShowPreviewAsync;
         Preview.Click+=(_,_)=>Running=PreviewAsync();
+        ApplyPlacement.Click+=(_,_)=>Running=ApplyPlacementAsync();
+        ResetPlacement.Click+=(_,_)=>{SetOffset(Vector3.Zero);Running=ApplyPlacementAsync();};
         Choose.Click+=(_,_)=>{var path=ChooseInput();if(path!=null)Running=PrepareAsync(path);};
         Save.Click+=(_,_)=>{var path=ChooseOutput();if(path!=null)Running=ExportAsync(path);};
         Cancel.Click+=(_,_)=>pending?.Cancel();
@@ -138,9 +160,10 @@ internal sealed class NativeMeshRecipePanel:UserControl
             operation.Token.ThrowIfCancellationRequested();
             if(current!=generation)return;
             var replacement=memory.Reserve(result.LongLength,"prepared mesh recipe");
-            ResetRecipe();retained=replacement;recipe=result;
+            ResetRecipe();retained=replacement;recipe=result;preparedVertices=counts.Vertices;preparedTriangles=counts.Triangles;
+            SetOffset(Vector3.Zero);
             Status.Text="Validated. Ready to save the detached recipe.";
-            Details.Text=$"{counts.Vertices:N0} vertices | {counts.Triangles:N0} triangles | {result.Length:N0} bytes. In-game compatibility not verified.";
+            Describe(Vector3.Zero);
         }
         catch(OperationCanceledException){if(current==generation)Status.Text=recipe!=null?"Cancelled. Previous recipe remains ready.":"Cancelled.";}
         catch(Exception error) when(error is not OutOfMemoryException and not StackOverflowException)
@@ -148,6 +171,47 @@ internal sealed class NativeMeshRecipePanel:UserControl
         finally{if(ReferenceEquals(pending,operation))pending=null;busy=false;Refresh();}
     }
 
+    internal async Task ApplyPlacementAsync()
+    {
+        if(busy||archive is not {} src||recipe is not {} bytes||budget is not {} memory)return;
+        if(!float.TryParse(OffsetX.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out float x)||
+            !float.TryParse(OffsetY.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out float y)||
+            !float.TryParse(OffsetZ.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out float z)||
+            !float.IsFinite(x)||!float.IsFinite(y)||!float.IsFinite(z)||Math.Abs(x)>10000||Math.Abs(y)>10000||Math.Abs(z)>10000)
+        {Status.Text="Enter finite local offsets between -10000 and 10000. The previous recipe is unchanged.";return;}
+        var delta=new Vector3(x,y,z);
+        var current=++generation;using var operation=new CancellationTokenSource();pending=operation;busy=true;Refresh();
+        Status.Text="Validating the exact native mesh entity and placement.";
+        try
+        {
+            byte[] result=await Task.Run(async()=>
+            {
+                using var original=NativeRigidMeshRecipe.Read(bytes,memory,operation.Token);
+                return await original.WithPlacementAsync(src,delta,memory,operation.Token).ConfigureAwait(false);
+            },operation.Token);
+            operation.Token.ThrowIfCancellationRequested();if(current!=generation)return;
+            using var checkedRecipe=NativeRigidMeshRecipe.Read(result,memory,operation.Token);
+            if((checkedRecipe.Receipt.Placement?.Delta??Vector3.Zero)!=delta)
+                throw new InvalidDataException("Validated placement does not match the requested offset.");
+            var held=memory.Reserve(result.LongLength,"prepared placed mesh recipe");
+            ResetRecipe();retained=held;recipe=result;SetOffset(delta);Describe(delta);
+            Status.Text=delta==Vector3.Zero?"Validated. Local offset cleared.":"Validated. Local offset saved in the detached recipe.";
+        }
+        catch(OperationCanceledException){if(current==generation)Status.Text="Cancelled. Previous recipe remains ready.";}
+        catch(Exception error) when(error is not OutOfMemoryException and not StackOverflowException)
+        {if(current==generation)Status.Text="Unable to apply placement: "+error.Message+" Previous recipe remains ready.";}
+        finally{if(ReferenceEquals(pending,operation))pending=null;busy=false;Refresh();}
+    }
+    private void SetOffset(Vector3 delta)
+    {
+        OffsetX.Text=delta.X.ToString("G",CultureInfo.InvariantCulture);OffsetY.Text=delta.Y.ToString("G",CultureInfo.InvariantCulture);
+        OffsetZ.Text=delta.Z.ToString("G",CultureInfo.InvariantCulture);
+    }
+    private void Describe(Vector3 delta)
+    {
+        Details.Text=$"{preparedVertices:N0} vertices | {preparedTriangles:N0} triangles | {recipe?.Length??0:N0} bytes. "+
+            (delta==Vector3.Zero?"No local offset. ":$"Local offset: {delta.X:G}, {delta.Y:G}, {delta.Z:G}. ")+"In-game compatibility not verified.";
+    }
     internal async Task PreviewAsync()
     {
         if(busy||archive is not {} src||recipe is not {} bytes||sourceModel is not {} model||budget is not {} memory)return;
@@ -155,11 +219,14 @@ internal sealed class NativeMeshRecipePanel:UserControl
         Status.Text="Preparing detached native mesh preview…";
         try
         {
-            var candidate=await Task.Run(async()=>
+            var prepared=await Task.Run(async()=>
             {
                 using var package=NativeRigidMeshRecipe.Read(bytes,memory,operation.Token);
-                return await package.ReplayArchiveAsync(src,memory,operation.Token).ConfigureAwait(false);
+                var candidate=await package.ReplayArchiveAsync(src,memory,operation.Token).ConfigureAwait(false);
+                var nativePlacement=package.Receipt.Placement==null?null:NativeRigidPlacementProjection.InspectCandidate(candidate,operation.Token);
+                return (Candidate:candidate,Placement:nativePlacement);
             },operation.Token);
+            var candidate=prepared.Candidate;
             operation.Token.ThrowIfCancellationRequested();
             if(current!=generation)return;
             var original=model.Meshes.Values.Single();
@@ -188,8 +255,10 @@ internal sealed class NativeMeshRecipePanel:UserControl
             {
                 IncompletePreviewReason="Detached authored replacement only. Not a live scene or installed resource."
             };
-            Status.Text="Showing validated detached mesh. The original model is unchanged.";
-            await PresentPreview(preview,operation.Token);
+            using var placed=prepared.Placement==null?null:NativeRigidPlacementProjection.CreatePreview(preview,prepared.Placement);
+            Status.Text=placed==null?"Showing validated detached mesh. The original model is unchanged.":
+                "Showing validated catalog-local placement. The original model is unchanged.";
+            await PresentPreview(placed??preview,operation.Token);
             if(current==generation)Status.Text="Validated. Ready to save the detached recipe.";
         }
         catch(OperationCanceledException){if(current==generation)Status.Text="Preview cancelled. The recipe remains ready.";}
@@ -230,7 +299,7 @@ internal sealed class NativeMeshRecipePanel:UserControl
     internal async Task DetachAsync()
     {
         ++generation;pending?.Cancel();try{await Running;}catch{}
-        archive=null;catalog=null;mesh=null;budget=null;sourceModel=null;sourceModelLease?.Dispose();sourceModelLease=null;ResetRecipe();Status.Text=Details.Text="";Refresh();
+        archive=null;catalog=null;mesh=null;budget=null;sourceModel=null;sourceModelLease?.Dispose();sourceModelLease=null;ResetRecipe();preparedVertices=preparedTriangles=0;SetOffset(Vector3.Zero);Status.Text=Details.Text="";Refresh();
     }
 
     private static async Task WriteNewRecipeAsync(string sourceRoot,string path,byte[] bytes,CancellationToken token)
@@ -255,5 +324,9 @@ internal sealed class NativeMeshRecipePanel:UserControl
         finally{if(created)File.Delete(temporary);}
     }
     private void ResetRecipe(){recipe=null;retained?.Dispose();retained=null;}
-    private void Refresh(){Choose.IsEnabled=archive!=null&&!busy;Preview.IsEnabled=recipe!=null&&!busy;Save.IsEnabled=recipe!=null&&!busy;Cancel.IsEnabled=busy;}
+    private void Refresh()
+    {
+        Choose.IsEnabled=archive!=null&&!busy;Preview.IsEnabled=recipe!=null&&!busy;Save.IsEnabled=recipe!=null&&!busy;Cancel.IsEnabled=busy;
+        ResetPlacement.IsEnabled=ApplyPlacement.IsEnabled=OffsetX.IsEnabled=OffsetY.IsEnabled=OffsetZ.IsEnabled=recipe!=null&&!busy;
+    }
 }
