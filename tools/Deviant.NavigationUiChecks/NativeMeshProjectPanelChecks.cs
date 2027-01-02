@@ -1,4 +1,5 @@
 using System.IO;
+using System.Numerics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -33,6 +34,9 @@ internal static class NativeMeshProjectPanelChecks
         var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         Directory.CreateDirectory(output);
         byte[] projectWire=await File.ReadAllBytesAsync(expected,token);
+        NativeRigidMeshReceipt[] requested;
+        using(var project=NativeRigidMeshProject.Read(projectWire,budget,token))requested=project.Receipts.ToArray();
+        bool placed=requested.Any(r=>r.Placement!=null);
         string corrupt=Path.Combine(output,"corrupt.dmproj");var damaged=projectWire.ToArray();damaged[^1]^=1;
         using(var f=new FileStream(corrupt,FileMode.CreateNew,FileAccess.Write))f.Write(damaged);
         var tmpBefore=Directory.GetDirectories(Path.GetTempPath(),"deviant-mesh-project-*").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -60,6 +64,20 @@ internal static class NativeMeshProjectPanelChecks
                 {
                     Need(snapshot.Meshes.Count==2&&snapshot.Materials.Count==2&&snapshot.Materials.Values.All(m=>m.PreparationComplete),"Both meshes/materials not presented.");
                     Need(snapshot.Meshes.Values.Select(m=>m.Geometry.Primitives.Single().Positions.Count).Order().SequenceEqual(new[]{36,72}),"Unexpected preview geometry.");
+                    if(placed)
+                    {
+                        Need(snapshot.IncompletePreviewReason?.Contains("catalog-local",StringComparison.Ordinal)==true&&
+                            snapshot.Occurrences.Count==2,"Placed project preview mislabeled.");
+                        foreach(var receipt in requested)
+                        {
+                            var mesh=snapshot.Meshes.Values.Single(m=>m.Identity.MemberPath!.EndsWith("/2130/"+receipt.NativeMeshId,StringComparison.Ordinal));
+                            var occurrence=snapshot.Occurrences.Single(o=>o.GeometryKey==mesh.Key);
+                            Need((occurrence.World.Translation-(receipt.Placement?.Delta??Vector3.Zero)).Length()<.0001f&&
+                                occurrence.PlacementOrigin==RenderPlacementOrigin.SceneOccurrence&&!occurrence.SourceVisibilityKnown,
+                                "Placed project lost native source coordinates.");
+                        }
+                    }
+                    else Need(snapshot.Occurrences.All(o=>o.PlacementOrigin==RenderPlacementOrigin.ModelLocal),"Pure mesh project changed preview coordinate mode.");
                     presented=true;return Task.CompletedTask;
                 };
                 await Click(panel.PreviewProject);Need(presented&&panel.ProjectStatus.Text.StartsWith("Validated",StringComparison.Ordinal),"Preview failed: "+panel.ProjectStatus.Text);

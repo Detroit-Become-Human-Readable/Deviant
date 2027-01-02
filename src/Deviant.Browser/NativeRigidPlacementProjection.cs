@@ -116,6 +116,44 @@ public static class NativeRigidPlacementProjection
             IncompletePreviewReason="Detached catalog-local native NODE placement. Not installed or verified in the game."
         };
     }
+    /// <summary>Once a detached project contains placement, use each native mesh
+    /// entity's actual catalog-local transform, including unchanged sibling nodes.
+    /// No model-local occurrence is mixed with catalog-local coordinates.</summary>
+    public static RenderAssetSnapshot CreateBatchPreview(RenderAssetSnapshot model,
+        NativeObjectDirectoryDocument directory,IReadOnlyList<NativeRigidMeshReceipt> receipts,
+        IReadOnlyList<SourceExtent> physical,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(model);ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(receipts);ArgumentNullException.ThrowIfNull(physical);
+        token.ThrowIfCancellationRequested();
+        if(model.Revision!=directory.Revision||receipts.Count is <2 or >16||
+            receipts.Count!=model.Meshes.Count||receipts.Select(x=>x.NativeMeshId).Distinct().Count()!=receipts.Count||
+            !receipts.Any(x=>x.Placement!=null))
+            throw Bad("Placed project does not match the prepared models.");
+        var occurrences=new List<RenderOccurrence>();
+        foreach(var receipt in receipts.OrderBy(x=>x.NativeMeshId))
+        {
+            token.ThrowIfCancellationRequested();
+            var member=directory.Objects.SingleOrDefault(x=>x.NativeType==2130&&x.NativeId==receipt.NativeMeshId)
+                ??throw Bad("Project mesh unavailable.");
+            var mesh=model.Meshes.Values.SingleOrDefault(x=>x.Identity==member.Identity)
+                ??throw Bad("Project mesh was not prepared.");
+            if(mesh.Geometry.Primitives is not [var part]||part.Bounds==null||
+                model.Occurrences.Count(x=>x.GeometryKey==mesh.Key)!=1)
+                throw Bad("Project mesh has an unqualified geometry binding.");
+            var placement=Inspect(directory,mesh.Identity,mesh.GroupIndex,part.Bounds,physical,token);
+            if(receipt.Placement is {} target&&placement.Node.MemberPath!=target.NodeMemberPath)
+                throw Bad("Project placement no longer matches its native NODE.");
+            occurrences.Add(new("detached-native-placement/"+mesh.Key,placement.Entity,placement.Node,
+                "Detached catalog-local placement",mesh.Key,placement.CatalogWorld,placement.WorldBounds,placement.NodePath)
+            {SourceVisibilityKnown=false,SourceVisible=true,NativeFlags=placement.NativeFlags});
+        }
+        var bounds=new GeometryBounds(occurrences.Select(x=>x.WorldBounds.Minimum).Aggregate(Vector3.Min),
+            occurrences.Select(x=>x.WorldBounds.Maximum).Aggregate(Vector3.Max));
+        return new(model.Revision,model.Meshes,occurrences.AsReadOnly(),model.Materials,bounds,model.Issues,[],
+            new(0,0,0,occurrences.Count,1,0),model.SourceExtents,model.MemoryBudget,[model.AcquireLease()])
+        {IncompletePreviewReason="Detached catalog-local native NODE placements. Not installed or verified in the game."};
+    }
     private static GeometryBounds TransformBounds(GeometryBounds bounds,Matrix4x4 world)
     {
         var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);

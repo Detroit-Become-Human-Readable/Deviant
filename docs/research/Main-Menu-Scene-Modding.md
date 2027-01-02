@@ -499,3 +499,41 @@ in the list. The already-loaded class objects may win, and
 archive-removal cleanup can resolve class-global IDs. Fresh
 collision-free identities and verified owned lifetime remain
 required before attempting a runtime custom asset.
+
+### Portable multi-mesh project with actual NODE placement
+
+DMSHPRJ1 now accepts distinct v2 or v3-over-v2 recipes for one
+exact original native container, retaining the complete child
+wire bytes and optional fields. It refuses two placement edits
+to the same NODE and unsupported underlying mesh versions.
+All original recipe preimages are independently replayed against
+the original before any composed edit. Geometry is rewritten
+first; sorted distinct raw NODE translations follow, preserving
+all selected/unselected GPU packages and unrelated payloads.
+Legacy pure geometry projects retain model-local preview mode.
+A project containing a placement uses each mesh's actual
+catalog-local native entity/NODE transform, including a sibling
+with no explicit offset; it never mixes coordinate modes.
+
+Two real authored meshes in 111405 now coexist with independent
+native positions (-2,.25,0) and (2,.5,0). Exact cold re-read
+confirmed the positions (float rounding), disjoint world bounds,
+two complete materials and unchanged all headers/GPU suffix/DEP
+relative to the pure mesh project. Only the two selected raw
+NODE translation fields changed. Mixed placed/unplaced replay
+retained the second at original (0,0,0). Full candidate SHA
+b736545bae6f9299ca53b7a0028be9711163f9fed2065795b8120dd66165650d,
+index c8ae7e894c56b8922bd9b3e4c6a3995e55dd938a72b64e87259835f4e7e50d68;
+mixed candidate c2741c822c27389bd97a5aa6de672ff263403114dba25200717fee8c2298c562,
+index 6ba9a3651097c0cbf5240627ebf4b81fd75a2cc8fcb20195fc2b50bcf454ad9b.
+
+The same cold project rendered both models simultaneously on
+RTX 4080: 9,563 and 12,286 isolated foreground pixels, zero
+silhouette overlap, 21,849 combined pixels, 47,894 cross-angle
+pixels, stable repeat and restored visible state, zero retained
+CPU budget. Both real WPF themes and 280/540 widths passed
+combine/save/reopen/preview and invalid/duplicate/cancel
+preservation, including correct coordinate mode. Pure mesh
+project UI and previous exact GPU hashes still pass. Full
+default material/export suite passes, no build warnings.
+Neither preview is a live in-game scene or installed mod.

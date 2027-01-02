@@ -41,6 +41,7 @@ internal static class DetachedRigidMeshRenderChecks
             "5c5d623fa772a5b56fa1a011cf1d95857e85e0b6336d13c3d326799ac1bd8426" => ("combined-batch",108,192,false),
             "e31491f92cedf6c0fb370f6c2bce6bd742d3bfd2f6897c6b8d0f69be446f0ba5"=>("prism-pivot",36,60,true),
             "c204e76c9f0730285d74baa79a484fd92ec2ceba033a8ad6282cb82d4f540660"=>("column-pivot",72,132,true),
+            "c8ae7e894c56b8922bd9b3e4c6a3995e55dd938a72b64e87259835f4e7e50d68"=>("placed-batch",108,192,false),
             _=>throw new InvalidDataException("Expected a pinned detached local fixture.")
         };
         if(snapshot.Records.Count!=2)
@@ -57,7 +58,8 @@ internal static class DetachedRigidMeshRenderChecks
             using(var native=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,1),budget,token))
             {
                 uint nativeId=fixture.Item1 switch{"prism-broad"=>194092u,"column-broad"=>194093u,"prism-two-segment" or "column-two-segment"=>227767u,"prism-four-package" or "prism-pivot"=>189577u,"column-four-package" or "column-pivot"=>194742u,_=>194069u};
-                bool batch=fixture.Item1=="combined-batch";
+                bool placedBatch=fixture.Item1=="placed-batch";
+                bool batch=placedBatch||fixture.Item1=="combined-batch";
                 var nativeIds=batch?new[]{189577u,194742u}:new[]{nativeId};
                 var members=nativeIds.Select(id=>native.Directory.Objects.Single(x=>x.NativeType==2130&&x.NativeId==id)).ToArray();
                 var member=members[0];
@@ -70,16 +72,21 @@ internal static class DetachedRigidMeshRenderChecks
                     primitives.Sum(x=>x.Indices.Count)!=fixture.Item3||model.Materials.Values.Count(m=>m.PreparationComplete)!=members.Length)
                     throw new InvalidDataException("Normal browser did not prepare the exact detached authored mesh.");
                 if(fixture.Item4&&!placementCapture)throw new InvalidDataException("Placed fixture requires explicit placement capture.");
-                using var placement=placementCapture?NativeRigidPlacementProjection.CreatePreview(model,
+                using var project=placedBatch?NativeRigidMeshProject.Read(await File.ReadAllBytesAsync(
+                    Path.Combine(Directory.GetParent(Path.GetDirectoryName(Path.GetFullPath(indexPath))!)!.FullName,"placed-project.dmproj"),token),budget,token):null;
+                using var placement=placedBatch?NativeRigidPlacementProjection.CreateBatchPreview(model,native.Directory,project!.Receipts,native.SourceExtents,token):
+                    placementCapture?NativeRigidPlacementProjection.CreatePreview(model,
                     NativeRigidPlacementProjection.Inspect(native.Directory,member.Identity,0,geometry.Bounds!,native.SourceExtents,token)):null;
-                if(placement!=null&&(placement.Occurrences.Single().World.Translation-(fixture.Item4?new Vector3(.4f,.3f,.2f):Vector3.Zero)).Length()>(fixture.Item1.EndsWith("-pivot",StringComparison.Ordinal)?.0001f:0))
+                if(placement!=null&&!placedBatch&&(placement.Occurrences.Single().World.Translation-(fixture.Item4?new Vector3(.4f,.3f,.2f):Vector3.Zero)).Length()>(fixture.Item1.EndsWith("-pivot",StringComparison.Ordinal)?.0001f:0))
                     throw new InvalidDataException("Native NODE placement differs from pinned fixture.");
+                if(placedBatch&&(placement!.Occurrences.Count!=2||placement.Occurrences[0].WorldBounds.Maximum.X>=placement.Occurrences[1].WorldBounds.Minimum.X))
+                    throw new InvalidDataException("Placed project does not have two distinct native bounds.");
                 using var service=new AssetViewportService();service.SetGpuMaximum(128L<<20);
                 await using var view=new AssetViewport{Width=Width,Height=Height};view.SetService(service);
                 var render=view.Viewport;render.ShowCoordinateSystem=false;render.ShowViewCube=false;
                 view.Measure(new Size(Width,Height));view.Arrange(new Rect(0,0,Width,Height));view.UpdateLayout();render.ApplyTemplate();
                 await view.LoadSnapshotAsync(placement??model,token);
-                var points=primitives.SelectMany(x=>x.Positions);var lo=points.Aggregate(Vector3.Min);var hi=points.Aggregate(Vector3.Max);
+                var points=primitives.SelectMany(x=>x.Positions);var lo=placedBatch?placement!.Region.Minimum:points.Aggregate(Vector3.Min);var hi=placedBatch?placement!.Region.Maximum:points.Aggregate(Vector3.Max);
                 var center=(lo+hi)*.5f;float radius=Math.Max((hi-lo).Length(),.01f);float d=radius*1.35f;
                 void Camera(Vector3 offset)
                 {
@@ -111,14 +118,24 @@ internal static class DetachedRigidMeshRenderChecks
                     if(batch)
                     {
                         var texture=host.RenderBuffer?.ColorBuffer?.Resource as D3D.Texture2D??throw new InvalidDataException("Missing render target.");
+                        var isolatedFrames=new List<byte[]>();
                         for(int i=0;i<nodes.Length;i++)
                         {
                             nodes[i].Visibility=Visibility.Visible;
-                            var isolated=Capture();nodes[i].Visibility=Visibility.Collapsed;
+                            var isolated=Capture();nodes[i].Visibility=Visibility.Collapsed;isolatedFrames.Add(isolated);
                             int pixels=Changed(isolated,empty,isolated.Length/(Width*Height));
                             if(pixels<1000)throw new InvalidDataException("A batch mesh rendered blank.");
                             Save(isolated,texture.Description.Format,Path.Combine(output,$"detached-batch-mesh{i+1}.png"));
                             Console.WriteLine($"PASS BATCH DRAW {i+1}: {pixels} pixels.");
+                        }
+                        if(placedBatch)
+                        {
+                            int stride=empty.Length/(Width*Height),overlap=0;
+                            for(int at=0;at<empty.Length;at+=stride)
+                                if(!isolatedFrames[0].AsSpan(at,stride*3/4).SequenceEqual(empty.AsSpan(at,stride*3/4))&&
+                                    !isolatedFrames[1].AsSpan(at,stride*3/4).SequenceEqual(empty.AsSpan(at,stride*3/4)))overlap++;
+                            if(overlap>50)throw new InvalidDataException("Placed project silhouettes overlap: "+overlap);
+                            Console.WriteLine($"PASS PLACED BATCH distinct silhouettes, overlap={overlap}.");
                         }
                     }
                     foreach(var node in nodes)node.Visibility=Visibility.Visible;

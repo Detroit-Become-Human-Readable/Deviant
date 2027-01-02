@@ -28,7 +28,7 @@ internal sealed partial class NativeMeshRecipePanel
     private void AddProjectControls(StackPanel stack)
     {
         var projectStack=new StackPanel{Margin=new Thickness(4)};
-        projectStack.Children.Add(new TextBlock{Text="Combine two or more saved .dmsh files from the same native container. The portable project keeps the original game unchanged.",TextWrapping=TextWrapping.Wrap});
+        projectStack.Children.Add(new TextBlock{Text="Combine two or more saved .dmsh files from the same native container. Saved local offsets are retained. The original game is unchanged.",TextWrapping=TextWrapping.Wrap});
         foreach(var button in new[]{CombineProject,OpenProject,PreviewProject,SaveProject})projectStack.Children.Add(button);
         projectStack.Children.Add(ProjectStatus);ProjectSection.Content=projectStack;stack.Children.Add(ProjectSection);
         AutomationProperties.SetLiveSetting(ProjectStatus,AutomationLiveSetting.Polite);
@@ -130,7 +130,7 @@ internal sealed partial class NativeMeshRecipePanel
             var prepared=await Task.Run(async()=>
             {
                 using var project=NativeRigidMeshProject.Read(wire,memory,operation.Token);
-                return (Bundle:await project.ReplayAsync(source,memory,operation.Token).ConfigureAwait(false),Ids:project.Receipts.Select(r=>r.NativeMeshId).ToArray());
+                return (Bundle:await project.ReplayAsync(source,memory,operation.Token).ConfigureAwait(false),Receipts:project.Receipts.ToArray());
             },operation.Token);
             operation.Token.ThrowIfCancellationRequested();if(current!=generation)return;
             // Small local scratch archive, never registered in the game. Hold all resources
@@ -159,12 +159,16 @@ internal sealed partial class NativeMeshRecipePanel
             await using(var textures=new NativeTextureSession(catalogs))
             using(var native=await NativeContainerLease.OpenMetadataAsync(preview,new(preview.IndexContentId,1),memory,operation.Token))
             {
-                var selections=prepared.Ids.Select(id=>new NativeModelSelection(native.Directory.Objects.Single(f=>f.NativeType==2130&&f.NativeId==id).Identity,0)).ToArray();
+                var selections=prepared.Receipts.Select(r=>r.NativeMeshId).Select(id=>new NativeModelSelection(native.Directory.Objects.Single(f=>f.NativeType==2130&&f.NativeId==id).Identity,0)).ToArray();
                 using var rendered=await new NativeModelSession(textures,memory).LoadSnapshotAsync(native,new(preview.IndexContentId,0),selections,token:operation.Token);
                 if(rendered.Meshes.Count!=selections.Length||rendered.Materials.Values.Any(m=>!m.PreparationComplete))
                     throw new InvalidDataException("Not every selected mesh and material could be prepared.");
-                ProjectStatus.Text="Showing all validated meshes in model-local coordinates; not installed in the game.";
-                await PresentPreview(rendered,operation.Token);
+                using var placed=prepared.Receipts.Any(r=>r.Placement!=null)?
+                    NativeRigidPlacementProjection.CreateBatchPreview(rendered,native.Directory,prepared.Receipts,native.SourceExtents,operation.Token):null;
+                ProjectStatus.Text=placed!=null?
+                    "Showing validated catalog-local native placements; not installed in the game.":
+                    "Showing all validated meshes in model-local coordinates; not installed in the game.";
+                await PresentPreview(placed??rendered,operation.Token);
             }
             if(current==generation)ProjectStatus.Text="Validated project remains ready to save.";
         }

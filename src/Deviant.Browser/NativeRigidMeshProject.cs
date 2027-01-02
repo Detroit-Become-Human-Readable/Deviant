@@ -7,7 +7,7 @@ namespace Deviant.Browser;
 
 /// <summary>A portable set of exact mesh recipes, not native game data.
 /// The original child wires (including optional fields) are preserved verbatim.
-/// This version represents distinct mesh replacements in one native container.</summary>
+/// This version represents distinct mesh replacements and optional local NODE offsets in one native container.</summary>
 public sealed class NativeRigidMeshProject:IDisposable
 {
     private const int HeaderLength=16,EntryHeaderLength=36;

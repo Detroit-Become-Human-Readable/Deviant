@@ -22,7 +22,7 @@ internal static class NativeRigidBatchChecks
             string json=JsonSerializer.Serialize(r);
             if(additive)json=json[..^1]+",\"Optional\":{\"Something\":42}}";
             byte[] m=System.Text.Encoding.UTF8.GetBytes(json),wire=new byte[80+m.Length+body.Length];
-            "DMSHRCP2"u8.CopyTo(wire);BinaryPrimitives.WriteInt32LittleEndian(wire.AsSpan(8),m.Length);
+            "DMSHRCP2"u8.CopyTo(wire);wire[7]=(byte)('0'+r.Version);BinaryPrimitives.WriteInt32LittleEndian(wire.AsSpan(8),m.Length);
             BinaryPrimitives.WriteInt32LittleEndian(wire.AsSpan(12),body.Length);
             SHA256.HashData(m).CopyTo(wire,16);SHA256.HashData(body).CopyTo(wire,48);
             m.CopyTo(wire,80);body.CopyTo(wire,80+m.Length);return wire;
@@ -43,6 +43,14 @@ internal static class NativeRigidBatchChecks
         using(var project=NativeRigidMeshProject.Read(good,budget))
             Need(project.Receipts.Select(r=>r.NativeMeshId).SequenceEqual(new uint[]{20,21})&&
                 !project.CanRegisterLive&&project.NativeCompatibility=="Unverified","Valid additive project rejected.");
+        var placedA=receipt with{Version=3,Placement=new(2,30,"dc-object/2/2002/30",h,1,2,3)};
+        var placedB=receipt with{Version=3,NativeMeshId=21,Placement=new(2,31,"dc-object/3/2002/31",h,-1,0,0)};
+        using(var project=NativeRigidMeshProject.Read(Project(Child(placedA,true),Child(placedB)),budget))
+            Need(project.Receipts.All(r=>r.Placement!=null),"Qualified placed project rejected.");
+        using(var project=NativeRigidMeshProject.Read(Project(Child(placedA),b),budget))
+            Need(project.Receipts.Count(r=>r.Placement!=null)==1,"Mixed project rejected.");
+        RejectRead(Project(Child(placedA),Child(placedB with{Placement=placedB.Placement! with{NodeId=30,NodeMemberPath="dc-object/2/2002/30"}})));
+        RejectRead(Project(Child(placedA with{Placement=placedA.Placement! with{MeshRecipeVersion=1}}),b));
         RejectRead(Project(a,a));RejectRead(Project(a));
         RejectRead(Project(a,Child(receipt with{NativeMeshId=21,ContainerId=12})));
         RejectRead(Project(a,Child(receipt with{NativeMeshId=21,OriginalContainerSha256=new string('b',64)})));

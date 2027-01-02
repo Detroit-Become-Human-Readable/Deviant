@@ -32,7 +32,7 @@ public static class NativeRigidArchivePreview
         NativeRigidMeshRecipe recipe,AssetMemoryBudget budget,CancellationToken token=default)
         => await CreateCoreAsync(snapshot,recipe,budget,null,token).ConfigureAwait(false);
 
-    /// <summary>Compose distinct mesh-only recipes for one exact original catalog and
+    /// <summary>Compose distinct mesh and optional NODE placement recipes for one exact original catalog and
     /// container in a single detached archive. The order of supplied recipes is immaterial.
     /// No source files are changed and registration beside retail remains unsupported.</summary>
     public static Task<NativeRigidArchiveBundle> CreateBatchAsync(ArchiveSnapshot snapshot,
@@ -60,8 +60,13 @@ public static class NativeRigidArchivePreview
                 x.Receipt.DependencySha256!=r.DependencySha256||
                 x.Receipt.OriginalContainerSha256!=r.OriginalContainerSha256))
             throw Bad("Batch recipes must select different meshes of the same exact original container.");
-        if(sorted.Any(x=>x.Receipt.Version!=2||x.Receipt.Placement!=null))
-            throw Bad("This batch profile supports variable mesh-only recipes; placed recipes remain separate.");
+        if(sorted.Any(x=>x.Receipt.Version!=2&&
+            !(x.Receipt.Version==3&&x.Receipt.Placement is {MeshRecipeVersion:2})))
+            throw Bad("Batch requires variable mesh recipes, optionally with qualified NODE placement.");
+        var placed=sorted.Where(x=>x.Receipt.Placement!=null).Select(x=>x.Receipt.Placement!).ToArray();
+        if(placed.Select(x=>x.NodeId).Distinct().Count()!=placed.Length||
+            placed.Select(x=>x.NodeMemberPath).Distinct(StringComparer.Ordinal).Count()!=placed.Length)
+            throw Bad("Batch recipes cannot edit the same native NODE twice.");
         return sorted;
     }
 
@@ -103,6 +108,25 @@ public static class NativeRigidArchivePreview
                 throw Bad("Batch selected mesh differs from its independent replay.");
             current=result.StoredBytes;alternative=(uint)result.AlternativeSize;
             currentExtent=original with{Length=current.Length,PayloadSha256=result.StoredSha256};
+        }
+        // Apply the separately validated exact NODE preimages only after every
+        // mesh rewrite has succeeded. NODE translation changes no GPU payloads.
+        foreach(var recipe in recipes.Where(x=>x.Receipt.Placement!=null))
+        {
+            token.ThrowIfCancellationRequested();
+            var move=recipe.Receipt.Placement!;
+            var node=lease.Directory.Objects.SingleOrDefault(f=>f.NativeType==2002&&
+                f.NativeId==move.NodeId&&f.Identity.MemberPath==move.NodeMemberPath)
+                ??throw Bad("Original batch placement NODE unavailable.");
+            if(Hash(node.RawPayload.Span)!=move.OriginalNodeSha256)
+                throw Bad("Original batch placement NODE changed.");
+            var translated=DetachedNodeTranslationWriter.Translate(current.Span,owner,lease.Revision,currentExtent,
+                alternative,node.Identity,move.OriginalNodeSha256,move.Delta,token);
+            if(translated.AlternativeSize!=alternative||translated.StoredBytes.Length>1<<20)
+                throw Bad("Combined batch placement exceeds qualified profile.");
+            current=translated.StoredBytes;
+            currentExtent=original with{Length=current.Length,PayloadSha256=translated.StoredSha256};
+            result=(result??throw Bad("Missing batch geometry.")) with{StoredBytes=current,StoredSha256=translated.StoredSha256};
         }
         // Every rewrite verifies all unselected metadata and GPU bytes against its
         // predecessor. Distinct IDs and exact independent preimages prevent overwrite.
